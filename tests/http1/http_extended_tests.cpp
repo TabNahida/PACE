@@ -3974,9 +3974,9 @@ TEST_CASE("HTTP/1 isolated keep-alive replies refresh the body and preserve resp
                 {.deadline = pace::deadline::after(5s)},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
-                    // Force one request per receive, including a pair whose head and body together
-                    // exceed the compact window and a final request after it has been reused.
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle, {.send_timeout = 2s}));
+                    // Start with isolated replies, including a pair whose head and body together
+                    // exceed the compact window. Finish with a batch and one more isolated reply.
                     for (const auto suffix : std::string_view("abcdefghi"))
                     {
                         const auto path = "/" + std::string(suffix == 'f' || suffix == 'g' ? 127 : 1, suffix);
@@ -3994,6 +3994,27 @@ TEST_CASE("HTTP/1 isolated keep-alive replies refresh the body and preserve resp
                         );
                         const auto length = "Content-Length: " + std::to_string(head ? 73 : path.size()) + "\r\n";
                         require(wire.find(length) != std::string::npos, "response length");
+                        if (suffix == 'h')
+                        {
+                            // Switch to a complete batch, then back to an isolated reply of the same size.
+                            co_await client.write_all(
+                                pace::as_bytes(
+                                    "GET /x HTTP/1.1\r\nHost: test\r\n\r\n"
+                                    "HEAD /d HTTP/1.1\r\nHost: test\r\n\r\n"
+                                    "GET /z HTTP/1.1\r\nHost: test\r\n\r\n"
+                                )
+                            );
+                            wire.clear();
+                            co_await read_until(client, wire, "\r\n\r\n/z");
+                            require(
+                                occurrences(wire, "HTTP/1.1 200 ") == 3 && occurrences(wire, "Date: ") == 3
+                                    && wire.find("\r\n\r\n/xHTTP/1.1") != std::string::npos
+                                    && wire.find("Content-Length: 73\r\n") != std::string::npos
+                                    && wire.find("\r\n\r\nHTTP/1.1") != std::string::npos
+                                    && wire.ends_with("\r\n\r\n/z"),
+                                "batch boundary or HEAD changed between isolated writes"
+                            );
+                        }
                     }
                     client.close();
                 }

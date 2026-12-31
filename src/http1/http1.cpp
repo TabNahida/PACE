@@ -4339,9 +4339,12 @@ struct server_session
         // share its storage after a synchronous read-only call.
         std::optional<parsed_request> current;
         unsigned retained = 0;
+        send_stall stall(stream, ticker.get(), options.send_timeout);
+#if defined(__linux__)
+        std::string_view wire;
+#endif
         for (;;)
         {
-            send_stall stall(stream, ticker.get(), options.send_timeout);
             const auto& bounds = options.bounds;
             auto& incoming = current.has_value() ? *current : current.emplace();
             const auto repeated = batch ? batch->previous.repeated : 0U;
@@ -4715,9 +4718,7 @@ struct server_session
                         if (flush)
                         {
                             input.compact();
-                            co_await flush_batch(stall);
-                            transferable = true;
-                            co_return true;
+                            break;
                         }
                         // This batch already owns the reply and we saw the next complete
                         // head. Stay in the active frame only while the batch has room.
@@ -4761,40 +4762,11 @@ struct server_session
                 if (socket_wait && !delivery.get() && keep_alive && !head_request && !http10 && pending.empty()
                     && socket_completion_access::enabled(stream.context(), false))
                 {
-                    if (auto wire = response_prefix::copy_inline(window, outgoing); !wire.empty())
+                    wire = response_prefix::copy_inline(window, outgoing);
+                    if (!wire.empty())
                     {
-                        try
-                        {
-                            stall.begin();
-                            {
-                                tcp::gather_write::single_send sending(stream);
-                                auto work = sending.post(pace::as_bytes(wire));
-                                const auto result = co_await socket_deadline::posted(*socket_wait, stream, work);
-                                const auto sent = sending.sent(result);
-                                wire.remove_prefix(sent);
-                                if (sent && !wire.empty())
-                                {
-                                    stall.progress();
-                                }
-                            }
-                            // Release the single-send guard before retrying a short or unsupported send.
-                            if (!wire.empty())
-                            {
-                                co_await socket_wait->run(stream, stream.write_all(pace::as_bytes(wire)));
-                            }
-                        }
-                        catch (const std::system_error&)
-                        {
-                            // Match socket_deadline::run when a parent cancellation
-                            // and a send timeout both precede the completion.
-                            cancellation.throw_if_cancelled();
-                            stall.end();
-                            throw;
-                        }
-                        stall.end();
                         http::response_body_buffer::release(outgoing.body);
-                        transferable = true;
-                        co_return true;
+                        break;
                     }
                 }
             }
@@ -4836,6 +4808,73 @@ struct server_session
             transferable = keep_alive;
             co_return keep_alive;
         }
+
+        // Only complete batches and short inline replies reach here. Both
+        // are contiguous and owned by this session until the write finishes.
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+#if defined(__linux__)
+            if (!wire.empty() || (socket_wait && socket_completion_access::enabled(stream.context(), false)))
+            {
+                if (batch)
+                {
+                    wire = batch->bytes;
+                }
+                try
+                {
+                    stall.begin();
+                    {
+                        tcp::gather_write::single_send sending(stream);
+                        auto work = sending.post(pace::as_bytes(wire));
+                        const auto result = co_await socket_deadline::posted(*socket_wait, stream, work);
+                        const auto sent = sending.sent(result);
+                        wire.remove_prefix(sent);
+                        if (sent && !wire.empty())
+                        {
+                            stall.progress();
+                        }
+                    }
+                    // Release the single-send guard before retrying a short or unsupported send.
+                    if (!wire.empty())
+                    {
+                        co_await socket_wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                    }
+                }
+                catch (const std::system_error&)
+                {
+                    // Match socket_deadline::run when a parent cancellation
+                    // and a send timeout both precede the completion.
+                    cancellation.throw_if_cancelled();
+                    stall.end();
+                    throw;
+                }
+            }
+            else
+#endif
+            {
+                // Avoid a flush task when the socket accepts the entire batch.
+                cancellation.throw_if_cancelled();
+                if (auto write = start_write(stream, batch->bytes, {}, stall))
+                {
+                    if (socket_wait)
+                    {
+                        co_await socket_wait->run(stream, std::move(*write));
+                    }
+                    else
+                    {
+                        co_await std::move(*write);
+                    }
+                }
+                cancellation.throw_if_cancelled();
+            }
+            stall.end();
+            if (batch)
+            {
+                response_batch::recycle(std::move(batch));
+            }
+            transferable = true;
+        }
+        co_return true;
     }
 };
 
