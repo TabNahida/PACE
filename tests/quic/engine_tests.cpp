@@ -2448,6 +2448,66 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet
     CHECK(frames.rest.empty());
 }
 
+TEST_CASE("QUIC drains a pending ACK when the last STREAM packet has no room for it")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.remote.max_bidi = 1;
+    auto stream = c.new_stream(quic::stream_type::bidirectional);
+    REQUIRE(stream);
+    auto& space = c.space(kind::application);
+    const auto now = clock::now();
+    // A discontinuous ACK needs more space than a full segment leaves.
+    for (unsigned n = 0; n < 64; n += 2)
+    {
+        REQUIRE(space.remember(n, now));
+    }
+    const auto deadline = now + 25ms;
+    space.ack_at = deadline;
+    space.eliciting = 1;
+    const auto mtu = c.packetization_mtu(0);
+    const auto send = [&](std::size_t n)
+    {
+        c.send_stream(stream, buffer(n, std::byte{0x2a}), true);
+        c.flush<false>();
+    };
+    auto& packets = test.owner->port->packets;
+    SUBCASE("a single full packet needs separate feedback")
+    {
+        send(mtu - short_header_budget - 8);
+        REQUIRE(space.pending.empty());
+        REQUIRE(packets.size() == 2);
+        CHECK(packets.front().payload().size() <= mtu);
+        CHECK(packets.front().quic.value().paced);
+        CHECK_FALSE(packets.back().quic.value().paced);
+        CHECK(space.ack_at == never);
+        CHECK(space.eliciting == 0);
+        c.flush<false>();
+        CHECK(packets.size() == 2);
+    }
+    SUBCASE("piggyback replaces the extra datagram")
+    {
+        send(16);
+        REQUIRE(packets.size() == 1);
+        CHECK(space.ack_at == never);
+    }
+    SUBCASE("no data leaves the delayed ACK armed")
+    {
+        c.flush<false>();
+        CHECK(packets.empty());
+        CHECK(space.ack_at == deadline);
+    }
+    SUBCASE("the peer has requested a different ACK frequency")
+    {
+        c.ack_rate.received_sequence = 0;
+        send(mtu - short_header_budget - 8);
+        REQUIRE(packets.size() == 1);
+        CHECK(space.ack_at == deadline);
+    }
+}
+
 TEST_CASE("QUIC sends due feedback when application data is paced or one output slot remains")
 {
     using namespace quic::detail;

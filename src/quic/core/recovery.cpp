@@ -1752,6 +1752,14 @@ void connection_state::flush()
                 content->queued = false;
             }
             s.pop_pending();
+            // A full last STREAM packet may leave no room for the ACK. A peer
+            // waiting for both directions to finish then sits idle for the
+            // entire delayed ACK interval. Use the ordinary ACK writer here.
+            if (s.ack_at != never && s.ack_at > now && s.eliciting && s.pending.empty() && tx_level == kind::application
+                && !ack_rate.received_sequence && !multipath() && content->carries_stream_data())
+            {
+                s.ack_at = now;
+            }
             // The first eligible packet had its chance to carry the ACK. Emit any remaining due
             // feedback before further data can exhaust socket or anti-amplification credit.
             if (level == kind::application && s.ack_at <= now)
