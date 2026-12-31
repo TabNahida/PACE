@@ -291,6 +291,49 @@ TEST_CASE("shared response bodies survive flow control and suppress content on H
     );
 }
 
+TEST_CASE("gateway probe timeout closes silent connections and leaves a completed probe alone")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const auto endpoint = listener.local_endpoint();
+            auto routes = reply_with("ok");
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    g::gateway_options options{.accept_timeout = 200ms};
+                    (void)group.spawn(g::serve_gateway(listener, routes, options));
+                    auto active = co_await tcp::connect(endpoint);
+                    co_await pace::write(active, "GET / HTTP/1.1\r\nHost: local\r\n\r\n");
+                    require((co_await read_head(active)).starts_with("HTTP/1.1 200"), "first response");
+                    require(as_string_view(co_await active.read_exact(2)) == "ok", "first body");
+
+                    auto silent = co_await tcp::connect(endpoint);
+#ifdef PACE_HAS_HTTP2
+                    auto split = co_await tcp::connect(endpoint);
+                    co_await pace::write(split, "P");
+                    co_await io.sleep_for(1ms);
+                    co_await pace::write(split, "RI ");
+#endif
+                    std::array<std::byte, 1> byte{};
+                    require(co_await silent.read_some(byte) == 0, "silent probe outlived its deadline");
+#ifdef PACE_HAS_HTTP2
+                    require(co_await split.read_some(byte) == 0, "partial HTTP/2 preface outlived its deadline");
+#endif
+                    co_await pace::write(active, "GET / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n");
+                    require((co_await read_head(active)).starts_with("HTTP/1.1 200"), "expired probe closed a session");
+                    require(as_string_view(co_await active.read_exact(2)) == "ok", "second body");
+                    auto pending = co_await tcp::connect(endpoint);
+                    co_await io.yield();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTTP/2 frames following the preface")
 {
     pace::run(

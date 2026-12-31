@@ -4,6 +4,7 @@
 #include "gateway/listener.hpp"
 #include "gateway/worker_balance.hpp"
 #include "http/serve_group.hpp"
+#include "http1/socket_deadline.hpp"
 #include "net/edge_protocol.hpp"
 #include "net/proxy_protocol.hpp"
 #include "net/socket_address.hpp"
@@ -242,6 +243,37 @@ struct gateway_dispatch
         co_return;
     }
 
+    // Reuse one cancellation registration and one absolute deadline across
+    // fragments. Release both before handing off to the selected protocol.
+    static task<net::edge_protocol> read_protocol(tcp::stream& stream, std::string& prefix, deadline expires)
+    {
+        constexpr std::size_t probe_size = 240;
+        static_assert(probe_size >= http2::wire::client_preface.size());
+        const auto parent = co_await this_task::cancellation();
+        http1::socket_deadline probe(stream.context(), parent);
+        for (;;)
+        {
+            // read_some also consumes a trusted PROXY header when configured.
+            const auto offset = prefix.size();
+            prefix.resize(probe_size);
+            const auto space = as_writable_bytes(std::span(prefix).subspan(offset));
+            const auto count = co_await probe.run(stream, stream.read_some(space), expires);
+            if (!count)
+            {
+                co_return net::edge_protocol::incomplete;
+            }
+            prefix.resize(offset + count);
+            const auto protocol = net::classify_edge_protocol(prefix);
+            if (protocol != net::edge_protocol::incomplete)
+            {
+                co_return protocol;
+            }
+#ifndef PACE_HAS_HTTP2
+            co_return net::edge_protocol::http1;
+#endif
+        }
+    }
+
     // The reservation follows the connection, including time queued for another worker.
     task<void> serve_one(
         tcp::stream stream,
@@ -256,28 +288,11 @@ struct gateway_dispatch
             // A later request cannot start another protocol handshake.
             auto protocol =
                 position.served && rebalancer ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
-            // A read finishes any trusted PROXY header first. Take the bytes
-            // already available, without waiting for a full preface. Preserve
-            // all read-ahead for the selected protocol and one absolute budget.
-            while (protocol == net::edge_protocol::incomplete)
+            if (protocol == net::edge_protocol::incomplete)
             {
-                constexpr std::size_t probe_size = 240;
-                static_assert(probe_size >= http2::wire::client_preface.size());
-                const auto offset = prefix.size();
-                prefix.resize(probe_size);
-                auto space = as_writable_bytes(std::span(prefix).subspan(offset));
-                const auto count = co_await with_deadline(expires, stream.read_some(space));
-                if (!count)
-                {
-                    co_return;
-                }
-                prefix.resize(offset + count);
-                protocol = net::classify_edge_protocol(prefix);
-#ifndef PACE_HAS_HTTP2
-                break;
-#endif
+                protocol = co_await read_protocol(stream, prefix, expires);
             }
-            if (protocol == net::edge_protocol::socks5)
+            if (protocol == net::edge_protocol::incomplete || protocol == net::edge_protocol::socks5)
             {
                 co_return;
             }
