@@ -2174,6 +2174,66 @@ TEST_CASE("a QUIC RESET_STREAM_AT delivers its reliable bytes before the peer re
     }
 }
 
+TEST_CASE("a smaller QUIC path MTU returns all send credit after RESET_STREAM_AT")
+{
+    for (const auto shared : {false, true})
+    {
+        pair test(42);
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        auto& c = *test.client;
+        c.pmtu.current = 1472;
+        const auto before = c.buffered_send;
+        const auto data = pattern(48000, 7);
+        auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+        REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), false, shared ? &body : nullptr) == data.size());
+        body.reset();
+        // Keep one byte of the first private frame. Repacketizing at the
+        // smaller MTU must not leave a charge for the abandoned suffix.
+        auto& stream = *out->data;
+        REQUIRE(stream.backlog);
+        const auto reliable = stream.backlog->front()->offset + 1;
+        c.reset_sending(stream, 9, reliable);
+        c.pmtu.current = core::base_mtu;
+        std::shared_ptr<core::stream_state> in;
+        buffer received;
+        bool reset = false;
+        REQUIRE(test.net.run_until(
+            [&]
+            {
+                if (!in)
+                {
+                    in = accept_stream(test.server);
+                }
+                if (in && !reset)
+                {
+                    try
+                    {
+                        read_all(*in, received);
+                    }
+                    catch (const std::system_error& e)
+                    {
+                        CHECK(e.code() == std::errc::operation_canceled);
+                        reset = true;
+                    }
+                }
+                return reset && stream.acknowledged >= reliable;
+            },
+            10s
+        ));
+        test.net.run_for(200ms);
+        CHECK(received.size() == reliable);
+        CHECK(std::ranges::equal(received, std::span(data).first(static_cast<std::size_t>(reliable))));
+        CHECK(stream.total == data.size());
+        CHECK(stream.unsettled == 0);
+        CHECK(c.buffered_send == before);
+        CHECK(stream.ready_frames == 0);
+        CHECK(c.open);
+    }
+}
+
 TEST_CASE("STOP_SENDING lowers a QUIC RESET_STREAM_AT to a RESET_STREAM")
 {
     pair test;
