@@ -218,6 +218,39 @@ struct receive_window
 struct transmission;
 using item = std::shared_ptr<transmission>;
 
+// A private queue never enters recovery. A run represents consecutive
+// full frames from the same immutable write, with a common payload size.
+// Its first frame carries the FIN of the last one. Only the final rotation
+// can move it to the ready queue with FIN set.
+struct stream_backlog
+{
+    struct run
+    {
+        item first;
+        std::size_t count;
+    };
+
+    std::deque<run> runs;
+    std::size_t frames{};
+
+    bool empty() const noexcept
+    {
+        return runs.empty();
+    }
+
+    std::size_t size() const noexcept
+    {
+        return frames;
+    }
+
+    const item& front() const noexcept
+    {
+        return runs.front().first;
+    }
+
+    item take();
+};
+
 struct stream_buffer
 {
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
@@ -253,7 +286,7 @@ struct stream_buffer
     // A small ready prefix preserves packet batching. Only bulk writers need a private queue.
     static constexpr unsigned ready_limit = 8;
     unsigned ready_frames{};
-    std::unique_ptr<std::deque<item>> backlog;
+    std::unique_ptr<stream_backlog> backlog;
     // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)
     // and the reset's error code. Receiving: the smallest Reliable Size of the peer's RESET_STREAM_AT and its code,
     // while the application has not read that far; the reset then reaches it as peer_reset.
@@ -1775,7 +1808,8 @@ struct connection_state
         bool fin,
         kind level = kind::application,
         bytes tail = {},
-        const std::shared_ptr<const std::string>& backing = {}
+        const std::shared_ptr<const std::string>& backing = {},
+        std::size_t stride = 0
     );
 
     epoch& key(kind k)

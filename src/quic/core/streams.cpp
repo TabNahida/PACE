@@ -486,12 +486,36 @@ void connection_state::abandon_beyond(stream_buffer& s, std::uint64_t reliable)
     };
     if (s.backlog)
     {
-        while (!s.backlog->empty() && s.backlog->back()->offset >= reliable)
+        auto& queue = *s.backlog;
+        while (!queue.empty())
         {
-            drop(drop, s.backlog->back());
-            s.backlog->pop_back();
+            auto& [frame, count] = queue.runs.back();
+            // Drop whole never-sent frames, keeping the frame that contains
+            // the last byte below Reliable Size, exactly as for single slots.
+            if (frame->offset < reliable)
+            {
+                if (count > 1)
+                {
+                    const auto keep = 1 + (reliable - frame->offset - 1) / frame->bytes;
+                    if (keep < count)
+                    {
+                        const auto removed = count - static_cast<std::size_t>(keep);
+                        buffered_send -= removed * frame->bytes;
+                        s.unsettled -= removed * frame->bytes;
+                        queue.frames -= removed;
+                        count -= removed;
+                        frame->fin = false;
+                    }
+                }
+                break;
+            }
+            const auto removed = frame->bytes * count;
+            buffered_send -= removed;
+            s.unsettled -= removed;
+            queue.frames -= count;
+            queue.runs.pop_back();
         }
-        if (s.backlog->empty())
+        if (queue.empty())
         {
             s.backlog.reset();
         }
@@ -624,8 +648,9 @@ void charge_stream(connection_state& connection, stream_buffer& stream, std::siz
 // The caller has already checked flow control and has more than one packet to send.
 bool complete_backlog(connection_state& connection, stream_buffer& stream, std::size_t packet, bytes& head, bytes& tail)
 {
-    auto& last = *stream.backlog->back();
-    if (!last.scheduled || last.done || last.latest_packet || last.fin || !last.bytes
+    auto& run = stream.backlog->runs.back();
+    auto& last = *run.first;
+    if (run.count != 1 || !last.scheduled || last.done || last.latest_packet || last.fin || !last.bytes
         || last.offset + last.bytes != stream.total || last.encoded_size() >= packet)
     {
         return false;
@@ -738,25 +763,70 @@ std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_
     return pinned;
 }
 
+item stream_backlog::take()
+{
+    auto& [next, count] = runs.front();
+    if (count == 1)
+    {
+        auto frame = std::move(next);
+        runs.pop_front();
+        --frames;
+        return frame;
+    }
+
+    // Materialize one independent recovery record per ready slot. The run
+    // never aliases a transmitted record, even across loss and PTO.
+    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    frame->stream = next->stream;
+    frame->bytes = next->bytes;
+    frame->offset = next->offset;
+    frame->order = next->order;
+    frame->scheduled = true;
+    frame->shared_header_size = next->shared_header_size;
+    frame->shared_stream_id = next->shared_stream_id;
+    frame->shared_payload = next->shared_payload;
+    const auto* suffix = next->shared_payload.get() + next->bytes;
+    next->shared_payload = std::shared_ptr<const std::byte>(std::move(next->shared_payload), suffix);
+    next->offset += next->bytes;
+    ++next->order;
+    --count;
+    --frames;
+    return frame;
+}
+
 void connection_state::send_stream(
     const std::shared_ptr<stream_buffer>& stream,
     bytes data,
     bool fin,
     kind level,
     bytes tail,
-    const std::shared_ptr<const std::string>& backing
+    const std::shared_ptr<const std::string>& backing,
+    std::size_t stride
 )
 {
     auto& s = *stream;
-    auto& pending = s.backlog ? *s.backlog : space(level).pending;
+    auto& pending = space(level).pending;
     const auto size = data.size() + tail.size();
-    if (fin && !size && !pending.empty())
+    std::size_t count = 1;
+    if (stride)
+    {
+        // The caller supplies the entire pinned range, not a pointer to
+        // the first packet and an unchecked number of subsequent bytes.
+        if (level != kind::application || s.ready_frames != stream_buffer::ready_limit || !backing || !data.empty()
+            || stride < 1024 || size < stride || size % stride)
+        {
+            throw std::logic_error("invalid deferred STREAM range");
+        }
+        count = size / stride;
+    }
+    if (fin && !size && (s.backlog || !pending.empty()))
     {
         // Only a never-sent frame can gain FIN. An ACK for an earlier copy
         // must never acknowledge a FIN the peer has not received.
-        auto& last = *pending.back();
+        auto& last = *(s.backlog ? s.backlog->runs.back().first : pending.back());
+        const auto copies = s.backlog ? s.backlog->runs.back().count : 1;
         if (!last.latest_packet && !last.done && last.bytes && last.stream.lock().get() == &s
-            && last.offset + last.bytes == s.total)
+            && last.offset + last.bytes * copies == s.total)
         {
             if (!last.shared_payload)
             {
@@ -770,7 +840,7 @@ void connection_state::send_stream(
     // frame, including its backing, before a deferred flush can see it.
     auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
     frame->stream = stream;
-    frame->bytes = size;
+    frame->bytes = stride ? stride : size;
     frame->offset = s.total;
     frame->fin = fin;
     if (backing && tail.size() >= 1024)
@@ -782,26 +852,28 @@ void connection_state::send_stream(
             wire::append(frame->data, data);
         }
         frame->shared_stream_id = s.id;
-        frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, size);
+        frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, frame->bytes);
         frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
     }
     else
     {
         frame->data = stream_payload(s.id, s.total, data, fin, tail);
     }
-    frame->order = frames_queued++;
+    frame->order = frames_queued;
+    frames_queued += count;
     frame->scheduled = level == kind::application;
     if (frame->scheduled && s.ready_frames == stream_buffer::ready_limit)
     {
         if (!s.backlog)
         {
-            s.backlog = std::make_unique<std::deque<item>>();
+            s.backlog = std::make_unique<stream_backlog>();
         }
-        s.backlog->push_back(std::move(frame));
+        s.backlog->runs.push_back({std::move(frame), count});
+        s.backlog->frames += count;
     }
     else
     {
-        space(level).pending.push_back(std::move(frame));
+        pending.push_back(std::move(frame));
         if (level == kind::application)
         {
             ++s.ready_frames;
@@ -1018,22 +1090,41 @@ std::size_t write_stream(
         auto available = packet;
         auto rest_head = head;
         auto rest_tail = tail;
-        const auto& pending = s.backlog ? *s.backlog : c.space(kind::application).pending;
         // Fit the start of a large write alongside the trailing reliable frames already in the queue.
         if (head.size() + tail.size() > packet && (!s.backlog || !complete_backlog(c, s, packet, rest_head, rest_tail)))
         {
-            for (const auto& item : std::views::reverse(pending))
+            const auto fit = [&](const transmission& frame)
             {
-                const auto& frame = *item;
                 if (frame.done || frame.unreliable || !frame.encoded_size() || frame.encoded_size() > available)
                 {
-                    break;
+                    return false;
                 }
                 available -= frame.encoded_size();
                 if (available <= stream_frame_budget)
                 {
                     available = packet;
-                    break;
+                    return false;
+                }
+                return true;
+            };
+            if (s.backlog)
+            {
+                for (const auto& run : std::views::reverse(s.backlog->runs))
+                {
+                    if (run.count != 1 || !fit(*run.first))
+                    {
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                for (const auto& frame : std::views::reverse(c.space(kind::application).pending))
+                {
+                    if (!fit(*frame))
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -1049,16 +1140,32 @@ std::size_t write_stream(
             const auto header = wire::stream_frame::header_size(s.id, s.total, available);
             const auto budget = available - header;
             const auto part_head = rest_head.first(std::min(rest_head.size(), budget));
-            const auto part_tail = rest_tail.first(std::min(rest_tail.size(), budget - part_head.size()));
             rest_head = rest_head.subspan(part_head.size());
-            rest_tail = rest_tail.subspan(part_tail.size());
+            // Only the private backlog can contain a run. Never cross a
+            // change in the encoded offset width or retain a caller's prefix.
+            auto take = std::min(rest_tail.size(), budget - part_head.size());
+            if (pinned && s.ready_frames == stream_buffer::ready_limit && available == packet && part_head.empty()
+                && rest_tail.size() >= 2 * budget && budget >= 1024)
+            {
+                auto count = rest_tail.size() / budget;
+                const auto width = wire::varint_width(s.total);
+                if (width < 8)
+                {
+                    const auto until = (std::uint64_t{1} << (width * 8 - 2)) - s.total;
+                    count = static_cast<std::size_t>(std::min<std::uint64_t>(count, (until + budget - 1) / budget));
+                }
+                take = budget * count;
+            }
+            const auto part_tail = rest_tail.first(take);
+            rest_tail = rest_tail.subspan(take);
             c.send_stream(
                 state.data,
                 part_head,
                 finished && rest_head.empty() && rest_tail.empty(),
                 kind::application,
                 part_tail,
-                pinned
+                pinned,
+                take > budget ? budget : 0
             );
             available = packet;
         } while (!rest_head.empty() || !rest_tail.empty());

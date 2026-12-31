@@ -2640,6 +2640,142 @@ TEST_CASE("QUIC retries the same single STREAM after the port runs out of room")
     CHECK(sent->latest_packet == space.sent.rbegin()->first);
 }
 
+TEST_CASE("QUIC schedules one ready slot per packet of a deferred immutable write")
+{
+    pair test(61);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& stream = *out->data;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    const auto packet = c.largest_send_mtu() - core::short_header_budget;
+    auto body = std::make_shared<const std::string>(96 * 1024, 'a');
+    const auto before = c.buffered_send;
+    const auto sent = c.total_sent;
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), true, &body) == body->size());
+    REQUIRE(stream.backlog);
+    constexpr auto ready = core::stream_buffer::ready_limit;
+    REQUIRE(packets.pending.size() == ready);
+    REQUIRE(stream.backlog->size() > 24);
+    CHECK(stream.backlog->runs.size() <= 3);
+    CHECK(c.buffered_send == before + body->size());
+    CHECK(c.total_sent == sent + body->size());
+
+    SUBCASE("a reliable reset retains exactly the slots intersecting the prefix")
+    {
+        const auto& run = stream.backlog->runs.front();
+        REQUIRE(run.count >= 3);
+        const auto start = run.first->offset;
+        const auto width = run.first->bytes;
+        c.reset_sending(stream, 1, start + width + 1);
+        REQUIRE(stream.backlog);
+        REQUIRE(stream.backlog->size() == 2);
+        CHECK(stream.unsettled == start + 2 * width);
+        CHECK(c.buffered_send == before + stream.unsettled);
+        c.reset_sending(stream, 1, start);
+        CHECK_FALSE(stream.backlog);
+        CHECK(stream.unsettled == start);
+        c.reset_sending(stream, 1, 0);
+        CHECK(c.buffered_send == before);
+        CHECK(stream.unsettled == 0);
+    }
+
+    SUBCASE("each rotation owns independent reliable bytes")
+    {
+        // Rotate exactly as flush does. Hold an independent record until all
+        // later rotations finish, as recovery would for a missing ACK.
+        const auto count = packets.pending.size() + stream.backlog->size();
+        std::size_t offset = 0;
+        core::item held;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            REQUIRE(packets.pending.size() == std::min<std::size_t>(ready, count - i));
+            const auto& frame = packets.pending.front();
+            CHECK(frame->offset == offset);
+            CHECK(frame->fin == (i + 1 == count));
+            if (i + 1 < count)
+            {
+                REQUIRE(frame->shared_payload);
+                CHECK(frame->shared_payload.get() == pace::as_bytes(*body).data() + offset);
+                CHECK(frame->encoded_size() == packet);
+                CHECK(frame->shared_header_size == wire::stream_frame::header_size(stream.id, offset, frame->bytes));
+            }
+            if (i == ready)
+            {
+                held = frame;
+            }
+            offset += frame->bytes;
+            packets.pop_pending();
+        }
+        REQUIRE(held);
+        CHECK(held->shared_payload.get() == pace::as_bytes(*body).data() + held->offset);
+        CHECK_FALSE(held->fin);
+        CHECK_FALSE(held->queued);
+        CHECK(offset == body->size());
+        CHECK_FALSE(stream.backlog);
+        CHECK(stream.ready_frames == 0);
+        CHECK(packets.pending.empty());
+    }
+}
+
+TEST_CASE("an empty QUIC finish attaches only to the last slot of an immutable run across an MTU reduction")
+{
+    pair test(26);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& stream = *out->data;
+    const auto before = c.buffered_send;
+    c.pmtu.current = 1472;
+    const auto room = c.largest_send_mtu() - core::short_header_budget;
+    std::size_t size = 0;
+    for (unsigned n = 0; n < 24; ++n)
+    {
+        size += room - wire::stream_frame::header_size(stream.id, size, room);
+    }
+    const auto data = pattern(size, 7);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    std::weak_ptr<const std::string> lifetime = body;
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), false, &body) == size);
+    REQUIRE(stream.backlog);
+    REQUIRE(stream.backlog->runs.back().count > 1);
+    REQUIRE(core::write_stream(*out, {}, {}, true) == 0);
+    CHECK(stream.backlog->size() + stream.ready_frames == 24);
+    CHECK(stream.backlog->runs.back().first->fin);
+    body.reset();
+    c.pmtu.current = core::base_mtu;
+    test.net.defaults.mtu = core::base_mtu;
+    std::shared_ptr<core::stream_state> incoming;
+    buffer received;
+    bool complete = false;
+    REQUIRE(test.net.run_until(
+        [&]
+        {
+            if (!incoming)
+            {
+                incoming = accept_stream(test.server);
+            }
+            if (incoming && !complete)
+            {
+                complete = read_all(*incoming, received);
+            }
+            return complete && stream.fin_acked && stream.unsettled == 0;
+        },
+        10s
+    ));
+    CHECK(received == data);
+    CHECK(lifetime.expired());
+    CHECK(stream.acknowledged == size);
+    CHECK(stream.ready_frames == 0);
+    CHECK_FALSE(stream.backlog);
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("QUIC retains immutable stream slices through loss and releases them on ACK")
 {
     pair test(14);

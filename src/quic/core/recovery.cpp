@@ -371,8 +371,7 @@ void packet_space::pop_pending()
         {
             if (stream->backlog)
             {
-                pending.push_back(std::move(stream->backlog->front()));
-                stream->backlog->pop_front();
+                pending.push_back(stream->backlog->take());
                 if (stream->backlog->empty())
                 {
                     stream->backlog.reset();
