@@ -3025,6 +3025,59 @@ TEST_CASE("the native QUIC writer drains shared batches but yields before a long
     }
 }
 
+TEST_CASE("the native QUIC writer charges an invalidated head against the shared turn")
+{
+    using namespace quic::detail;
+    if (pace::udp::batch_access::mode() != pace::udp::batch_mode::offload)
+    {
+        return;
+    }
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+            auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            const auto second = std::make_shared<connection_io>(test.owner);
+            auto& output = *test.owner->port;
+            attach_native(output, sender);
+            const auto peer = receiver.local_endpoint();
+
+            // Shrink the first path after enqueue. The writer rejects the head synchronously.
+            REQUIRE(
+                test.owner->send(peer, buffer(ethernet_payload), nullptr, false, false, test.state, 0, nullptr, true)
+            );
+            test.state->pmtu.current = base_mtu;
+
+            // One contiguous slab would otherwise fit four complete GSO groups in this turn.
+            constexpr auto turn = 4 * pace::udp::max_gso_segments;
+            constexpr std::size_t size = 32;
+            const auto flight = output.acquire_slice(turn * size);
+            REQUIRE(flight.slab);
+            for (std::size_t i = 0; i < turn; ++i)
+            {
+                send_slice part{flight.slab, flight.bytes.subspan(i * size, size)};
+                std::ranges::fill(part.bytes, static_cast<std::byte>(i));
+                REQUIRE(
+                    test.owner
+                        ->send(peer, {}, nullptr, false, false, second, 0, nullptr, true, {}, nullptr, std::move(part))
+                );
+            }
+            REQUIRE(output.finished == 0);
+            co_await io.yield();
+            CHECK(output.finished == turn);
+            CHECK(output.writing);
+            REQUIRE(output.packets.size() == 1);
+            CHECK(std::ranges::equal(output.packets.front().payload(), flight.bytes.last(size)));
+            co_await io.yield();
+            CHECK(output.finished == turn + 1);
+            CHECK_FALSE(output.writing);
+            CHECK(output.packets.empty());
+            CHECK(test.writer->sent.empty());
+        }
+    );
+}
+
 TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
 {
     using namespace quic::detail;

@@ -317,6 +317,19 @@ bool local_resource_error(const std::error_code& error)
 }
 
 #if defined(__linux__)
+// Several connections can have paced batches ready. At two turns of
+// backlog, drain up to a quarter of the port queue before yielding.
+// This only bounds writer work and never grants additional send credit.
+std::size_t turn_budget(const engine& owner, const local_port& port, udp::batch_mode mode)
+{
+    if (mode != udp::batch_mode::offload || owner.connection_count <= 1 || (owner.group && owner.group->single_socket))
+    {
+        return udp::max_gso_segments;
+    }
+    const auto batches = port.packets.size() >= 8 * udp::max_gso_segments ? 16U : 4U;
+    return batches * udp::max_gso_segments;
+}
+
 std::size_t send_batch(
     engine& owner,
     local_port& port,
@@ -544,8 +557,9 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
 {
     auto& output = *socket;
 #if defined(__linux__)
-    const auto mode = udp::batch_access::mode();
-    std::size_t remaining = 0;
+    const auto mode = output.batched ? udp::batch_access::mode() : udp::batch_mode::single;
+    auto first = output.finished;
+    auto budget = turn_budget(*owner, output, mode);
 #endif
     // A relay worker's packet at the head of the queue was deferred while the first worker's socket was full.
     bool head_deferred = false;
@@ -560,6 +574,17 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
             };
             while (owner->open && (!output.packets.empty() || relays()))
             {
+#if defined(__linux__)
+                // Count the whole settled prefix, including invalidations and
+                // single-packet fallbacks that can complete without suspending.
+                if (mode != udp::batch_mode::single && output.finished - first >= budget)
+                {
+                    co_await owner->io.yield();
+                    first = output.finished;
+                    budget = turn_budget(*owner, output, mode);
+                    continue; // The socket may have closed while suspended.
+                }
+#endif
                 if (relays())
                 {
                     co_await send_relayed(*owner, socket);
@@ -613,24 +638,12 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
 #if defined(__linux__)
                 if (mode != udp::batch_mode::single)
                 {
-                    // Several connections can each have a paced batch ready. Yielding
-                    // after just one makes the others wait behind the next producer
-                    // turn. Bound the work here without granting any extra send credit.
-                    if (!remaining)
-                    {
-                        const bool shared = mode == udp::batch_mode::offload && owner->connection_count > 1
-                                            && !(owner->group && owner->group->single_socket);
-                        // Keep short bursts on the regular budget. At two turns of
-                        // backlog, drain up to a quarter of the port queue before
-                        // yielding so the next producer turn can make progress.
-                        const auto batches = output.packets.size() >= 8 * udp::max_gso_segments ? 16U : 4U;
-                        remaining = (shared ? batches : 1) * udp::max_gso_segments;
-                    }
+                    const auto settled = static_cast<std::size_t>(output.finished - first);
                     if (output.jumbo_slots)
                     {
-                        remaining = std::min(remaining, udp::max_gso_segments);
+                        budget = std::min(budget, settled + udp::max_gso_segments);
                     }
-                    const auto count = send_batch(*owner, output, mode, remaining);
+                    const auto count = send_batch(*owner, output, mode, budget - settled);
                     if (!owner->open)
                     {
                         break;
@@ -638,11 +651,6 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     if (count)
                     {
                         complete_sent(*owner, output, count);
-                        remaining -= count;
-                        if (!remaining && (!output.packets.empty() || relays()))
-                        {
-                            co_await owner->io.yield();
-                        }
                         continue;
                     }
                 }
