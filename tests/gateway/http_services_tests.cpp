@@ -1548,7 +1548,15 @@ TEST_CASE("invalidation fences file reads that already missed the cache")
             std::this_thread::yield();
         }
         std::error_code error;
-        fs::rename(dir.path / "new", dir.path / "large", error);
+#ifdef _WIN32
+        // Windows can reject replacement of an open destination. Move the old file aside first.
+        // The racing reader may see a gap, but the request after invalidation must see the new file.
+        fs::rename(dir.path / "large", dir.path / ("old-" + std::to_string(round)), error);
+#endif
+        if (!error)
+        {
+            fs::rename(dir.path / "new", dir.path / "large", error);
+        }
         if (round % 2)
         {
             files.clear_cache();
