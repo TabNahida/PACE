@@ -33,6 +33,12 @@ std::size_t output_batch::buffers(std::size_t offset, std::span<std::string_view
             pos = last.header_end;
             offset -= last.wire_end;
         }
+        if (it != bodies.end() && !it->owner && !it->borrowed)
+        {
+            // finish_borrow retained just the unsent suffix of a split
+            // frame. Retry offsets still refer to the original wire image.
+            offset -= std::min(offset, it->length - it->payload.size());
+        }
     }
     for (; it != bodies.end(); ++it)
     {

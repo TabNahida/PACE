@@ -1262,6 +1262,8 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
     {
         server h2;
         std::string body = std::string(16384, 'a') + std::string(16384, 'b');
+        body[4991] = 'x';
+        body[18482] = 'y';
         std::string_view remaining;
         h2.events.respond = [](auto& engine, std::int32_t id)
         { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
@@ -1305,7 +1307,8 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         for (const auto& part : batch.bodies)
         {
             CHECK(part.borrowed == nullptr);
-            CHECK(part.payload.empty() == (part.wire_end <= sent));
+            const auto left = part.wire_end > sent ? std::min(part.length, part.wire_end - sent) : 0;
+            CHECK(part.payload.size() == left);
         }
         std::array<std::string_view, 4> parts;
         const auto count = batch.buffers(sent, parts);
@@ -1470,6 +1473,9 @@ TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix 
     std::array<std::string_view, 2> parts;
     REQUIRE(batch.buffers(wire::frame_header_size + 3, parts) == 1);
     CHECK(parts.front() == std::string_view(last).substr(3));
+    CHECK(batch.bodies.front().payload.size() == last.size() - 3);
+    REQUIRE(batch.buffers(batch.size() - 1, parts) == 1);
+    CHECK(parts.front() == std::string_view(last).substr(last.size() - 1));
 }
 
 TEST_CASE("gathered DATA counts toward the HTTP/2 output limit before another frame is admitted")

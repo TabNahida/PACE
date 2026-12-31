@@ -555,7 +555,8 @@ struct output_batch
             {
                 if (part.wire_end > sent)
                 {
-                    part.payload.assign(part.borrowed, part.length);
+                    const auto left = std::min(part.length, part.wire_end - sent);
+                    part.payload.assign(part.borrowed + (part.length - left), left);
                 }
                 part.borrowed = nullptr;
                 part.owner.reset();
