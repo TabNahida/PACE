@@ -1,7 +1,10 @@
 #pragma once
 
+#include "runtime/idle_cache.hpp"
+
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <map>
 #include <memory>
 
@@ -9,13 +12,14 @@ namespace pace::http3
 {
 // Keep a bounded number of empty nodes. The container destroys each stream and its payloads
 // before returning the storage. A rebind to any other type falls back to its own allocator.
-class stream_nodes
+class stream_nodes : private pace::detail::idle_cache
 {
 public:
     static constexpr std::size_t max_cached = 16;
 
     explicit stream_nodes(std::size_t limit) noexcept
-        : limit_(std::min(limit, max_cached))
+        : idle_cache(trim)
+        , limit_(static_cast<std::uint8_t>(std::min(limit, max_cached)))
     {
     }
 
@@ -24,10 +28,7 @@ public:
 
     ~stream_nodes()
     {
-        while (count_)
-        {
-            release_(nodes_[--count_]);
-        }
+        reduce(0);
     }
 
     [[nodiscard]] std::size_t retained() const noexcept
@@ -40,7 +41,9 @@ public:
     {
         if (n == 1 && count_ && release_ == release<T>)
         {
-            return static_cast<T*>(nodes_[--count_]);
+            --count_;
+            cold_ = std::min(cold_, count_);
+            return static_cast<T*>(nodes_[count_]);
         }
         return std::allocator<T>{}.allocate(n);
     }
@@ -50,7 +53,11 @@ public:
     {
         if (n == 1 && count_ < limit_ && (!count_ || release_ == release<T>))
         {
-            release_ = release<T>;
+            if (!count_)
+            {
+                watch();
+                release_ = release<T>;
+            }
             nodes_[count_++] = block;
             return;
         }
@@ -58,6 +65,24 @@ public:
     }
 
 private:
+    void reduce(std::size_t keep) noexcept
+    {
+        while (count_ > keep)
+        {
+            release_(nodes_[--count_]);
+        }
+    }
+
+    // The low-water mark counts spare slots never needed since the last
+    // sweep. All free slots have the same type and are interchangeable.
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& pool = static_cast<stream_nodes&>(entry);
+        pool.reduce(pool.count_ - pool.cold_);
+        pool.cold_ = pool.count_;
+        return pool.count_ != 0;
+    }
+
     template <class T>
     static void release(void* block) noexcept
     {
@@ -65,8 +90,9 @@ private:
     }
 
     std::array<void*, max_cached> nodes_{};
-    const std::size_t limit_;
-    std::size_t count_ = 0;
+    const std::uint8_t limit_;
+    std::uint8_t count_ = 0;
+    std::uint8_t cold_ = 0;
     void (*release_)(void*) noexcept = nullptr;
 };
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -498,6 +499,40 @@ TEST_CASE("HTTP/3 stream lookup rolls back a failed open without moving other st
         CHECK(streams.find(0) == saved);
         CHECK(streams.try_emplace(6, false).second);
         streams.erase(6);
+    }
+}
+
+TEST_CASE("HTTP/3 releases only excess stream storage while the connection stays open")
+{
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    pace::http3::stream_nodes nodes(8);
+    using table = pace::http3::stream_table<unsigned>;
+    table streams{nodes};
+    const auto saved = streams.try_emplace(0, 42U).first;
+    const auto burst = [&](stream_id count)
+    {
+        for (stream_id n = 1; n <= count; ++n)
+        {
+            streams.try_emplace(n * 4, 3U);
+        }
+        for (stream_id n = 1; n <= count; ++n)
+        {
+            streams.erase(n * 4);
+        }
+    };
+    for (int round = 0; round < 2; ++round)
+    {
+        burst(32);
+        CHECK(nodes.retained() == 8);
+        CHECK(worker.poll_timeout(-1) == 0);
+        burst(3);
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK(nodes.retained() == 3);
+        CHECK(worker.poll_timeout(-1) == -1);
+        CHECK(nodes.retained() == 0);
+        CHECK(streams.size() == 1);
+        CHECK(streams.find(0) == saved);
+        CHECK(saved->second == 42);
     }
 }
 
