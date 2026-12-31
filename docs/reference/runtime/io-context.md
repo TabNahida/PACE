@@ -62,6 +62,7 @@ int main()
 | Resource | throughput | balanced | low-memory | low-cpu |
 |:--|--:|--:|--:|--:|
 | Frame cache per reactor | 128 KiB | 128 KiB | 32 KiB | 128 KiB |
+| Cache inspection interval per worker | 2 s | 1 s | 500 ms | 4 s |
 | Linux QUIC native batch receive slots, 64 KiB each | 8 | 4 | 2 | 8 |
 | Completed QUIC packet buffers per port, up to 2 KiB each | 64 | 32 | 8 | 64 |
 | Idle HTTP/3 nodes per pool, four pools per connection | 16 | 8 | 2 | 16 |
@@ -78,6 +79,11 @@ int main()
 Small coroutine frames and eligible allocator nodes share the frame cache. The cache uses 29 size classes
 from 32 through 4,096 bytes, with four equal steps between consecutive powers of two. The budget
 counts the rounded capacity of idle blocks. Larger allocations bypass the cache. Sanitizer builds disable it.
+A worker grows the pool on demand up to its budget. A free block must remain unused for a full
+inspection interval before the worker can release it. The worker spreads reclamation over multiple
+turns and wakes even when open connections are quiet. Once the caches drain, the worker stops waking
+for maintenance. The allocator decides when released pages leave the process's resident set.
+
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.
 

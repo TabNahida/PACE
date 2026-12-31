@@ -2,6 +2,7 @@
 #include <pace/runtime/runtime.hpp>
 #include "runtime/descriptor_map.hpp"
 #include "runtime/frame_pool.hpp"
+#include "runtime/idle_cache.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/random_bytes.hpp"
@@ -2284,6 +2285,106 @@ TEST_CASE("resource profiles override the build default without changing backend
     const auto unknown = static_cast<profile>(-1);
     CHECK_THROWS_AS(pace::io_context(io.backend(), unknown), std::invalid_argument);
     CHECK_THROWS_AS(pace::runtime(1, io.backend(), unknown), std::invalid_argument);
+}
+
+TEST_CASE("the worker trims idle frames without a new request and admits another burst")
+{
+    using promise = pace::detail::promise_base;
+    constexpr std::size_t size = 4096;
+    constexpr std::size_t expected = pace::frame_pool_enabled ? 8 * size : 0;
+    auto burst = []
+    {
+        std::array<void*, 12> blocks{};
+        for (auto& block : blocks)
+        {
+            block = promise::operator new(size);
+        }
+        for (auto* block : blocks)
+        {
+            promise::operator delete(block, size);
+        }
+    };
+    pace::io_context io({}, pace::resource_profile::low_memory);
+    void* in_use = nullptr;
+    pace::io_context::timer_handle sample;
+    io.post(
+        [&]
+        {
+            in_use = promise::operator new(size);
+            *static_cast<std::byte*>(in_use) = std::byte{0x61};
+            burst();
+            CHECK(pace::detail::retained_frame_bytes() == expected);
+            sample = io.call_after(
+                1500ms,
+                [&]
+                {
+                    CHECK(pace::detail::retained_frame_bytes() == 0);
+                    CHECK(*static_cast<std::byte*>(in_use) == std::byte{0x61});
+                    burst();
+                    CHECK(pace::detail::retained_frame_bytes() == expected);
+                    io.stop();
+                }
+            );
+        }
+    );
+    io.run();
+    promise::operator delete(in_use, size);
+    CHECK(pace::detail::retained_frame_bytes() == 0);
+}
+
+TEST_CASE("worker cache registration is bounded and can end before or after run")
+{
+    struct retained : pace::detail::idle_cache
+    {
+        std::size_t sweeps = 0;
+
+        retained()
+            : idle_cache([](idle_cache& base) noexcept { return ++static_cast<retained&>(base).sweeps == 1; })
+        {
+        }
+
+        using idle_cache::watch;
+    };
+
+    retained survivor;
+    survivor.watch();
+    {
+        pace::detail::cache_maintenance caches{0ms};
+        std::array<retained, 65> entries;
+        survivor.watch();
+        {
+            retained removed;
+            removed.watch();
+            for (auto& entry : entries)
+            {
+                entry.watch();
+            }
+            CHECK(caches.poll_timeout(-1) == 1);
+            CHECK(entries.back().sweeps == 1);
+            CHECK(entries.front().sweeps == 0);
+        }
+        CHECK(caches.poll_timeout(0) == 0);
+    }
+    pace::io_context io({}, pace::resource_profile::low_memory);
+    pace::io_context::timer_handle sample;
+    io.post(
+        [&]
+        {
+            survivor.watch();
+            survivor.watch();
+            sample = io.call_after(
+                1400ms,
+                [&]
+                {
+                    CHECK(survivor.sweeps == 2);
+                    survivor.watch();
+                    io.stop();
+                }
+            );
+        }
+    );
+    io.run();
+    CHECK(survivor.sweeps == 2);
 }
 
 TEST_CASE("each resource profile bounds its own cache and keeps whole QUIC receive slots")

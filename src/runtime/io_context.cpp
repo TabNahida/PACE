@@ -1,4 +1,5 @@
 #include "runtime/frame_pool.hpp"
+#include "runtime/idle_cache.hpp"
 #include "runtime/io_context_state.hpp"
 
 #include <array>
@@ -49,24 +50,59 @@ static_assert(
     }()
 );
 
-struct frame_cache
+struct frame_cache : detail::idle_cache
 {
+    using idle_cache::watch;
+    detail::cache_maintenance maintenance;
+
     struct node
     {
         node* next;
+        bool cold;
     };
 
     std::array<node*, frame_class(largest_frame) + 1> lists{};
     std::size_t retained = 0;
     const std::size_t limit;
 
-    explicit frame_cache(std::size_t bytes) noexcept
-        : limit(bytes)
+    explicit frame_cache(const detail::resource_limits& limits) noexcept
+        : idle_cache(trim)
+        , maintenance(limits.cache_interval)
+        , limit(limits.frame_cache_bytes)
     {
     }
 
     frame_cache(const frame_cache&) = delete;
     frame_cache& operator=(const frame_cache&) = delete;
+
+    // Recently returned storage is at the front of each size class.
+    // A block has to survive a complete period without reuse to be cold.
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& cache = static_cast<frame_cache&>(entry);
+        std::size_t releases = 0;
+        for (std::size_t i = 0; i < cache.lists.size(); ++i)
+        {
+            auto** slot = &cache.lists[i];
+            while (*slot && !(*slot)->cold)
+            {
+                (*slot)->cold = true;
+                slot = &(*slot)->next;
+            }
+            while (*slot)
+            {
+                auto* old = *slot;
+                *slot = old->next;
+                cache.retained -= frame_capacity(i);
+                ::operator delete(old);
+                if (++releases == 512)
+                {
+                    return cache.retained != 0;
+                }
+            }
+        }
+        return cache.retained != 0;
+    }
 
     ~frame_cache()
     {
@@ -132,7 +168,8 @@ void detail::promise_base::operator delete(void* frame, std::size_t size) noexce
         const auto capacity = frame_capacity(index);
         if (cache->retained + capacity <= cache->limit)
         {
-            cache->lists[index] = ::new (frame) frame_cache::node{cache->lists[index]};
+            cache->watch();
+            cache->lists[index] = ::new (frame) frame_cache::node{cache->lists[index], false};
             cache->retained += capacity;
             return;
         }
@@ -413,7 +450,7 @@ void io_context::run()
         throw std::logic_error("io_context already running");
     }
 
-    frame_cache frames(p.limits.frame_cache_bytes);
+    frame_cache frames(p.limits);
 
     struct reset_guard
     {
@@ -494,6 +531,7 @@ void io_context::run_loop()
 {
     auto& p = *impl_;
     profiling::scope run_timing(profiling::stage::reactor_run);
+    auto& caches = active_frame_cache->maintenance;
     // By value on purpose: taking the exception_ptr by reference changes how this loop is compiled and
     // made the yield hot path about 45% slower in most runs (Apple M-series, clang, kqueue).
     // NOLINTNEXTLINE(performance-unnecessary-value-param): keeps the run loop's code generation
@@ -703,6 +741,7 @@ void io_context::run_loop()
                 deadline <= current ? 0 : std::chrono::ceil<std::chrono::milliseconds>(deadline - current).count();
             timeout = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
         }
+        timeout = caches.poll_timeout(timeout);
         timer_timing.close();
         // A sparse readiness notification often leads to a short chain of local work (a protocol
         // reader, an application task, then a writer). Timers and inbox work still run each turn.

@@ -2,6 +2,7 @@
 
 #include <pace/runtime/resource_profile.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <stdexcept>
 
@@ -26,6 +27,7 @@ struct resource_limits
     bool release_tls_input = false;
     bool wake_only_when_waiting = false;
     bool cancel_idle_http_timers = false;
+    std::chrono::milliseconds cache_interval{2000};
 };
 
 [[nodiscard]] constexpr resource_limits limits_for(resource_profile profile)
@@ -49,6 +51,7 @@ struct resource_limits
                 .share_http2_read_buffer = true,
                 .trim_http2_buffers = true,
                 .release_tls_input = true,
+                .cache_interval = std::chrono::milliseconds{500},
             };
         case resource_profile::low_cpu:
             return {
@@ -57,6 +60,7 @@ struct resource_limits
                 .reuse_udp_window = true,
                 .wake_only_when_waiting = true,
                 .cancel_idle_http_timers = true,
+                .cache_interval = std::chrono::milliseconds{4000},
             };
         case resource_profile::balanced:
             // Keep frequently reused task frames and compact only disproportionately small datagrams.
@@ -71,6 +75,7 @@ struct resource_limits
                 .trim_websocket_buffers = true,
                 .share_http2_read_buffer = true,
                 .release_tls_input = true,
+                .cache_interval = std::chrono::milliseconds{1000},
             };
     }
     throw std::invalid_argument("unknown PACE resource profile");
