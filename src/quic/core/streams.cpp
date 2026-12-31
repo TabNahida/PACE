@@ -190,9 +190,12 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
 
 std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bool sending)
 {
-    if (auto it = streams.find(id); it != streams.end())
+    // The next peer stream normally follows the last active ID. For an
+    // earlier ID, use the same tree search for lookup and insertion.
+    const auto position = streams.empty() || streams.rbegin()->first < id ? streams.end() : streams.lower_bound(id);
+    if (position != streams.end() && position->first == id)
     {
-        return it->second;
+        return position->second;
     }
     const bool uni = (id & 2) != 0;
     const bool ours = (id & 1) == server();
@@ -218,7 +221,7 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
     const auto receive_window = owner->config->stream_window;
     stream->window = {receive_window, receive_window, 0, now()};
-    streams.emplace(id, stream);
+    streams.emplace_hint(position, id, stream);
     if (!ours && !sending)
     {
         incoming.push_back(stream);
@@ -373,7 +376,12 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
     // After a RESET_STREAM_AT, once the bytes it still delivers are acknowledged.
     const bool send_complete = (uni && !ours) || (s.send_reset && s.acknowledged >= s.reliable_size)
                                || (s.fin_acked && s.acknowledged == s.total);
-    if (!s.released || !receive_complete || !send_complete || !streams.contains(s.id))
+    if (!s.released || !receive_complete || !send_complete)
+    {
+        return;
+    }
+    const auto retiring = streams.find(s.id);
+    if (retiring == streams.end() || retiring->second.get() != &s)
     {
         return;
     }
@@ -388,7 +396,7 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
     }
     // Coalesce closed IDs by initiator and direction, so late retransmissions cannot reopen streams.
     insert_number(closed_streams[s.id % 4], s.id / 4);
-    streams.erase(s.id);
+    streams.erase(retiring);
 }
 
 void connection_state::reset_received(stream_buffer& s, std::uint64_t code)

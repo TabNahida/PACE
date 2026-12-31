@@ -7460,6 +7460,33 @@ TEST_CASE("idle established QUIC arms a delayed ACK and schedules immediate feed
     CHECK(c.space(kind::application).ack_at <= clock::now());
 }
 
+TEST_CASE("QUIC keeps live stream objects across interleaved opens and retirements")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = test.owner->config->initial_bidi_streams = 64;
+    auto retained = c.stream_for(4);
+    auto last = c.stream_for(252);
+    for (std::uint64_t id = 248; id > 4; id -= 4)
+    {
+        const auto current = c.stream_for(id);
+        CHECK(c.stream_for(id) == current);
+        CHECK(c.stream_for(4) == retained);
+        current->final_size = 0;
+        current->finish = current->fin_acked = true;
+        c.release(*current);
+        CHECK(c.stream_closed(id));
+        CHECK_FALSE(c.streams.contains(id));
+    }
+    const auto early = c.stream_for(0);
+    CHECK(c.stream_for(252) == last);
+    CHECK_FALSE(c.stream_closed(4));
+    CHECK(c.streams.size() == 3);
+    CHECK(early->id == 0);
+}
+
 TEST_CASE("QUIC replenishes stream slots in batches before the peer runs out")
 {
     using namespace quic::detail;
