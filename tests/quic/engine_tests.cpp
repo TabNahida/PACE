@@ -1943,6 +1943,108 @@ TEST_CASE("native QUIC retains a queued slice and its route after an ordinary da
     CHECK(next.payload().front() == std::byte{0x73});
 }
 
+TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& port = *test.owner->port;
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        test.pending(kind::application, 1400);
+    }
+    test.state->flush<false>();
+    REQUIRE(port.packets.size() == 4);
+    std::shared_ptr<connection_state> current;
+    REQUIRE(test.owner->live(port.packets[0], port, current));
+    REQUIRE(current == test.state);
+    CHECK(test.owner->live(port.packets[1], port, current));
+    if (auto& metadata = port.packets[2].quic)
+    {
+        ++metadata->generation;
+    }
+    else
+    {
+        FAIL("missing queued QUIC metadata");
+    }
+    CHECK_FALSE(test.owner->live(port.packets[2], port, current));
+    test.state->pmtu.current = 1200;
+    CHECK_FALSE(test.owner->live(port.packets[3], port, current));
+
+    auto other = std::make_shared<connection_io>(test.owner);
+    auto& next = port.packets[1];
+    next.connection = other;
+    next.quic.reset();
+    next.path_mtu_limited = false;
+    REQUIRE(test.owner->live(next, port, current));
+    CHECK(current == other);
+    other.reset();
+    next.quic.emplace();
+    CHECK_FALSE(test.owner->live(next, port, current));
+    CHECK(next.connection.expired());
+    CHECK_FALSE(current);
+    next.quic.reset();
+    CHECK(test.owner->live(next, port, current));
+}
+
+TEST_CASE("native QUIC stops borrowing queued packets when a retiring owner's trace closes the endpoint")
+{
+    using namespace quic::detail;
+    bool closing{};
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& port = *test.owner->port;
+    test.owner->config->log_destination = quic::trace::qlog(
+        [&](std::string_view) -> quic::trace::qlog::writer
+        {
+            return [&](std::string_view)
+            {
+                if (closing)
+                {
+                    test.owner->close();
+                }
+            };
+        }
+    );
+    std::shared_ptr<connection_state> current = std::make_shared<connection_io>(test.owner);
+    current->log = qlog_trace::start(*current);
+    REQUIRE(current->log);
+    auto& next = port.packets.emplace_back();
+    next.connection = test.state;
+    REQUIRE(test.owner->open);
+    closing = true;
+    CHECK_FALSE(test.owner->live(next, port, current));
+    CHECK_FALSE(test.owner->open);
+    CHECK_FALSE(current);
+    CHECK(port.packets.empty());
+}
+
+TEST_CASE("native QUIC stops preparing the batch if a congestion callback closes the endpoint")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    test.pending(kind::application, 100);
+    c.flush<false>();
+    auto& port = *test.owner->port;
+    REQUIRE(port.packets.size() == 1);
+    auto* controller = c.path.controller;
+    const auto window = c.path.window;
+    c.path.controller = test.owner.get();
+    c.path.window = [](void* context)
+    {
+        static_cast<engine*>(context)->close();
+        return std::numeric_limits<std::uint64_t>::max();
+    };
+    const auto valid = test.owner->live(port.packets.front(), port);
+    c.path.controller = controller;
+    c.path.window = window;
+    CHECK_FALSE(valid);
+    CHECK_FALSE(test.owner->open);
+    CHECK(port.packets.empty());
+}
+
 TEST_CASE("native QUIC completes only the accepted submitted prefix for one connection")
 {
     using namespace quic::detail;

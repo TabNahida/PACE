@@ -357,6 +357,7 @@ std::size_t send_batch(
     };
     udp::send_batch batch;
     const bool offload = mode == udp::batch_mode::offload;
+    std::shared_ptr<connection_state> current;
     for (auto& packet : packets)
     {
         const auto count = batch.size();
@@ -383,7 +384,7 @@ std::size_t send_batch(
                 break;
             }
         }
-        if (!owner.live(packet, port))
+        if (!owner.live(packet, port, current))
         {
             // Reporting a policy failure can close the engine from its trace callback and clear the queue.
             if (!owner.open || !owner.holds(port))
@@ -396,8 +397,8 @@ std::size_t send_batch(
         {
             break;
         }
-        if (const auto c = packet.quic && packet.quic->level == kind::handshake ? packet.connection.lock() : nullptr;
-            c && !c->server() && c->key(kind::initial).tx)
+        if (packet.quic && packet.quic->level == kind::handshake && current && !current->server()
+            && current->key(kind::initial).tx)
         {
             break; // Completing this write discards Initial keys before preparing another batch.
         }

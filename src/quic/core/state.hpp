@@ -1200,10 +1200,18 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         send_slice slice = {},
         bool reserved = false
     );
+
     // Whether a queued datagram may still leave: its connection and path are open and its keys and route current.
     // With `submit` the connection accounts for it as submitted.
     // A deferred ACK Delay is stamped and its packet sealed here, as the socket takes it.
-    bool live(outgoing_packet&, const local_port&, bool submit = false) const;
+    bool live(outgoing_packet& packet, const local_port& socket, bool submit = false) const
+    {
+        std::shared_ptr<connection_state> owner;
+        return live(packet, socket, owner, submit);
+    }
+
+    // The native writer may retain one owner while preparing a synchronous batch.
+    bool live(outgoing_packet&, const local_port&, std::shared_ptr<connection_state>&, bool submit = false) const;
     // A queued datagram left the queue with `result`.
     static void finish(const outgoing_packet&, output_result result);
     template <bool tracing>

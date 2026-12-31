@@ -520,17 +520,39 @@ void local_port::clear()
     waiters.clear();
 }
 
-bool endpoint::live(outgoing_packet& packet, const local_port& socket, bool submit) const
+bool endpoint::live(
+    outgoing_packet& packet,
+    const local_port& socket,
+    std::shared_ptr<connection_state>& c,
+    bool submit
+) const
 {
     if (!open)
     {
         return false;
     }
-    if (!holds(socket) && (!packet.quic || !packet.quic->response || retiring.empty() || !retires(socket)))
+    // A run of packets from one connection only needs one promotion. Keep all
+    // eligibility checks per packet, including a policy change within this batch.
+    // A writer's reference alone must not keep a retired owner eligible.
+    if (c && (c.owner_before(packet.connection) || packet.connection.owner_before(c) || c.use_count() == 1))
+    {
+        c.reset();
+        // Destroying the previous owner can write its final trace record. The
+        // trace sink can synchronously close this endpoint and clear the queue.
+        if (!open)
+        {
+            return false;
+        }
+    }
+    if (!holds(socket) && (retiring.empty() || !retires(socket) || !packet.quic || !packet.quic->response))
     {
         return false;
     }
-    if (auto c = packet.connection.lock())
+    if (!c)
+    {
+        c = packet.connection.lock();
+    }
+    if (c)
     {
         const auto id = packet.path_id;
         const bool active = id ? !c->paths.at(id).abandoned : !c->zero_abandoned;
@@ -557,7 +579,8 @@ bool endpoint::live(outgoing_packet& packet, const local_port& socket, bool subm
             const auto& controller = c->controller_for(id);
             try
             {
-                if (c->recovery_for(id).in_flight() > controller.window(controller.controller))
+                const auto flight = c->recovery_for(id).in_flight();
+                if (flight > controller.window(controller.controller) || !open || !c->open)
                 {
                     return false;
                 }
