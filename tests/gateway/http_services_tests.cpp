@@ -1276,6 +1276,53 @@ TEST_CASE("static files borrow a request synchronously and share the lazy servic
     CHECK(files.serve(incoming).status == 304);
 }
 
+TEST_CASE("rotating shared file hits respect TTL, clear and outstanding replies")
+{
+    directory dir;
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 1s, .shards = 1};
+    options.share_cached_body = true;
+    dir.write("a", "old");
+    dir.write("b", "other");
+    g::static_files files("/", dir.path, options);
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            auto a = request("/a");
+            const auto b = request("/b");
+            require(files.serve(a).body_view() == "old" && files.serve(b).body_view() == "other", "populate");
+            const auto saved = files.serve(a);
+            std::weak_ptr<const std::string> previous;
+            for (int i = 0; i != 8; ++i)
+            {
+                const auto reply = files.serve(b);
+                require(reply.shared_body && reply.body_view() == "other", "wrong second file");
+                previous = reply.shared_body;
+                require(saved.shared_body && files.serve(a).shared_body == saved.shared_body, "wrong snapshot");
+            }
+            require(files.cache_statistics().hits == 17, "rotating hits must be counted once");
+            dir.write("a", "new version");
+            require(files.serve(a).body_view() == "old", "file identity");
+            a.headers.push_back({"Cache-Control", "no-cache"});
+            require(files.serve(a).body_view() == "new version", "cache bypass");
+            a = request("/a");
+            dir.write("a", "after clear");
+            std::thread clearing([files] { files.clear_cache(); });
+            clearing.join();
+            require(files.serve(a).body_view() == "after clear", "stale hit after clear");
+            require(previous.expired(), "weak file hints pinned an evicted body");
+            require(saved.body_view() == "old", "clearing invalidated an in-flight reply");
+            (void)files.serve(b);
+            (void)files.serve(a);
+            (void)files.serve(b);
+            (void)files.serve(a);
+            dir.write("b", "after expiry");
+            co_await pace::sleep_for(1100ms);
+            require(files.serve(b).body_view() == "after expiry", "file hint extended TTL");
+        }
+    );
+}
+
 TEST_CASE("a registered static handler owns its service and lazy reads start on await")
 {
     directory dir;
@@ -1367,6 +1414,15 @@ TEST_CASE("static file cache revalidation follows edits, replacement, directory 
             }
 #ifndef _WIN32
             require(files.cache_statistics().hits >= 4, "stable files must produce revalidated cache hits");
+            auto sharing = options;
+            sharing.share_cached_body = true;
+            g::static_files rotating("/static", dir.path, sharing);
+            for (unsigned i = 0; i != 4; ++i)
+            {
+                require(rotating.serve(request("/static/plain.txt")).body_view() == "first", "plain snapshot");
+                require(rotating.serve(request("/static/sub/logo.txt")).body_view() == "image", "second snapshot");
+            }
+            require(rotating.cache_statistics().hits == 6, "rotating revalidated hits");
 #endif
             const auto path = dir.path / "plain.txt";
             const auto timestamp = fs::last_write_time(path);
@@ -1374,6 +1430,9 @@ TEST_CASE("static file cache revalidation follows edits, replacement, directory 
             fs::last_write_time(path, timestamp);
             const auto edited = co_await files(validator);
             require(edited.status == 200 && edited.body == "other", "same-size edit with restored mtime");
+#ifndef _WIN32
+            require(rotating.serve(validator).body_view() == "other", "stale shared snapshot after edit");
+#endif
             require(edited.header("ETag") != saved.header("ETag") && saved.body == "first", "immutable old response");
             dir.write("replacement", "newer");
             fs::last_write_time(dir.path / "replacement", timestamp);

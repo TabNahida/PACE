@@ -404,8 +404,21 @@ struct response_cache::implementation
         }
     };
 
+    struct file_hint
+    {
+        std::string key;
+        std::weak_ptr<const response> value;
+        shard* source = nullptr;
+        std::uint64_t generation = UINT64_MAX;
+        clock_type::time_point expiry{}, inserted{};
+    };
+
     struct reader
     {
+        // Rotating static assets get a small weak index. Only the usual last
+        // snapshot can keep an evicted body alive in this context.
+        static constexpr std::size_t hint_slots = 61, max_hint_key = 256;
+        std::vector<file_hint> hints;
         std::shared_ptr<implementation> owner;
         std::string key;
         std::shared_ptr<const response> value;
@@ -484,8 +497,12 @@ struct response_cache::implementation
     }
 
     template <class Make>
-    static auto find_snapshot(const std::shared_ptr<implementation>& self, std::string_view key, Make&& make)
-        -> std::optional<std::invoke_result_t<Make&, const std::shared_ptr<const response>&, std::chrono::seconds>>
+    static auto find_snapshot(
+        const std::shared_ptr<implementation>& self,
+        std::string_view key,
+        Make&& make,
+        bool shared_file = false
+    ) -> std::optional<std::invoke_result_t<Make&, const std::shared_ptr<const response>&, std::chrono::seconds>>
     {
         auto* io = io_context::current();
         if (!io)
@@ -508,6 +525,28 @@ struct response_cache::implementation
             return make(local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
         }
         local->value.reset();
+        // A cache hit can rotate among a few files on every request. A weak
+        // reference does not keep the body alive. The generation check also
+        // rejects a stale entry while another response still owns the bytes.
+        file_hint* hint = nullptr;
+        const bool remember = shared_file && key.size() <= reader::max_hint_key && self->options.max_entries > 1;
+        if (remember && !local->hints.empty())
+        {
+            hint = &local->hints[string_hash{}(key) % local->hints.size()];
+            if (hint->generation != UINT64_MAX && now < hint->expiry && hint->key == key
+                && hint->source->generation.load(std::memory_order_acquire) == hint->generation)
+            {
+                if (auto pinned = hint->value.lock())
+                {
+                    local->hits.fetch_add(1, std::memory_order_relaxed);
+                    return make(
+                        std::move(pinned),
+                        std::chrono::duration_cast<std::chrono::seconds>(now - hint->inserted)
+                    );
+                }
+            }
+        }
+        const bool rotating = remember && !hint && !local->key.empty() && local->key != key;
         auto& s = self->select(key);
         {
             std::scoped_lock lock(s.mutex);
@@ -533,6 +572,21 @@ struct response_cache::implementation
             local->inserted = value.inserted;
             ++s.stats.hits;
             value.referenced = true;
+        }
+        if (rotating)
+        {
+            local->hints.resize(std::min<std::size_t>(self->options.max_entries, reader::hint_slots));
+            hint = &local->hints[string_hash{}(key) % local->hints.size()];
+        }
+        if (hint)
+        {
+            hint->generation = UINT64_MAX;
+            hint->key = key;
+            hint->source = &s;
+            hint->value = local->value;
+            hint->expiry = local->expiry;
+            hint->inserted = local->inserted;
+            hint->generation = local->generation;
         }
         return make(
             local->value,
@@ -1051,19 +1105,21 @@ struct static_files::implementation
         return response_cache::implementation::find_snapshot(
             cache.impl_,
             key,
-            [this](const std::shared_ptr<const response>& owner, std::chrono::seconds)
+            [this](auto&& owner, std::chrono::seconds)
             {
                 const auto& value = *owner;
                 response copy{.body = {}, .content_type = value.content_type, .headers = value.headers};
                 if (options.share_cached_body && !value.body.empty())
                 {
-                    copy.shared_body = std::shared_ptr<const std::string>(owner, &value.body);
+                    copy.shared_body =
+                        std::shared_ptr<const std::string>(std::forward<decltype(owner)>(owner), &value.body);
                     return copy;
                 }
                 http::response_body_buffer::acquire(copy.body, value.body.size());
                 copy.body.assign(value.body);
                 return copy;
-            }
+            },
+            options.share_cached_body
         );
     }
 
