@@ -2767,6 +2767,71 @@ TEST_CASE("QUIC retries the same single STREAM after the port runs out of room")
     CHECK(sent->latest_packet == space.sent.rbegin()->first);
 }
 
+TEST_CASE("QUIC rotates released streams and retires each only after its last ACK gap closes")
+{
+    pair test(103);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    const auto before = c.buffered_send;
+    const auto consumed = c.window.consumed;
+    constexpr auto ready = core::stream_buffer::ready_limit;
+    const auto data = pattern(13, 4);
+    const auto queue = [&]
+    {
+        auto out = open_stream(test.client, quic::stream_type::unidirectional);
+        REQUIRE(out);
+        for (unsigned i = 0; i < ready + 2; ++i)
+        {
+            c.send_stream(out->data, data, i == ready + 1);
+        }
+        return out->data;
+    };
+    // The application has finished both writes before the first packet leaves.
+    const auto a = queue();
+    const auto b = queue();
+    REQUIRE(a->released);
+    REQUIRE(b->released);
+    core::item missing;
+    const auto rotate = [&](const auto& stream, unsigned first, unsigned count)
+    {
+        for (auto i = first; i < first + count; ++i)
+        {
+            REQUIRE_FALSE(space.pending.empty());
+            auto frame = space.pending.front();
+            CHECK(frame->stream.lock() == stream);
+            CHECK(frame->offset == i * data.size());
+            space.pop_pending();
+            if (stream == a && i == 0)
+            {
+                missing = std::move(frame);
+            }
+            else
+            {
+                c.settle(frame);
+            }
+        }
+    };
+    rotate(a, 0, ready);
+    rotate(b, 0, ready);
+    rotate(a, ready, 2);
+    rotate(b, ready, 2);
+    REQUIRE(missing);
+    CHECK(space.pending.empty());
+    CHECK(a->fin_acked);
+    CHECK(a->acknowledged == 0);
+    CHECK_FALSE(c.stream_closed(a->id));
+    CHECK(c.stream_closed(b->id));
+    CHECK(c.buffered_send == before + data.size());
+    c.settle(missing);
+    CHECK(a->acknowledged == a->total);
+    CHECK(c.stream_closed(a->id));
+    CHECK(c.window.consumed == consumed);
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("QUIC rotates short private queues and trims their spilled suffix on reliable reset")
 {
     pair test(64);

@@ -135,10 +135,18 @@ void stream_buffer::clear_receive()
     fragments.clear();
 }
 
+namespace
+{
+bool credit_due(const receive_window& window) noexcept
+{
+    return window.limit - window.consumed <= window.size / 2;
+}
+} // namespace
+
 bool receive_window::advance(std::uint64_t amount, micros rtt, std::uint64_t cap, stamp now)
 {
     consumed += amount;
-    if (limit - consumed > size / 2)
+    if (!credit_due(*this))
     {
         return false;
     }
@@ -374,14 +382,19 @@ void connection_state::receive_stream(
 
 void connection_state::consumed(stream_buffer& s, std::uint64_t n)
 {
-    const auto time = now();
-    if (s.window.advance(n, srtt, owner->config->max_stream_window, time) && !s.final_size)
+    // After application release each STREAM ACK rechecks retirement without
+    // consuming input. Only a credit update needs the host clock.
+    if (n || credit_due(s.window) || credit_due(window))
     {
-        enqueue(kind::application, wire::encode(wire::max_stream_data_frame{s.id, s.window.limit}));
-    }
-    if (window.advance(n, srtt, owner->config->max_connection_window, time))
-    {
-        enqueue(kind::application, wire::encode(wire::max_data_frame{window.limit}));
+        const auto time = now();
+        if (s.window.advance(n, srtt, owner->config->max_stream_window, time) && !s.final_size)
+        {
+            enqueue(kind::application, wire::encode(wire::max_stream_data_frame{s.id, s.window.limit}));
+        }
+        if (window.advance(n, srtt, owner->config->max_connection_window, time))
+        {
+            enqueue(kind::application, wire::encode(wire::max_data_frame{window.limit}));
+        }
     }
     const bool uni = (s.id & 2) != 0;
     const bool ours = (s.id & 1) == server();
