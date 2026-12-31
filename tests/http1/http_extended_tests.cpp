@@ -4223,6 +4223,93 @@ TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, 
     );
 }
 
+TEST_CASE("HTTP/1 interleaved pipelines retain their own output across window reuse and growth")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::handler(
+                [](const request& req)
+                {
+                    auto body = std::string(req.header("Host")) + req.target;
+                    if (req.target.starts_with("/c"))
+                    {
+                        body.append(170, 'x');
+                    }
+                    return pace::http::text(std::move(body));
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto a = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto first = co_await listener.accept();
+                    auto b = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto second = co_await listener.accept();
+                    (void)group.spawn(pace::http1::serve_connection(std::move(first), handle));
+                    (void)group.spawn(pace::http1::serve_connection(std::move(second), handle));
+                    // Warm both windows, grow beyond the compact batch, then split
+                    // the next head across a write that can exchange buffers.
+                    constexpr std::string_view paths = "0123456789ab";
+                    constexpr std::string_view start = "GET /";
+                    for (const char round : std::string_view("abcdef"))
+                    {
+                        for (auto* client : {&a, &b})
+                        {
+                            std::string input;
+                            for (const char path : paths)
+                            {
+                                input.append(start).push_back(round);
+                                input.push_back(path);
+                                input.append(" HTTP/1.1\r\nHost: ")
+                                    .append(client == &a ? "one" : "two")
+                                    .append("\r\n\r\n");
+                            }
+                            if (round == 'e')
+                            {
+                                input += start;
+                            }
+                            const auto offset = round == 'f' ? start.size() : 0;
+                            co_await client->write_all(pace::as_bytes(std::string_view(input).substr(offset)));
+                        }
+                        for (auto* client : {&b, &a})
+                        {
+                            const auto prefix = std::string(client == &a ? "one/" : "two/") + round;
+                            const std::string padding(round == 'c' ? 170 : 0, 'x');
+                            std::string wire;
+                            const auto body = [&](char path)
+                            {
+                                std::string value{"\r\n\r\n"};
+                                value.append(prefix).push_back(path);
+                                value.append(padding);
+                                return value;
+                            };
+                            const auto last = body('b');
+                            co_await read_until(*client, wire, last);
+                            require(
+                                occurrences(wire, "HTTP/1.1 200 ") == paths.size() && wire.ends_with(last),
+                                "batch boundary"
+                            );
+                            auto rest = std::string_view(wire);
+                            for (const char path : paths)
+                            {
+                                const auto expected = body(path);
+                                const auto at = rest.find(expected);
+                                require(at != std::string_view::npos, "stale or out-of-order response");
+                                rest.remove_prefix(at + expected.size());
+                            }
+                        }
+                    }
+                    a.close();
+                    b.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 batch fields preserve order across size and field count boundaries")
 {
     run_test(

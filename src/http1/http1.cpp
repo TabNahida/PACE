@@ -532,6 +532,7 @@ struct request_window
     // A protocol probe can supply the first 240 bytes. Leave enough room
     // for the rest of a typical request before choosing a steady window.
     static constexpr unsigned initial = 1024 - 16;
+    static constexpr unsigned burst = 2048 - 16;
     unsigned preferred = initial;
     // An isolated large head must not leave a 16 KiB receive on an idle socket.
     static constexpr unsigned wide = 2 * head_window;
@@ -548,9 +549,9 @@ struct request_window
         {
             return initial;
         }
-        if (size <= 2048 - 16)
+        if (size <= burst)
         {
-            return 2048 - 16;
+            return burst;
         }
         return size <= gateway_head_window ? gateway_head_window : head_window;
     }
@@ -606,7 +607,6 @@ struct request_window
     // the window using the normal short-head rule.
     void pipelined()
     {
-        constexpr unsigned burst = 2048 - 16;
         if (capacity && preferred <= burst)
         {
             preferred = burst;
@@ -4138,12 +4138,43 @@ struct response_batch
 {
     static constexpr std::size_t max_count = 16;
     static constexpr std::size_t max_bytes = 4096;
-    std::string bytes;
+    std::unique_ptr<std::byte[]> bytes = std::make_unique_for_overwrite<std::byte[]>(request_window::burst);
+    std::size_t capacity{request_window::burst};
+    std::size_t size{};
     std::size_t count{};
     batch_fields previous;
 
     static std::unique_ptr<response_batch> acquire();
     static void recycle(std::unique_ptr<response_batch> sent) noexcept;
+
+    // After input.compact() the receive no longer has any readers. Exchange
+    // the two buffers so another connection can reuse the parser snapshots
+    // immediately, while the session owns the entire wire through short writes.
+    static std::string_view prepare_send(std::unique_ptr<response_batch>& batch, request_window& window) noexcept
+    {
+        const auto wire = as_string_view({batch->bytes.get(), batch->size});
+        if (window.capacity == request_window::burst && batch->size <= request_window::burst)
+        {
+            window.bytes.swap(batch->bytes);
+            std::swap(window.capacity, batch->capacity);
+            recycle(std::move(batch));
+        }
+        return wire;
+    }
+
+    static void finish_send(std::unique_ptr<response_batch>& batch, request_window& window) noexcept
+    {
+        if (batch)
+        {
+            recycle(std::move(batch));
+        }
+        else if (window.capacity > request_window::burst)
+        {
+            // A previous large batch may have grown the exchanged buffer.
+            // Release it before this connection waits for another request.
+            window.release_consumed();
+        }
+    }
 
     static std::optional<received_head> next_ready(std::string_view input, std::size_t limit, response_batch* batch)
     {
@@ -4171,7 +4202,8 @@ struct response_batch
         }
         const auto store = [&](std::string_view body, std::string_view head)
         {
-            if (body.size() + head.size() > max_bytes - (batch ? batch->bytes.size() : 0))
+            const auto length = head.size() + body.size();
+            if (length > max_bytes - (batch ? batch->size : 0))
             {
                 return false;
             }
@@ -4179,7 +4211,16 @@ struct response_batch
             {
                 batch = acquire();
             }
-            batch->bytes.append(head).append(body);
+            if (batch->size + length > batch->capacity)
+            {
+                auto grown = std::make_unique_for_overwrite<std::byte[]>(max_bytes);
+                std::copy_n(batch->bytes.get(), batch->size, grown.get());
+                batch->bytes = std::move(grown);
+                batch->capacity = max_bytes;
+            }
+            auto* const payload = std::ranges::copy(pace::as_bytes(head), batch->bytes.get() + batch->size).out;
+            std::ranges::copy(pace::as_bytes(body), payload);
+            batch->size += length;
             ++batch->count;
             http::response_body_buffer::release(reply.body);
             return true;
@@ -4207,8 +4248,8 @@ struct response_batch
     }
 };
 
-// A completed write leaves one empty batch per worker. A suspended
-// write keeps exclusive ownership until the transport has consumed it.
+// Keep one batch per worker. Writes that cannot exchange buffers keep
+// the whole batch until the transport has consumed it.
 struct batch_spare final : pace::detail::idle_cache
 {
     std::unique_ptr<response_batch> available;
@@ -4240,9 +4281,7 @@ std::unique_ptr<response_batch> response_batch::acquire()
     {
         return std::move(spare_batch.available);
     }
-    auto batch = std::make_unique<response_batch>();
-    batch->bytes.reserve(max_bytes);
-    return batch;
+    return std::make_unique<response_batch>();
 }
 
 void response_batch::recycle(std::unique_ptr<response_batch> sent) noexcept
@@ -4251,7 +4290,7 @@ void response_batch::recycle(std::unique_ptr<response_batch> sent) noexcept
     {
         sent->previous.clear();
         sent->count = 0;
-        sent->bytes.clear();
+        sent->size = 0;
         spare_batch.available = std::move(sent);
         spare_batch.recent = true;
         spare_batch.watch();
@@ -4300,7 +4339,7 @@ struct server_session
         {
             try
             {
-                if (auto write = start_write(stream, sending->bytes, {}, stall))
+                if (auto write = start_write(stream, response_batch::prepare_send(sending, window), {}, stall))
                 {
                     if (socket_wait)
                     {
@@ -4320,7 +4359,10 @@ struct server_session
             }
         }
         stall.end();
-        response_batch::recycle(std::move(sending));
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            response_batch::finish_send(sending, window);
+        }
         if (reading)
         {
             const auto waited = std::chrono::steady_clock::now() - before;
@@ -4731,7 +4773,7 @@ struct server_session
                             window.pipelined();
                         }
                         const bool flush = !more || batch->count == response_batch::max_count
-                                           || batch->bytes.size() == response_batch::max_bytes;
+                                           || batch->size == response_batch::max_bytes;
                         // Every body is read again, including the chunk framing.
                         // Trailers and incomplete uploads flush the batch. Avoid
                         // retaining large body buffers for later small requests.
@@ -4850,7 +4892,7 @@ struct server_session
                 {
                     if (batch)
                     {
-                        wire = batch->bytes;
+                        wire = response_batch::prepare_send(batch, window);
                     }
                     stall.begin();
                     {
@@ -4875,7 +4917,7 @@ struct server_session
                 {
                     // Avoid a flush task when the socket accepts the entire batch.
                     cancellation.throw_if_cancelled();
-                    if (auto write = start_write(stream, batch->bytes, {}, stall))
+                    if (auto write = start_write(stream, response_batch::prepare_send(batch, window), {}, stall))
                     {
                         if (socket_wait)
                         {
@@ -4898,10 +4940,7 @@ struct server_session
                 throw;
             }
             stall.end();
-            if (batch)
-            {
-                response_batch::recycle(std::move(batch));
-            }
+            response_batch::finish_send(batch, window);
             transferable = true;
         }
         co_return true;
