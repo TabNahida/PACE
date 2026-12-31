@@ -3615,6 +3615,78 @@ TEST_CASE("HTTP/1 receives isolated keep-alive heads and resumes a fragmented up
     );
 }
 
+TEST_CASE("HTTP/1 validates request-line separators and applies Early-Data per method on reused fields")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<request> calls;
+            const auto handle = pace::http::handler(
+                [&](const request& req)
+                {
+                    calls.push_back(req);
+                    return pace::http::text("ok");
+                }
+            );
+            const auto exchange = [&](std::string pending, std::size_t count = 1) -> pace::task<std::string>
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                pace::http1::server_options options;
+                options.bounds.max_requests_per_connection = count;
+                co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(pending));
+                co_return co_await read_to_end(client);
+            };
+            for (const auto* line : {"GET", "GET HTTP/1.1", "GET  HTTP/1.1", "GET /a b HTTP/1.1", "GET /  HTTP/1.0"})
+            {
+                const auto wire = co_await exchange(std::string(line) + "\r\nHost: test\r\n\r\n");
+                CHECK(wire.starts_with("HTTP/1.1 400 "));
+            }
+            const auto unsupported = co_await exchange("GET / HTTP/1.2\r\nHost: test\r\n\r\n");
+            CHECK(unsupported.starts_with("HTTP/1.1 505 "));
+            CHECK(calls.empty());
+            const auto legacy = co_await exchange("GET /old HTTP/1.0\r\n\r\n");
+            CHECK(legacy.find(" 200 ") != std::string::npos);
+            REQUIRE(calls.size() == 1);
+            CHECK(calls.front().version == "HTTP/1.0");
+            calls.clear();
+            const std::string fields = " HTTP/1.1\r\nHost: test\r\neArLy-DaTa: 1\r\n\r\n";
+            const auto wire = co_await exchange(
+                "GET /warm HTTP/1.1\r\nHost: test\r\n\r\nGET /safe" + fields + "GET /safe" + fields
+                    + "POST /plain HTTP/1.1\r\nHost: test\r\n\r\nPATCH /blocked" + fields,
+                5
+            );
+            CHECK(occurrences(wire, "HTTP/1.1 200 ") == 4);
+            CHECK(occurrences(wire, "HTTP/1.1 425 ") == 1);
+            REQUIRE(calls.size() == 4);
+            CHECK(calls[2].header("Early-Data") == "1");
+            CHECK_FALSE(calls[2].early_data);
+            CHECK(calls.back().target == "/plain");
+
+            // Match header_map::get even on conflicting duplicates. Repeat
+            // a full head, then share another field section across methods.
+            calls.clear();
+            const std::string plain = " HTTP/1.1\r\nHost: test\r\nEarly-Data: 0\r\nearly-data: 1\r\n\r\n";
+            const std::string marked = " HTTP/1.1\r\nHost: test\r\nearly-data: 1\r\nEarly-Data: 0\r\n\r\n";
+            const auto duplicates = co_await exchange(
+                "GET /warm HTTP/1.1\r\nHost: test\r\n\r\nPOST /ok" + plain + "POST /ok" + plain + "POST /ok" + plain
+                    + "GET /safe" + marked + "GET /safe" + marked + "PATCH /blocked" + marked,
+                7
+            );
+            CHECK(occurrences(duplicates, "HTTP/1.1 200 ") == 6);
+            CHECK(occurrences(duplicates, "HTTP/1.1 425 ") == 1);
+            REQUIRE(calls.size() == 6);
+            REQUIRE(calls[3].headers.size() == 3);
+            CHECK(calls[3].header("Early-Data") == "0");
+            CHECK(calls[3].headers[2].value == "1");
+            REQUIRE(calls.back().headers.size() == 3);
+            CHECK(calls.back().header("Early-Data") == "1");
+            CHECK(calls.back().headers[2].value == "0");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 rebases a validated field section when a new pipeline starts")
 {
     run_test(

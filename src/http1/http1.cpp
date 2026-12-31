@@ -124,6 +124,8 @@ struct framing
     bool close_named = false, keep_alive_named = false;
     // The request carries Expect: 100-continue (RFC 9110 section 10.1.1).
     bool expect_continue = false;
+    // The first Early-Data field is "1", independent of TLS early bytes.
+    bool early_data = false;
     // The request carries an Upgrade field. A response that does not switch protocols closes the connection, so
     // that an intermediary which tunnels after any Upgrade request has nothing left to forward on it.
     bool upgrade = false;
@@ -269,6 +271,7 @@ framing parse_framing(
     result.keep_alive = version == "HTTP/1.1";
     bool has_transfer = false;
     bool host = false;
+    bool seen_early_data = false;
     std::vector<std::string> declared_trailers;
     for (const auto& field : fields)
     {
@@ -384,6 +387,11 @@ framing parse_framing(
                 throw parse_failure{417};
             }
             result.expect_continue = version == "HTTP/1.1";
+        }
+        else if (request_message && name.size() == 10 && !seen_early_data && iequals(name, "early-data"))
+        {
+            seen_early_data = true;
+            result.early_data = value == "1";
         }
     }
     if (request_message && version == "HTTP/1.1" && !host)
@@ -1502,24 +1510,29 @@ void parse_request_head(
     const auto line_end = head.find("\r\n");
     const auto first = head.substr(0, line_end);
     const auto space1 = first.find(' ');
-    const auto space2 = first.find(' ', space1 == std::string_view::npos ? 0 : space1 + 1);
-    if (space1 == std::string_view::npos || space2 == std::string_view::npos
-        || first.find(' ', space2 + 1) != std::string_view::npos)
+    // The version suffix locates the last separator without rescanning the
+    // target. Its mandatory byte validation below also rejects any extra SP.
+    constexpr std::string_view suffix = " HTTP/1.1";
+    const bool current = first.ends_with(suffix);
+    const auto space2 = current ? first.size() - suffix.size() : first.rfind(' ');
+    if (space1 == space2)
     {
         throw parse_failure{400};
     }
-    auto& result = incoming.message;
-    result.method = first.substr(0, space1);
-    assign_target(result, first.substr(space1 + 1, space2 - space1 - 1));
-    result.version = first.substr(space2 + 1);
-    if (!valid_token(result.method) || !header_scan::valid_target(result.target))
+    const auto method = first.substr(0, space1);
+    const auto target = first.substr(space1 + 1, space2 - space1 - 1);
+    if (!valid_token(method) || !header_scan::valid_target(target))
     {
         throw parse_failure{400};
     }
-    if (result.version != "HTTP/1.1" && result.version != "HTTP/1.0")
+    if (!current && first.substr(space2 + 1) != "HTTP/1.0")
     {
         throw parse_failure{505};
     }
+    auto& result = incoming.message;
+    result.method = method;
+    assign_target(result, target);
+    result.version = current ? "HTTP/1.1" : "HTTP/1.0";
     if (result.method == "CONNECT")
     {
         if (!http_url::valid_connect_authority(result.target))
@@ -4413,7 +4426,7 @@ struct server_session
                 head_request = message.method == "HEAD";
                 http10 = message.version == "HTTP/1.0";
                 message.early_data = early;
-                if ((early || message.header("Early-Data") == "1") && !early_method(message.method))
+                if ((early || incoming.frame.early_data) && !early_method(message.method))
                 {
                     outgoing = response{.status = 425, .body = "Too Early\n"};
                     rejected = true;
