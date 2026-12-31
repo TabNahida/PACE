@@ -2511,7 +2511,7 @@ TEST_CASE("a lossy QUIC path that delivers every frame eventually keeps its conn
 
 TEST_CASE("QUIC completes an unsent private STREAM tail across bulk writes without consuming another ready slot")
 {
-    for (const auto length : {7U, 1025U})
+    for (const auto& [length, framing] : {std::pair{7U, 0U}, std::pair{1025U, 0U}, std::pair{1025U, 5U}})
     {
         pair test(14);
         REQUIRE(test.handshake());
@@ -2531,12 +2531,14 @@ TEST_CASE("QUIC completes an unsent private STREAM tail across bulk writes witho
             wire::append(expected, start);
         }
         auto previous = std::make_shared<const std::string>(length, 'x');
-        c.send_stream(out->data, {}, false, kind::application, pace::as_bytes(*previous), c.pin_body(previous));
+        const auto prefix = pattern(framing, 71);
+        c.send_stream(out->data, prefix, false, kind::application, pace::as_bytes(*previous), c.pin_body(previous));
+        wire::append(expected, prefix);
         wire::append(expected, pace::as_bytes(*previous));
         previous.reset();
         REQUIRE(stream.backlog);
         REQUIRE(stream.backlog->size() == 1);
-        const auto offset = expected.size() - length;
+        const auto offset = expected.size() - length - prefix.size();
         const auto head = pattern(17, 31);
         auto body = std::make_shared<const std::string>(8192, 'y');
         REQUIRE(core::write_stream(*out, head, pace::as_bytes(*body), true, &body) == head.size() + body->size());
@@ -2613,12 +2615,29 @@ TEST_CASE("QUIC retains immutable stream slices through loss and releases them o
     auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
     std::weak_ptr<const std::string> lifetime = body;
     const std::string_view prefix = "DATA";
+    SUBCASE("the batched packet writer also retains the first body slice")
+    {
+        test.client->primary_port()->batched = true;
+    }
+    SUBCASE("the ordinary packet writer retains the first body slice")
+    {
+        test.client->primary_port()->batched = false;
+    }
     const auto before = test.client->buffered_send;
     REQUIRE(
         core::write_stream(*out, pace::as_bytes(prefix), pace::as_bytes(*body), true, &body)
         == prefix.size() + data.size()
     );
     CHECK(test.client->buffered_send == before + prefix.size() + data.size());
+    {
+        const auto& pending = test.client->space(kind::application).pending;
+        REQUIRE_FALSE(pending.empty());
+        const auto& first = *pending.front();
+        REQUIRE(first.shared_payload);
+        CHECK(first.shared_payload.get() == pace::as_bytes(*body).data());
+        CHECK(std::ranges::equal(first.data, pace::as_bytes(prefix)));
+        CHECK(first.payload_tail().size() == first.bytes - prefix.size());
+    }
     REQUIRE(out->data->backlog);
     REQUIRE_FALSE(out->data->backlog->empty());
     {
@@ -2661,6 +2680,29 @@ TEST_CASE("QUIC retains immutable stream slices through loss and releases them o
     CHECK(test.client->buffered_send == before);
 }
 
+TEST_CASE("QUIC stream credit leaves a retained STREAM prefix resembling MAX_STREAMS intact")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    const auto prefix = wire::encode(wire::max_streams_frame{77, true});
+    auto body = std::make_shared<const std::string>(2048, 'a');
+    const auto& pending = c.space(kind::application).pending;
+    const auto before = pending.size();
+    c.send_stream(out->data, prefix, true, kind::application, pace::as_bytes(*body), c.pin_body(body));
+    REQUIRE(pending.size() == before + 1);
+    REQUIRE(pending.back()->shared_payload);
+    const auto limit = c.local.max_uni;
+    c.released_slots[true] = 1;
+    c.advertise_stream_credit(true, true);
+    REQUIRE(pending.size() == before + 2);
+    CHECK(pending[before]->data == prefix);
+    CHECK(pending.back()->data == wire::encode(wire::max_streams_frame{limit + 1, true}));
+}
+
 TEST_CASE("QUIC charges retained file allocations once per connection and falls back when full")
 {
     quic::transport_options options;
@@ -2701,7 +2743,18 @@ TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU re
     auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     std::weak_ptr<const std::string> lifetime = body;
     space.pending.clear();
-    c.send_stream(out->data, {}, true, kind::application, pace::as_bytes(*body), c.pin_body(body));
+    SUBCASE("a retained payload")
+    {
+        c.send_stream(out->data, {}, true, kind::application, pace::as_bytes(*body), c.pin_body(body));
+    }
+    SUBCASE("a temporary prefix and a retained payload with a later FIN")
+    {
+        auto prefix = pattern(29, 18);
+        const auto tail = pace::as_bytes(*body).subspan(prefix.size());
+        c.send_stream(out->data, prefix, false, kind::application, tail, c.pin_body(body));
+        std::ranges::fill(prefix, std::byte{});
+        c.send_stream(out->data, {}, true);
+    }
     body.reset();
     REQUIRE(space.pending.size() == 1);
     auto frame = space.pending.front();

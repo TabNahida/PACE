@@ -291,7 +291,8 @@ struct transmission
     // (connection_state::retransmitted). Parts split from it keep this and `losses`.
     stamp first_loss{};
 
-    // For an immutable STREAM slice, leave data empty and encode the header at packetization.
+    // With an immutable STREAM tail, data stores a copy of the caller's temporary prefix.
+    // The header covers both spans and is encoded at packetization.
     // Recovery can still build the exact frame after its stream weak pointer expires.
     std::uint64_t shared_stream_id{};
     std::shared_ptr<const std::byte> shared_payload{};
@@ -303,7 +304,23 @@ struct transmission
 
     std::span<const std::byte> payload_tail() const noexcept
     {
-        return {shared_payload.get(), shared_payload ? bytes : 0};
+        return {shared_payload.get(), shared_payload ? bytes - data.size() : 0};
+    }
+
+    void append_stream_data(buffer& output) const
+    {
+        if (shared_payload)
+        {
+            if (!data.empty())
+            {
+                wire::append(output, data);
+            }
+            wire::append(output, payload_tail());
+        }
+        else
+        {
+            wire::append(output, std::span(data).last(bytes));
+        }
     }
 
     void append_to(buffer& output) const
@@ -314,7 +331,7 @@ struct transmission
             return;
         }
         wire::stream_frame::write_header(output, shared_stream_id, offset, bytes, fin);
-        wire::append(output, payload_tail());
+        append_stream_data(output);
     }
 
     std::size_t frame_size() const

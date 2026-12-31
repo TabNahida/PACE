@@ -177,8 +177,8 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
         const auto type = static_cast<std::byte>(uni ? wire::max_streams_frame::last : wire::max_streams_frame::first);
         const auto& pending = space(kind::application).pending;
         const bool replace = !pending.empty() && pending.back().use_count() == 1 && !pending.back()->latest_packet
-                             && !pending.back()->done && !pending.back()->data.empty()
-                             && pending.back()->data.front() == type;
+                             && !pending.back()->done && !pending.back()->shared_payload
+                             && !pending.back()->data.empty() && pending.back()->data.front() == type;
         buffer fresh;
         auto& data = replace ? pending.back()->data : fresh;
         data.reserve(1 + wire::varint_width(next));
@@ -575,21 +575,33 @@ stream_buffers& frame_buffers()
     return buffers;
 }
 
-buffer stream_payload(std::uint64_t id, std::uint64_t offset, bytes data, bool fin, bytes tail = {}, bytes prefix = {})
+buffer take_stream_buffer(std::size_t capacity)
 {
     buffer payload;
-    const auto size = prefix.size() + data.size() + tail.size();
-    const auto capacity = stream_frame_budget + size;
     auto& buffers = frame_buffers();
     if (capacity <= stream_buffers::largest && buffers.count)
     {
         payload = std::move(buffers.unused[--buffers.count]);
     }
     payload.reserve(capacity);
+    return payload;
+}
+
+buffer stream_payload(
+    std::uint64_t id,
+    std::uint64_t offset,
+    bytes data,
+    bool fin,
+    bytes tail = {},
+    const transmission* previous = nullptr
+)
+{
+    const auto size = (previous ? previous->bytes : 0) + data.size() + tail.size();
+    auto payload = take_stream_buffer(stream_frame_budget + size);
     wire::stream_frame::write_header(payload, id, offset, size, fin);
-    if (!prefix.empty())
+    if (previous)
     {
-        wire::append(payload, prefix);
+        previous->append_stream_data(payload);
     }
     wire::append(payload, data);
     if (!tail.empty())
@@ -627,8 +639,7 @@ bool complete_backlog(connection_state& connection, stream_buffer& stream, std::
     const auto extra = packet - header - last.bytes;
     const auto first = head.first(std::min(extra, head.size()));
     const auto second = tail.first(extra - first.size());
-    const auto previous = last.shared_payload ? last.payload_tail() : bytes(last.data).last(last.bytes);
-    last.data = stream_payload(stream.id, last.offset, first, false, second, previous);
+    last.data = stream_payload(stream.id, last.offset, first, false, second, &last);
     last.shared_payload.reset();
     last.bytes += extra;
     head = head.subspan(first.size());
@@ -664,7 +675,7 @@ void connection_state::settle(const item& content)
             consumed(*stream, 0);
         }
     }
-    if (!content->shared_payload && content->bytes && content.use_count() == 1
+    if (!content->data.empty() && content->bytes && content.use_count() == 1
         && content->data.capacity() <= stream_buffers::largest)
     {
         auto& buffers = frame_buffers();
@@ -673,6 +684,7 @@ void connection_state::settle(const item& content)
             // The last retained transmission is settled. Scrub plaintext before reuse on another connection.
             crypto::erase(content->data);
             content->data.clear();
+            content->shared_payload.reset();
             buffers.unused[buffers.count++] = std::move(content->data);
         }
     }
@@ -755,8 +767,14 @@ void connection_state::send_stream(
     frame->bytes = size;
     frame->offset = s.total;
     frame->fin = fin;
-    if (backing && data.empty() && tail.size() >= 1024)
+    if (backing && tail.size() >= 1024)
     {
+        // Framing may be temporary even when the following bytes are pinned.
+        if (!data.empty())
+        {
+            frame->data = take_stream_buffer(data.size());
+            wire::append(frame->data, data);
+        }
         frame->shared_stream_id = s.id;
         frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, size);
         frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
@@ -808,8 +826,10 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
     // copying path, and release the old backing before retransmission.
     if (original->shared_payload)
     {
-        original->data.reserve(original->encoded_size());
-        original->append_to(original->data);
+        buffer materialized;
+        materialized.reserve(original->encoded_size());
+        original->append_to(materialized);
+        original->data = std::move(materialized);
         original->shared_payload.reset();
     }
     wire::reader reader{original->data};
