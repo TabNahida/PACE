@@ -581,6 +581,25 @@ TEST_CASE("Dynamic router switches mounted handlers on the same HTTP/1 keep-aliv
     );
 }
 
+TEST_CASE("Only direct synchronous handlers borrowing the request can retain a parsed HTTP head")
+{
+    const auto borrows = [](const h::handler& handler)
+    { return h::detail::handler_access::get(handler)->reads_request_sync; };
+
+    CHECK(borrows(h::make_handler([](const h::request& req) { return h::text(req.method); })));
+    CHECK(borrows(h::make_handler([](const auto& req) { return h::text(req.method); })));
+    CHECK_FALSE(borrows(h::make_handler([](h::request req) { return h::text(std::move(req.method)); })));
+    CHECK_FALSE(borrows(h::make_handler([](h::request&& req) { return h::text(std::move(req.method)); })));
+    CHECK_FALSE(
+        borrows(h::make_handler([](const h::request& req) -> task<h::response> { co_return h::text(req.method); }))
+    );
+    // The root router can select handlers with different ownership on each request.
+    h::router routes;
+    routes.get("/read", [](const h::request& req) { return h::text(req.method); });
+    routes.get("/take", [](h::request req) { return h::text(std::move(req.method)); });
+    CHECK_FALSE(borrows(h::make_handler(std::move(routes))));
+}
+
 TEST_CASE("Synchronous buffered patterns preserve borrowed and saved request parameters")
 {
     using access = h::detail::handler_access;

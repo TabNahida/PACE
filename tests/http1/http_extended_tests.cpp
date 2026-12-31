@@ -3637,7 +3637,7 @@ TEST_CASE("HTTP/1 observes cancellation from a synchronous handler inside a buff
                 std::move(server),
                 [&](const request&)
                 {
-                    if (++calls == 3)
+                    if (++calls == 5)
                     {
                         stop.request_cancellation();
                     }
@@ -3645,6 +3645,8 @@ TEST_CASE("HTTP/1 observes cancellation from a synchronous handler inside a buff
                 }
             );
             const std::string input = "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                                      "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
+                                      "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
                                       "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
                                       "GET / HTTP/1.1\r\nHost: test\r\n\r\n"
                                       "GET / HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
@@ -3658,7 +3660,7 @@ TEST_CASE("HTTP/1 observes cancellation from a synchronous handler inside a buff
             {
                 cancelled = error.code() == std::errc::operation_canceled;
             }
-            require(cancelled && calls == 3, "processed another buffered request after cancellation");
+            require(cancelled && calls == 5, "processed another buffered request after cancellation");
         }
     );
 }
@@ -3943,6 +3945,76 @@ TEST_CASE("HTTP/1 repeated pipeline heads require a complete empty line and fres
                     }
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 identical pipeline heads keep copied and moved uploads independent")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            for (const bool borrow : {true, false})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                std::vector<request> saved;
+                auto save = [&](request req)
+                {
+                    saved.push_back(std::move(req));
+                    return pace::http::text("reply-" + std::to_string(saved.size()));
+                };
+                const auto handle = borrow ? pace::http::handler([&](const request& req) { return save(req); })
+                                           : pace::http::handler(save);
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                        const std::string head = "POST /items?view=complete HTTP/1.1\r\nHost: test\r\n"
+                                                 "X-Tag: one\r\nX-Tag: two\r\nContent-Length: 2\r\n\r\n";
+                        std::string requests;
+                        for (int i = 10; i < 16; ++i)
+                        {
+                            requests += head + std::to_string(i);
+                        }
+                        requests += head + "1";
+                        co_await client.write_all(pace::as_bytes(requests));
+                        std::string wire;
+                        co_await read_until(client, wire, "reply-6");
+                        require(saved.size() == 6, "handled a split body as a complete upload");
+                        requests = "6";
+                        const std::string chunks = "POST /chunk HTTP/1.1\r\nHost: test\r\n"
+                                                   "Transfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n";
+                        for (int i = 0; i < 5; ++i)
+                        {
+                            requests += chunks + "1\r\n" + std::to_string(i) + "\r\n0\r\n\r\n";
+                        }
+                        requests += chunks + "1\r\nz\r\n0\r\nX-End: done\r\n\r\n";
+                        requests += "GET /done HTTP/1.1\r\nHost: next\r\nConnection: close\r\n\r\n";
+                        co_await client.write_all(pace::as_bytes(requests));
+                        wire += co_await read_to_end(client);
+                        require(occurrences(wire, "HTTP/1.1 200") == 14 && saved.size() == 14, "lost an upload");
+                    }
+                );
+                for (std::size_t i = 0; i < 7; ++i)
+                {
+                    const auto& req = saved[i];
+                    require(req.target == "/items?view=complete" && req.body == std::to_string(10 + i), "stale body");
+                    require(
+                        req.headers.size() == 4 && req.headers[1].value == "one" && req.headers[2].value == "two",
+                        "lost duplicate fields"
+                    );
+                    require(!req.chunked && req.trailers.empty() && req.connection, "lost request metadata");
+                }
+                for (std::size_t i = 7; i < 12; ++i)
+                {
+                    require(saved[i].body == std::to_string(i - 7) && saved[i].trailers.empty(), "mixed chunks");
+                }
+                require(saved[12].body == "z" && saved[12].trailers.get("X-End") == "done", "missing trailer");
+                require(saved[13].header("Host") == "next" && saved[13].body.empty(), "stale final request");
+            }
         }
     );
 }

@@ -92,6 +92,10 @@ public:
         return streams_;
     }
 
+    // Only a direct synchronous handler invoked with const request& can
+    // leave the parsed head in place for a subsequent identical request.
+    bool reads_request_sync = false;
+
 private:
     bool streams_;
 };
@@ -485,6 +489,7 @@ public:
         else
         {
             call_sync = &buffered_handler::invoke;
+            reads_request_sync = handler_access::reads_request<Function>();
         }
     }
 

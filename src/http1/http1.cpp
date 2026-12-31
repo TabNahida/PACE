@@ -4169,11 +4169,17 @@ struct server_session
     {
         transferable = false;
         request_input input{pending};
+        // Normally each iteration owns a fresh request. Only an exact repeat
+        // following a read-only call can keep the parsed head in this frame.
+        std::optional<parsed_request> current;
         for (;;)
         {
             send_stall stall(stream, ticker.get(), options.send_timeout);
             const auto& bounds = options.bounds;
-            parsed_request incoming;
+            const bool reuse = current.has_value();
+            auto& incoming = reuse ? *current : current.emplace();
+            const bool repeated = batch && batch->previous.repeated;
+            bool read_only = false;
             bool complete = false;
             response outgoing{.body = {}, .content_type = {}};
             bool keep_alive = false;
@@ -4187,7 +4193,18 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr);
+                if (reuse)
+                {
+                    // match_next verified the entire head including the blank
+                    // line. The body and route still belong to this request.
+                    batch->previous.repeated = nullptr;
+                    incoming.message.body.clear();
+                    input.consume(received);
+                }
+                else
+                {
+                    parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr);
+                }
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
                     window.consumed(
@@ -4452,6 +4469,7 @@ struct server_session
                         {
                             cancellation.throw_if_cancelled();
                             batchable = batch || !input.remaining().empty();
+                            read_only = chosen->reads_request_sync;
                             outgoing = chosen->call_sync(*chosen, message);
                             cancellation.throw_if_cancelled();
                         }
@@ -4502,14 +4520,6 @@ struct server_session
                     keep_alive = false;
                 }
             }
-            // The buffered handler has finished. Let the next connection reuse its
-            // request storage while this write waits. A shared reply can alias the
-            // request, so keep that storage intact until the transport is done.
-            const bool defer_recycle = static_cast<bool>(outgoing.shared_body);
-            if (!defer_recycle)
-            {
-                recycle_request_head(incoming.message);
-            }
             if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
                 if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
@@ -4523,8 +4533,20 @@ struct server_session
                         {
                             window.pipelined();
                         }
-                        if (!more || batch->count == response_batch::max_count
-                            || batch->bytes.size() == response_batch::max_bytes)
+                        const bool flush = !more || batch->count == response_batch::max_count
+                                           || batch->bytes.size() == response_batch::max_bytes;
+                        // Both comparisons must have matched the same first image
+                        // of this batch. Never carry a callback's captures, a live
+                        // router pin, trailers or an unfinished upload forward.
+                        if (flush || !read_only || !repeated || !batch->previous.repeated
+                            || incoming.message.matched_path || incoming.message.route_snapshot
+                            || incoming.frame.chunked
+                            || incoming.frame.length.value_or(0) > more->bytes.size() - more->size)
+                        {
+                            recycle_request_head(incoming.message);
+                            current.reset();
+                        }
+                        if (flush)
                         {
                             input.compact();
                             co_await flush_batch(stall);
@@ -4551,6 +4573,16 @@ struct server_session
                         continue;
                     }
                 }
+            }
+            // A shared reply can alias the request. Otherwise another
+            // connection can reuse its storage while this write waits.
+            const bool defer_recycle = static_cast<bool>(outgoing.shared_body);
+            if (!defer_recycle)
+            {
+                recycle_request_head(incoming.message);
+            }
+            if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
+            {
                 if (batch)
                 {
                     co_await flush_batch(stall);
