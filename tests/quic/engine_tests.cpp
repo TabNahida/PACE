@@ -2480,8 +2480,10 @@ TEST_CASE("QUIC drains a pending ACK when the last STREAM packet has no room for
         REQUIRE(space.pending.empty());
         REQUIRE(packets.size() == 2);
         CHECK(packets.front().payload().size() <= mtu);
-        CHECK(packets.front().quic.value().paced);
-        CHECK_FALSE(packets.back().quic.value().paced);
+        const auto& data = packets.front().quic;
+        const auto& feedback = packets.back().quic;
+        CHECK((data && data->paced));
+        CHECK((feedback && !feedback->paced));
         CHECK(space.ack_at == never);
         CHECK(space.eliciting == 0);
         c.flush<false>();
