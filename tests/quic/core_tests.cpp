@@ -2700,6 +2700,96 @@ TEST_CASE("QUIC retries the same single STREAM after the port runs out of room")
     CHECK(sent->latest_packet == space.sent.rbegin()->first);
 }
 
+TEST_CASE("QUIC rotates short private queues and trims their spilled suffix on reliable reset")
+{
+    pair test(64);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& stream = *out->data;
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    const auto before = c.buffered_send;
+    constexpr std::size_t ready = core::stream_buffer::ready_limit;
+    auto append = [&]
+    {
+        auto data = std::byte{static_cast<unsigned char>(stream.total)};
+        REQUIRE(core::write_stream(*out, std::span{&data, 1}, {}, false) == 1);
+    };
+    std::size_t next = 0;
+    auto send = [&]
+    {
+        REQUIRE_FALSE(space.pending.empty());
+        const auto frame = space.pending.front();
+        REQUIRE(frame->offset == next);
+        REQUIRE(frame->bytes == 1);
+        CHECK(frame->data.back() == std::byte{static_cast<unsigned char>(next)});
+        ++next;
+        space.pop_pending();
+        c.settle(frame);
+    };
+
+    for (std::size_t i = 0; i < ready + 1; ++i)
+    {
+        append();
+    }
+    REQUIRE(stream.backlog);
+    auto& runs = stream.backlog->runs;
+    const auto capacity = runs.local.size();
+    for (std::size_t i = 1; i < capacity; ++i)
+    {
+        append();
+    }
+    for (std::size_t i = 0; i < capacity + 3; ++i)
+    {
+        send();
+        append();
+    }
+    CHECK_FALSE(runs.overflow);
+    CHECK(runs.size() == capacity);
+    CHECK(c.buffered_send == before + ready + capacity);
+    for (std::size_t i = 0; i < capacity * 2; ++i)
+    {
+        append();
+    }
+    REQUIRE(runs.overflow);
+    REQUIRE(runs.size() == capacity * 3);
+    for (std::size_t i = 0; i < runs.size(); ++i)
+    {
+        CHECK(runs[i].first->offset == next + ready + i);
+    }
+    SUBCASE("front rotation crosses into the overflow without reordering")
+    {
+        REQUIRE(core::write_stream(*out, {}, {}, true) == 0);
+        while (!space.pending.empty())
+        {
+            send();
+        }
+        CHECK(next == stream.total);
+        CHECK(stream.fin_acked);
+        CHECK_FALSE(stream.backlog);
+        CHECK(c.buffered_send == before);
+    }
+    SUBCASE("trimming first removes the overflow, then the wrapped slots")
+    {
+        const auto keep = next + ready + capacity;
+        c.reset_sending(stream, 1, keep);
+        REQUIRE(stream.backlog);
+        REQUIRE(runs.size() == capacity);
+        CHECK_FALSE(runs.overflow);
+        CHECK(runs.back().first->offset == keep - 1);
+        c.reset_sending(stream, 1, keep - 1);
+        REQUIRE(stream.backlog);
+        CHECK(runs.back().first->offset == keep - 2);
+        CHECK(c.buffered_send == before + ready + capacity - 1);
+        c.reset_sending(stream, 1, 0);
+        CHECK_FALSE(stream.backlog);
+        CHECK(c.buffered_send == before);
+    }
+}
+
 TEST_CASE("QUIC schedules one ready slot per packet of a deferred immutable write")
 {
     pair test(61);

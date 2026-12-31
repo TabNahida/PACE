@@ -227,15 +227,49 @@ struct stream_backlog
     struct run
     {
         item first;
-        std::size_t count;
+        std::size_t count{};
     };
 
-    std::deque<run> runs;
+    // Common file writes need only a few runs. Keep the first runs in
+    // the queue allocation and lazily add a deque for sustained writers.
+    // A deque still releases its old blocks as a large transfer drains.
+    struct run_queue
+    {
+        std::array<run, 8> local;
+        std::unique_ptr<std::deque<run>> overflow;
+        std::size_t head{}, count{};
+
+        std::size_t size() const noexcept
+        {
+            return count + (overflow ? overflow->size() : 0);
+        }
+
+        run& operator[](std::size_t index) noexcept
+        {
+            return index < count ? local[(head + index) % local.size()] : (*overflow)[index - count];
+        }
+
+        const run& front() const noexcept
+        {
+            return count ? local[head] : overflow->front();
+        }
+
+        run& back() noexcept
+        {
+            return overflow ? overflow->back() : local[(head + count - 1) % local.size()];
+        }
+
+        void push_back(run entry);
+        item take_front();
+        void pop_back();
+    };
+
+    run_queue runs;
     std::size_t frames{};
 
     bool empty() const noexcept
     {
-        return runs.empty();
+        return !frames;
     }
 
     std::size_t size() const noexcept

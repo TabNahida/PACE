@@ -763,15 +763,57 @@ std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_
     return pinned;
 }
 
+void stream_backlog::run_queue::push_back(run entry)
+{
+    if (!overflow && count < local.size())
+    {
+        local[(head + count) % local.size()] = std::move(entry);
+        ++count;
+        return;
+    }
+    if (!overflow)
+    {
+        overflow = std::make_unique<std::deque<run>>();
+    }
+    overflow->push_back(std::move(entry));
+}
+
+item stream_backlog::run_queue::take_front()
+{
+    if (count)
+    {
+        auto frame = std::move(local[head].first);
+        head = (head + 1) % local.size();
+        --count;
+        return frame;
+    }
+    auto frame = std::move(overflow->front().first);
+    overflow->pop_front();
+    return frame;
+}
+
+void stream_backlog::run_queue::pop_back()
+{
+    if (overflow)
+    {
+        overflow->pop_back();
+        if (overflow->empty())
+        {
+            overflow.reset();
+        }
+        return;
+    }
+    back().first.reset();
+    --count;
+}
+
 item stream_backlog::take()
 {
-    auto& [next, count] = runs.front();
+    auto& [next, count] = runs[0];
     if (count == 1)
     {
-        auto frame = std::move(next);
-        runs.pop_front();
         --frames;
-        return frame;
+        return runs.take_front();
     }
 
     // Materialize one independent recovery record per ready slot. The run
@@ -1122,8 +1164,10 @@ std::size_t write_stream(
             };
             if (s.backlog)
             {
-                for (const auto& run : std::views::reverse(s.backlog->runs))
+                auto& runs = s.backlog->runs;
+                for (auto i = runs.size(); i; --i)
                 {
+                    const auto& run = runs[i - 1];
                     if (run.count != 1 || !fit(*run.first))
                     {
                         break;
