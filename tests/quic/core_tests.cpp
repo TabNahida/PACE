@@ -1497,7 +1497,7 @@ TEST_CASE("a full QUIC transmit queue still takes a connection's first CONNECTIO
         core::outgoing_packet junk{};
         junk.peer = server_address;
         junk.data = buffer(1);
-        port->packets.push_back(std::move(junk));
+        port->packets.emplace_back(std::move(junk));
         ++port->queued;
     }
     test.client->close(0x42, true);

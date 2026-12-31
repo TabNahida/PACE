@@ -378,10 +378,14 @@ namespace
 {
 bool holds_response(const local_port& port)
 {
-    return std::ranges::any_of(
-        port.packets,
-        [](const outgoing_packet& packet) { return packet.quic && packet.quic->response; }
-    );
+    for (auto i = port.packets.size(); i; --i)
+    {
+        if (const auto& packet = port.packets[i - 1].quic; packet && packet->response)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 } // namespace
 
@@ -701,11 +705,11 @@ void local_port::protect_front(std::size_t offset)
     std::array<std::array<std::byte, 16>, max_headers> samples{};
     const auto& key = packets[offset].slice.header_key;
     std::size_t count = 0;
-    for (auto it = packets.begin() + static_cast<std::ptrdiff_t>(offset); it != packets.end(); ++it)
+    while (offset + count < packets.size() && count < samples.size())
     {
-        const auto& packet = *it;
+        const auto& packet = packets[offset + count];
         const auto& slice = packet.slice;
-        if (slice.header_key != key || count == samples.size())
+        if (slice.header_key != key)
         {
             break;
         }

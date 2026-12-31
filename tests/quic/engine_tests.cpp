@@ -1455,6 +1455,15 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
     }
 }
 
+void fill_packets(auto& packets, std::size_t count = quic::detail::local_port::limit)
+{
+    REQUIRE(packets.size() <= count);
+    while (packets.size() < count)
+    {
+        packets.emplace_back();
+    }
+}
+
 TEST_CASE("native QUIC scales the send node cache to actual demand between bursts")
 {
     struct element
@@ -1491,6 +1500,27 @@ TEST_CASE("native QUIC scales the send node cache to actual demand between burst
     }
     std::destroy_at(pinned);
     allocator.deallocate(pinned, 1);
+}
+
+TEST_CASE("native QUIC grouped send storage honors its reduced node budget")
+{
+    using quic::detail::packet_queue;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    packet_queue burst;
+    for (unsigned i = 0; i < 640; ++i)
+    {
+        burst.emplace_back();
+    }
+    burst.clear();
+    CHECK(packet_queue::retained_pages() == 64);
+    packet_queue quiet;
+    quiet.emplace_back();
+    CHECK(packet_queue::retained_pages() == 63);
+    quiet.pop_front();
+    CHECK(packet_queue::retained_pages() == 64);
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(packet_queue::retained_pages() == 0);
 }
 
 TEST_CASE("native QUIC trims spare slabs without disturbing suspended sends")
@@ -1591,7 +1621,7 @@ TEST_CASE("native QUIC leaves the burst reserve idle for small queues and low me
         REQUIRE(first.slab);
         REQUIRE(second.slab);
         CHECK_FALSE(output.acquire_slice(ethernet_payload).slab);
-        output.packets.resize(128);
+        fill_packets(output.packets, 128);
         CHECK(static_cast<bool>(output.acquire_slice(ethernet_payload).slab) == (limit == 32));
     }
 }
@@ -1943,6 +1973,44 @@ TEST_CASE("native QUIC retains a queued slice and its route after an ordinary da
     CHECK(next.payload().front() == std::byte{0x73});
 }
 
+TEST_CASE("native QUIC grouped packet slots survive partial drains and release each slab on time")
+{
+    using namespace quic::detail;
+    packet_queue queue;
+    fill_packets(queue, 13);
+    for (unsigned i = 0; i < 7; ++i)
+    {
+        queue.pop_front();
+    }
+    auto* first = &queue.front();
+    first->slice.slab = std::make_shared<send_slab>();
+    const std::weak_ptr<send_slab> held = first->slice.slab;
+    for (std::uint32_t id = 6; id < local_port::limit; ++id)
+    {
+        queue.emplace_back().path_id = id;
+    }
+    CHECK(&queue.front() == first);
+    CHECK_FALSE(held.expired());
+    queue.pop_front();
+    CHECK(held.expired());
+    CHECK(queue.back().path_id == local_port::limit - 1);
+    CHECK(std::as_const(queue)[17].path_id == 18);
+    for (std::size_t index = 1; !queue.empty(); ++index)
+    {
+        if (index >= 6)
+        {
+            REQUIRE(queue.front().path_id == index);
+        }
+        queue.pop_front();
+    }
+    CHECK(queue.emplace_back().path_id == 0);
+    queue.pop_front();
+    queue.emplace_back().path_id = 42;
+    CHECK(queue.front().path_id == 42);
+    queue.clear();
+    CHECK(queue.empty());
+}
+
 TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet")
 {
     using namespace quic::detail;
@@ -2237,7 +2305,7 @@ TEST_CASE("a full QUIC output queue retains the frame without charging flight or
             auto& c = *test.state;
             auto& s = c.space(kind::application);
             auto content = test.pending(kind::application, 1200);
-            test.owner->port->packets.resize(local_port::limit);
+            fill_packets(test.owner->port->packets);
             const auto deadline = c.next_send;
             c.flush<false>();
             REQUIRE(s.pending.size() == 1);
@@ -3631,7 +3699,7 @@ TEST_CASE("QUIC removes binding waiters on migration and connection shutdown")
     auto& old = *test.owner->port;
     auto& next = *preferred.owner->port;
     test.owner->preferred_port = preferred.owner->port;
-    old.packets.resize(local_port::limit);
+    fill_packets(old.packets);
     test.pending(kind::application, 120);
     c.flush<false>();
     REQUIRE(old.waiters.size() == 1);
@@ -3645,7 +3713,7 @@ TEST_CASE("QUIC removes binding waiters on migration and connection shutdown")
     c.flush<false>();
     REQUIRE_FALSE(next.packets.empty());
 
-    next.packets.resize(local_port::limit);
+    fill_packets(next.packets);
     test.pending(kind::application, 120);
     c.next_send = {};
     c.flush<false>();
@@ -3665,7 +3733,7 @@ TEST_CASE("QUIC retains a selected PTO probe until admission opens")
     auto level = kind::handshake;
     SUBCASE("full output queue")
     {
-        c.primary_port()->packets.resize(local_port::limit);
+        fill_packets(c.primary_port()->packets);
     }
     SUBCASE("full paced batch")
     {
@@ -3722,7 +3790,7 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     s.sent[0] = {.content = std::make_shared<transmission>(), .time = s.last_sent, .size = 30};
     for (unsigned admitted = 0; admitted < 3; ++admitted)
     {
-        test.owner->port->packets.resize(local_port::limit);
+        fill_packets(test.owner->port->packets);
         for (unsigned i = 0; i < 4; ++i)
         {
             s.last_sent = clock::now() - 20s;
@@ -4170,7 +4238,7 @@ TEST_CASE("a blocked QUIC binding does not hold back another socket on the engin
             }
             SUBCASE("the primary socket's output queue is full")
             {
-                test.owner->port->packets.resize(local_port::limit);
+                fill_packets(test.owner->port->packets);
             }
             test.pending(kind::application, 100);
             c.flush<false>();

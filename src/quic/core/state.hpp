@@ -875,9 +875,9 @@ struct outgoing_packet
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
     buffer data;
-    bool candidate_path, ect0, path_mtu_limited;
+    bool candidate_path{}, ect0{}, path_mtu_limited{};
     std::weak_ptr<connection_state> connection;
-    std::uint32_t path_id;
+    std::uint32_t path_id{};
     std::optional<queued_packet> quic;
     std::size_t extra_slots{};
     send_slice slice{};
@@ -885,6 +885,134 @@ struct outgoing_packet
     bytes payload() const
     {
         return slice.slab ? bytes(slice.bytes) : bytes(data);
+    }
+};
+
+// libstdc++ and MSVC give a datagram of this size its own deque block.
+// Group the slots so one allocation and one map entry serve a short burst.
+// The slots stay put while the writer borrows addresses for sendmmsg.
+class packet_queue
+{
+    static constexpr std::size_t width = 8;
+
+    struct page final
+    {
+        // A deque may keep spare blocks at either end. Give it only handles so
+        // even a port that goes completely idle gives its packet storage back.
+        using storage = send_allocator<page, 512 / width>;
+        std::array<std::optional<outgoing_packet>, width> slots;
+
+        static void* operator new(std::size_t)
+        {
+            return storage{}.allocate(1);
+        }
+
+        static void operator delete(void* p) noexcept
+        {
+            storage{}.deallocate(static_cast<page*>(p), 1);
+        }
+
+        // Construct the first packet before publishing a new page. A failed
+        // construction leaves the existing queue and all slot indices intact.
+        template <class... Args>
+        explicit page(std::in_place_t, Args&&... args)
+        {
+            slots.front().emplace(std::forward<Args>(args)...);
+        }
+    };
+
+    std::deque<std::unique_ptr<page>> pages_;
+    std::size_t first_{};
+    std::size_t count_{};
+
+    template <class Self>
+    static auto& at(Self& self, std::size_t offset) noexcept
+    {
+        const auto i = self.first_ + offset;
+        auto& slot = self.pages_[i / width]->slots[i % width];
+        if (!slot)
+        {
+            std::terminate();
+        }
+        return *slot;
+    }
+
+public:
+    [[nodiscard]] static std::size_t retained_pages() noexcept
+    {
+        return page::storage::retained();
+    }
+
+    [[nodiscard]] std::size_t size() const noexcept
+    {
+        return count_;
+    }
+
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return !count_;
+    }
+
+    outgoing_packet& operator[](std::size_t i) noexcept
+    {
+        return at(*this, i);
+    }
+
+    const outgoing_packet& operator[](std::size_t offset) const noexcept
+    {
+        return at(*this, offset);
+    }
+
+    outgoing_packet& front() noexcept
+    {
+        return (*this)[0];
+    }
+
+    const outgoing_packet& front() const noexcept
+    {
+        return (*this)[0];
+    }
+
+    outgoing_packet& back() noexcept
+    {
+        return (*this)[count_ - 1];
+    }
+
+    const outgoing_packet& back() const noexcept
+    {
+        return (*this)[count_ - 1];
+    }
+
+    template <class... Args>
+    outgoing_packet& emplace_back(Args&&... args)
+    {
+        const auto end = first_ + count_;
+        if (end == width * pages_.size())
+        {
+            pages_.push_back(std::make_unique<page>(std::in_place, std::forward<Args>(args)...));
+            ++count_;
+            return back();
+        }
+        auto& packet = pages_.back()->slots[end % width].emplace(std::forward<Args>(args)...);
+        ++count_;
+        return packet;
+    }
+
+    void pop_front() noexcept
+    {
+        pages_.front()->slots[first_].reset();
+        --count_;
+        if (++first_ == width || !count_)
+        {
+            pages_.pop_front();
+            first_ = 0;
+        }
+    }
+
+    void clear() noexcept
+    {
+        pages_.clear();
+        first_ = count_ = 0;
     }
 };
 
@@ -936,7 +1064,12 @@ struct local_port : std::enable_shared_from_this<local_port>
 
     // The transmit queue: datagrams in send order, each with what the core needs to settle it when it leaves.
     static constexpr std::size_t limit = 4096;
+#if defined(_LIBCPP_VERSION)
+    // libc++ already groups at least 16 of these per block.
     std::deque<outgoing_packet, send_allocator<outgoing_packet>> packets;
+#else
+    packet_queue packets;
+#endif
     std::size_t jumbo_slots{};
 
     static std::size_t extra_slots(std::size_t size)

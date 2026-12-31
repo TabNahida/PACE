@@ -11,15 +11,22 @@ namespace pace::quic::detail
 {
 // Containers and shared_ptr destroy their objects before returning this storage.
 // Cache raw storage per worker and rebound type. Connections allocate no pool of their own.
-template <class T>
+template <class T, std::size_t capacity = 512>
 struct send_allocator
 {
     using value_type = T;
     using propagate_on_container_move_assignment = std::true_type;
+
+    template <class U>
+    struct rebind
+    {
+        using other = send_allocator<U, capacity>;
+    };
+
     send_allocator() = default;
 
     template <class U>
-    send_allocator(const send_allocator<U>&) noexcept
+    send_allocator(const send_allocator<U, capacity>&) noexcept
     {
     }
 
@@ -70,7 +77,7 @@ private:
     struct free_list : pace::detail::idle_cache
     {
         using idle_cache::watch;
-        std::array<T*, 512> nodes{};
+        std::array<T*, capacity> nodes{};
         std::size_t count{};
 
         std::size_t cold{};

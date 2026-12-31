@@ -358,13 +358,14 @@ std::size_t send_batch(
     udp::send_batch batch;
     const bool offload = mode == udp::batch_mode::offload;
     std::shared_ptr<connection_state> current;
-    for (auto& packet : packets)
+    while (batch.size() < packets.size())
     {
         const auto count = batch.size();
         if (count == budget || (!offload && count == udp::native_batch_size))
         {
             break;
         }
+        auto& packet = packets[count];
         if (packet.slice.header_key)
         {
             if (!count || !offload)
