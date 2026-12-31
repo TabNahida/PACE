@@ -642,33 +642,48 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
     const auto id = first.path_id;
     auto& space = c->application_space(id);
     const auto available = std::min(count, space.awaiting_send.size());
-    std::size_t n = 0;
     std::size_t bytes_sent = 0;
     std::size_t datagrams_sent = 0;
-    for (; n < available; ++n)
+    const auto accept = [&](const outgoing_packet& packet, std::size_t index)
     {
-        const auto& packet = packets[n];
         const auto& q = packet.quic;
         if (!q || q->level != kind::application || !q->paced || q->purpose != packet_probe::none
-            || q->generation != c->send_generation || packet.path_id != id || q->number != space.awaiting_send[n]
+            || q->generation != c->send_generation || packet.path_id != id || q->number != space.awaiting_send[index]
             || c.owner_before(packet.connection) || packet.connection.owner_before(c))
         {
-            break;
+            return false;
         }
         bytes_sent += q->size;
         datagrams_sent += q->datagram;
-    }
-    if (n < 2)
+        return true;
+    };
+    // Until the second match the single-packet path must still see the original queue.
+    if (available < 2 || !accept(first, 0) || !accept(packets[1], 1))
     {
         return 0;
     }
     auto& recovery = c->recovery_for(id);
+    if (recovery.stalled_since != never)
+    {
+        return 0; // output_submitted() must rebase the delayed flight first.
+    }
     bool wake = std::exchange(recovery.batch_blocked, false);
     if (!space.sent.empty() && space.largest_ack && space.awaiting_send.front() <= *space.largest_ack)
     {
         space.loss_at = std::min(space.loss_at, c->now());
         wake = true;
     }
+    // Release each accepted slot while its metadata is hot. Nothing below
+    // calls the connection until the whole prefix has been accounted for.
+    std::size_t n = 0;
+    do
+    {
+        auto& packet = packets.front();
+        jumbo_slots -= packet.extra_slots;
+        recycle(packet.data);
+        packets.pop_front();
+        ++n;
+    } while (n == 1 || (n < available && accept(packets.front(), n)));
     space.awaiting_send.erase(
         space.awaiting_send.begin(),
         space.awaiting_send.begin() + static_cast<std::ptrdiff_t>(n)
@@ -676,13 +691,6 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
     recovery.queued_bytes -= bytes_sent;
     // This prefix bypasses output_finished(). Count only DATAGRAMs the socket accepted.
     c->datagram_counts.sent += datagrams_sent;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        auto& packet = packets.front();
-        jumbo_slots -= packet.extra_slots;
-        recycle(packet.data);
-        packets.pop_front();
-    }
     finished += n;
     if (wake)
     {

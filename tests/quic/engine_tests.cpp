@@ -2212,6 +2212,64 @@ TEST_CASE("native QUIC completes only the accepted submitted prefix for one conn
     CHECK(space.awaiting_send.size() == 3);
 }
 
+TEST_CASE("native QUIC retires only matching accepted slots across transmit pages")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& awaiting = c.application_space(0).awaiting_send;
+    auto& output = *test.owner->port;
+    for (unsigned i = 0; i < 21; ++i)
+    {
+        auto& slot = output.packets.emplace_back();
+        slot.connection = test.state;
+        auto& q = slot.quic.emplace();
+        q.level = kind::application;
+        q.generation = c.send_generation;
+        q.paced = true;
+        q.datagram = i % 2 == 0;
+        q.purpose = i == 11 ? packet_probe::pto : packet_probe::none;
+        q.number = i;
+        q.size = 1400;
+        awaiting.push_back(i);
+        c.queued_bytes += q.size;
+        ++output.queued;
+    }
+    output.packets[8].data.resize(40);
+    auto* probe = &output.packets[11];
+    c.stalled_since = stamp{};
+    CHECK(output.complete_application_prefix(18) == 0);
+    CHECK(output.packets.size() == 21);
+    CHECK(output.cached == 0);
+    c.stalled_since = never;
+    REQUIRE(output.complete_application_prefix(18) == 11);
+    CHECK(output.cached == 1);
+    CHECK(c.datagram_counts.sent == 6);
+    REQUIRE(output.packets.size() == 10);
+    REQUIRE(&output.packets.front() == probe);
+    if (auto& metadata = probe->quic)
+    {
+        CHECK(metadata->number == 11);
+        metadata->purpose = packet_probe::none;
+    }
+    else
+    {
+        FAIL("missing queued QUIC probe");
+    }
+    CHECK(awaiting.front() == 11);
+    REQUIRE(output.complete_application_prefix(7) == 7);
+    CHECK(output.finished == 18);
+    CHECK(c.queued_bytes == 3 * 1400);
+    CHECK(c.datagram_counts.sent == 9);
+    CHECK(awaiting == std::vector<std::uint64_t>{18, 19, 20});
+    REQUIRE(output.complete_application_prefix(3) == 3);
+    CHECK(output.packets.empty());
+    CHECK(awaiting.empty());
+    CHECK(c.queued_bytes == 0);
+    CHECK(c.datagram_counts.sent == 11);
+}
+
 TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
 {
     using namespace quic::detail;
