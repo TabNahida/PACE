@@ -537,12 +537,46 @@ class pattern_handler final : public detail::handler_base
     detail::path_match binding_;
     detail::streaming_function stream_;
 
+    bool has_captures() const noexcept
+    {
+#ifdef PACE_HAS_HTTP_REGEX
+        return binding_->pattern->expression && binding_->pattern->expression->NumberOfCapturingGroups() != 0;
+#else
+        return false;
+#endif
+    }
+
+    static response invoke_sync(const detail::handler_base& self, request& incoming)
+    {
+        const auto& route = static_cast<const pattern_handler&>(self);
+        const auto& inner = *detail::handler_access::get(route.inner_);
+        if (!route.has_captures())
+        {
+            if (!incoming.matched_path)
+            {
+                // A synchronous call cannot outlive this scope. Copies and
+                // moves of the request acquire their own binding as usual.
+                const detail::path_match::scope binding(incoming.matched_path, route.binding_);
+                return inner.call_sync(inner, incoming);
+            }
+            if (incoming.matched_path->pattern != route.binding_->pattern)
+            {
+                incoming.matched_path = route.binding_;
+            }
+        }
+        return inner.call_sync(inner, incoming);
+    }
+
 public:
     pattern_handler(handler inner, std::shared_ptr<const detail::path_pattern> pattern)
         : handler_base(inner && detail::handler_access::get(inner)->streams())
         , inner_(std::move(inner))
         , binding_(std::make_unique<detail::path_binding>(std::move(pattern)))
     {
+        if (inner_ && detail::handler_access::get(inner_)->call_sync)
+        {
+            call_sync = &pattern_handler::invoke_sync;
+        }
         if (streams())
         {
             stream_ = [handle = inner_, binding = binding_](request req, body_reader& reader, body_writer& writer)
@@ -572,13 +606,11 @@ public:
 
     task<response> call(request& incoming, bool borrowed) const override
     {
-#ifdef PACE_HAS_HTTP_REGEX
         // match_expression already stored the selected groups on the request.
-        if (binding_->pattern->expression && binding_->pattern->expression->NumberOfCapturingGroups() != 0)
+        if (has_captures())
         {
             return detail::handler_access::run(inner_, incoming, borrowed);
         }
-#endif
         if (borrowed && !incoming.matched_path)
         {
             if (const auto* impl = detail::handler_access::get(inner_))

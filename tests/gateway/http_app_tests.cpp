@@ -581,6 +581,74 @@ TEST_CASE("Dynamic router switches mounted handlers on the same HTTP/1 keep-aliv
     );
 }
 
+TEST_CASE("Synchronous buffered patterns preserve borrowed and saved request parameters")
+{
+    using access = h::detail::handler_access;
+    h::request copied;
+    h::request moved;
+    {
+        h::router routes;
+        routes.get(
+            "/user/:id",
+            [&](const h::request& req)
+            {
+                copied = req;
+                return h::text(std::string(req.path_param("id")));
+            }
+        );
+        routes.get(
+            "/files/*",
+            [&](h::request&& req)
+            {
+                moved = std::move(req);
+                return h::text(std::string(moved.path_param("*")));
+            }
+        );
+        routes.get("/error/{id}", [](const h::request&) -> h::response { throw std::runtime_error("test"); });
+        routes.get(
+            "/async/{id}",
+            [](const h::request& req) -> task<h::response>
+            {
+                co_await pace::yield();
+                co_return h::text(std::string(req.path_param("id")));
+            }
+        );
+#ifdef PACE_HAS_HTTP_REGEX
+        routes.get_regex(
+            "/items/([0-9]+)",
+            [](const h::request& req) { return h::text(std::string(req.path_capture(1))); }
+        );
+#endif
+        const auto handler = h::make_handler(std::move(routes));
+        h::response unused;
+        auto invoke = [&](h::request& req)
+        {
+            const auto* chosen = access::resolve(handler, req, unused);
+            require(chosen && chosen->call_sync, "synchronous route lost its fast path");
+            return chosen->call_sync(*chosen, req).body;
+        };
+        auto user = get("", "/user/123?other=1");
+        CHECK(invoke(user) == "123");
+        CHECK_FALSE(user.matched_path);
+        auto files = get("", "/files/one/two?inside=0");
+        CHECK(invoke(files) == "one/two");
+        auto failure = get("", "/error/45");
+        CHECK_THROWS_AS(invoke(failure), std::runtime_error);
+        CHECK_FALSE(failure.matched_path);
+        auto pending = get("", "/async/123");
+        const auto* asynchronous = access::resolve(handler, pending, unused);
+        REQUIRE(asynchronous);
+        CHECK_FALSE(asynchronous->call_sync);
+#ifdef PACE_HAS_HTTP_REGEX
+        auto captured = get("", "/items/456");
+        CHECK(invoke(captured) == "456");
+        CHECK(captured.path_capture(1) == "456");
+#endif
+    }
+    CHECK(copied.path_param("id") == "123");
+    CHECK(moved.path_param("*") == "one/two");
+}
+
 TEST_CASE("http::app binds route parameters on persistent and multiplexed requests")
 {
     h::app app;
