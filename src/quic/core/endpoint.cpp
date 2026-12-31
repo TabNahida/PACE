@@ -1,6 +1,7 @@
 #include "crypto/packet_cipher.hpp"
 #include "net/socket_address.hpp"
 #include "quic/core/state.hpp"
+#include "runtime/idle_cache.hpp"
 #include "tls/configuration.hpp"
 #include "tls/ticket_state.hpp"
 #include "tls/wire.hpp"
@@ -11,6 +12,47 @@ namespace pace::quic::detail
 {
 namespace
 {
+struct send_blocks final : pace::detail::idle_cache
+{
+    struct slot
+    {
+        std::shared_ptr<send_slab> slab;
+        bool recent{};
+    };
+
+    std::array<slot, 4> slots;
+    using idle_cache::watch;
+
+    send_blocks()
+        : idle_cache(trim)
+    {
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        bool retained = false;
+        for (auto& block : static_cast<send_blocks&>(entry).slots)
+        {
+            if (block.slab)
+            {
+                // Queued or suspended sends still pin this slot and count
+                // towards the socket and worker limits, even while idle.
+                if (block.slab.use_count() > 1)
+                {
+                    block.recent = true;
+                }
+                else if (!std::exchange(block.recent, false))
+                {
+                    block.slab.reset();
+                    continue;
+                }
+                retained = true;
+            }
+        }
+        return retained;
+    }
+};
+
 buffer address_token(const udp::endpoint& peer, std::uint32_t version)
 {
     auto out = crypto::detail::copy(crypto::detail::text(peer.address));
@@ -662,16 +704,17 @@ send_slice local_port::acquire_slice(std::size_t size)
 {
     // Each socket can fill two blocks. Keep at most four per worker, so two stalled packets
     // on different sockets leave room for another socket's full two-block flight.
-    static thread_local std::array<std::shared_ptr<send_slab>, 4> blocks;
-    std::shared_ptr<send_slab>* spare = nullptr;
+    static thread_local send_blocks blocks;
+    send_blocks::slot* spare = nullptr;
     std::size_t owned = 0;
-    for (auto& block : blocks)
+    for (auto& slot : blocks.slots)
     {
+        auto& block = slot.slab;
         if (!block || block.use_count() == 1)
         {
             if (!spare)
             {
-                spare = &block;
+                spare = &slot;
             }
         }
         else if (block->writer == this)
@@ -689,14 +732,16 @@ send_slice local_port::acquire_slice(std::size_t size)
     {
         return {};
     }
-    if (!*spare)
+    if (!spare->slab)
     {
-        *spare = std::make_shared_for_overwrite<send_slab>();
+        spare->slab = std::make_shared_for_overwrite<send_slab>();
     }
-    auto& block = **spare;
+    blocks.watch();
+    spare->recent = true;
+    auto& block = *spare->slab;
     block.writer = this;
     block.used = size;
-    return {*spare, std::span(block.data).first(size)};
+    return {spare->slab, std::span(block.data).first(size)};
 }
 
 bool endpoint::send(

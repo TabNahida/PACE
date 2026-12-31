@@ -6,6 +6,7 @@
 #include <pace/http/router.hpp>
 #include <pace/http_client/client.hpp>
 #endif
+#include "quic/core/send_allocator.hpp"
 #include "quic/driver.hpp"
 #include "quic/transport/engine.hpp"
 #include "support/pace_test.hpp"
@@ -1441,6 +1442,73 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
             }
         }
     }
+}
+
+TEST_CASE("native QUIC scales the send node cache to actual demand between bursts")
+{
+    struct element
+    {
+        unsigned value{};
+    };
+
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    quic::detail::send_allocator<element> allocator;
+    auto* pinned = std::construct_at(allocator.allocate(1), 37U);
+    const auto burst = [&](unsigned size)
+    {
+        std::vector<element*> allocations(size);
+        for (auto& item : allocations)
+        {
+            item = allocator.allocate(1);
+        }
+        for (auto* item : allocations)
+        {
+            allocator.deallocate(item, 1);
+        }
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        burst(700);
+        CHECK(allocator.retained() == 512);
+        CHECK(worker.poll_timeout(-1) == 0);
+        burst(17);
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK(allocator.retained() == 17);
+        CHECK(worker.poll_timeout(-1) == -1);
+        CHECK(allocator.retained() == 0);
+        CHECK(pinned->value == 37);
+    }
+    std::destroy_at(pinned);
+    allocator.deallocate(pinned, 1);
+}
+
+TEST_CASE("native QUIC trims spare slabs without disturbing suspended sends")
+{
+    using namespace quic::detail;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    local_port output;
+    auto first = output.acquire_slice(65536);
+    REQUIRE(first.slab);
+    first.bytes.front() = std::byte{0xd4};
+    std::weak_ptr<send_slab> held(first.slab);
+    for (int i = 0; i < 2; ++i)
+    {
+        auto next = output.acquire_slice(65536);
+        REQUIRE(next.slab);
+        std::weak_ptr<send_slab> spare(next.slab);
+        CHECK_FALSE(output.acquire_slice(1).slab);
+        next = {};
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK_FALSE(spare.expired());
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK(spare.expired());
+        CHECK_FALSE(held.expired());
+        CHECK(first.bytes.front() == std::byte{0xd4});
+    }
+    first = {};
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(held.expired());
 }
 
 TEST_CASE("native QUIC bounds per-worker send storage across suspended writes")
