@@ -935,15 +935,54 @@ std::size_t chunk_size(std::string_view line)
     return size;
 }
 
+// A small chunked upload can be complete in the same read as its head. Borrow
+// only whole chunks until the terminal CRLF is present. Incomplete input,
+// trailers and long sequences are left untouched for read_body().
+bool consume_buffered_chunks(std::string& pending, const limits& bounds, std::size_t limit, std::string& body)
+{
+    std::string_view input = pending;
+    std::array<std::string_view, 8> parts;
+    std::size_t total = 0;
+    for (std::size_t count = 0; count < bounds.max_chunks; ++count)
+    {
+        const auto end = input.find("\r\n");
+        if (end == std::string_view::npos || end + 2 > bounds.max_chunk_line_bytes)
+        {
+            return false;
+        }
+        const auto size = chunk_size(input.substr(0, end));
+        input.remove_prefix(end + 2);
+        if (!size)
+        {
+            // The blank line is part of the trailer byte budget, even with no fields.
+            if (bounds.max_trailer_bytes < 2 || !input.starts_with("\r\n"))
+            {
+                return false;
+            }
+            body.reserve(total);
+            for (const auto part : std::span(parts).first(count))
+            {
+                body.append(part);
+            }
+            pending.erase(0, pending.size() - input.size() + 2);
+            return true;
+        }
+        if (count == parts.size() || size > limit - total || size > input.size()
+            || !input.substr(size).starts_with("\r\n"))
+        {
+            return false;
+        }
+        parts[count] = input.substr(0, size);
+        total += size;
+        input.remove_prefix(size + 2);
+    }
+    return false;
+}
+
 // Consume an already buffered fixed-length body without constructing a lazy
 // reader task. Keep surplus bytes for the next pipelined message.
-bool consume_buffered_body(std::string& pending, const framing& frame, std::size_t limit, std::string& body)
+bool consume_buffered_body(std::string& pending, std::size_t length, std::size_t limit, std::string& body)
 {
-    if (frame.chunked)
-    {
-        return false;
-    }
-    const auto length = frame.length.value_or(0);
     if (length > limit)
     {
         throw parse_failure{413};
@@ -4065,7 +4104,17 @@ struct server_session
                         throw parse_failure{501};
                     }
                     const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
-                    if (!consume_buffered_body(pending, incoming.frame, body_limit, message.body))
+                    // Do not process a chunked body ahead of an earlier batch waiting to flush.
+                    const bool buffered =
+                        incoming.frame.chunked
+                            ? !batch && consume_buffered_chunks(pending, bounds, body_limit, message.body)
+                            : consume_buffered_body(
+                                  pending,
+                                  incoming.frame.length.value_or(0),
+                                  body_limit,
+                                  message.body
+                              );
+                    if (!buffered)
                     {
                         if (batch)
                         {
@@ -4084,7 +4133,9 @@ struct server_session
                             message.body,
                             message.trailers
                         );
-                        // A body already in the buffer took no time to read.
+                    }
+                    if (!buffered || incoming.frame.chunked)
+                    {
                         deadline.check();
                     }
                 }

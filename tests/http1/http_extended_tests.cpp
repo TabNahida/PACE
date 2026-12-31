@@ -201,6 +201,45 @@ pace::task<void> chunk_pipeline(pace::io_context& io)
     require(result.ends_with("\r\n\r\nhello"), "fragmented chunk/trailer parse failed");
 }
 
+pace::task<void> buffered_chunk_pipeline(pace::io_context& io)
+{
+    auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+    pace::http1::limits bounds;
+    bounds.max_chunks = 10;
+    bounds.max_chunk_line_bytes = 10;
+    bounds.max_body_bytes = 10;
+    bounds.max_trailer_bytes = 2;
+    io.spawn(server(listener, bounds));
+    const auto address = listener->local_endpoint();
+    const std::string head = "POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n";
+    const std::string next = "GET /next HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+    for (const auto count : {0, 1, 2, 8, 9, 10})
+    {
+        auto chunks = head;
+        for (int i = 0; i != count; ++i)
+        {
+            chunks += "1;x=part\r\na\r\n";
+        }
+        chunks.append("0;end\r\n\r\n").append(next);
+        const auto result = co_await raw_exchange(io, address, std::move(chunks));
+        if (count == 10)
+        {
+            require(result.starts_with("HTTP/1.1 413"), "chunk count includes final chunk");
+            continue;
+        }
+        const auto reply = count ? std::string(static_cast<std::size_t>(count), 'a') : "/echo";
+        require(result.find("\r\n\r\n" + reply + "HTTP/1.1 200") != std::string::npos, "wrong chunked body");
+        require(result.ends_with("\r\n\r\n/next"), "chunked body consumed the next request");
+    }
+    const auto binary = std::string{"\0\r\n", 3};
+    const auto result = co_await raw_exchange(io, address, head + "3\r\n" + binary + "\r\n0\r\n\r\n" + next);
+    require(result.find("\r\n\r\n" + binary + "HTTP/1.1 200") != std::string::npos, "binary chunk changed");
+    const auto invalid = co_await raw_exchange(io, address, head + "1\r\na\r\n0\r\nX: y\r\n\r\n" + next);
+    require(invalid.starts_with("HTTP/1.1 431"), "trailer byte limit lost");
+    const auto oversized = co_await raw_exchange(io, address, head + "9\r\n123456789\r\n2\r\nab\r\n0\r\n\r\n" + next);
+    require(oversized.starts_with("HTTP/1.1 413"), "combined chunks exceeded the body limit");
+}
+
 pace::task<void> fixed_body_pipeline(pace::io_context& io)
 {
     auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
@@ -2177,6 +2216,11 @@ TEST_CASE("HTTP client/server, binary chunks, trailers and HEAD reuse")
 TEST_CASE("HTTP IPv6 endpoint and bracketed Host authority")
 {
     run_test(ipv6_http_authority);
+}
+
+TEST_CASE("HTTP/1 consumes buffered chunks and preserves pipelined bytes and trailer limits")
+{
+    run_test(buffered_chunk_pipeline);
 }
 
 TEST_CASE("chunk extensions, fragmentation and pipeline preservation")
