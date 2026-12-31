@@ -1333,6 +1333,23 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         send_slice slice = {},
         bool reserved = false
     );
+    // A prepared packet already owns its route snapshot and its bytes. Move
+    // those straight into the queue, after the same admission checks as send().
+    bool enqueue_packet(
+        udp::endpoint&&,
+        buffer&&,
+        local_port* via,
+        bool candidate_path,
+        bool ect0,
+        std::weak_ptr<connection_state> connection,
+        std::uint32_t path_id,
+        const udp::packet_info* source,
+        bool path_mtu_limited,
+        const std::optional<queued_packet>& quic,
+        bool* filtered,
+        send_slice&& slice,
+        bool reserved
+    );
 
     // Whether a queued datagram may still leave: its connection and path are open and its keys and route current.
     // With `submit` the connection accounts for it as submitted.

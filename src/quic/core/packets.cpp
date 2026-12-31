@@ -473,25 +473,30 @@ bool connection_state::send_packet(
     const bool marking = level == kind::application && content && !on_candidate && (!probe || usable(path_id))
                          && purpose == packet_probe::none && mark_ecn(path_id, *socket);
     const auto route_id = on_candidate ? candidate->id : active_route_id;
-    const queued_packet metadata{
-        level,
-        pn,
-        send_generation,
-        route_id,
-        size,
-        includes_ack ? std::optional<std::uint32_t>(0) : ack_path,
-        purpose,
-        paced,
-        on_candidate,
-        (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
-        restamp,
-        purpose == packet_probe::validation && !payload.empty()
-            && payload.front() == std::byte{wire::path_response_frame::first},
-        content && content->datagram,
-        r.stalls
-    };
+    const bool datagram = content && content->datagram;
+    std::optional<queued_packet> metadata;
+    if (!closing)
+    {
+        metadata.emplace(
+            level,
+            pn,
+            send_generation,
+            route_id,
+            size,
+            includes_ack ? std::optional<std::uint32_t>(0) : ack_path,
+            purpose,
+            paced,
+            on_candidate,
+            (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
+            restamp,
+            purpose == packet_probe::validation && !payload.empty()
+                && payload.front() == std::byte{wire::path_response_frame::first},
+            datagram,
+            r.stalls
+        );
+    }
     bool filtered = false;
-    const bool accepted = owner->send(
+    const bool accepted = owner->enqueue_packet(
         std::move(target),
         std::move(packet),
         socket.get(),
@@ -501,7 +506,7 @@ bool connection_state::send_packet(
         path_id,
         source,
         level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket->can_probe_mtu,
-        closing ? std::nullopt : std::optional(metadata),
+        metadata,
         &filtered,
         std::move(slice),
         closing
@@ -538,7 +543,7 @@ bool connection_state::send_packet(
         send_retry_at = now() + micros(1000);
         return false;
     }
-    if (filtered && metadata.datagram)
+    if (filtered && datagram)
     {
         // A simulated network drop has no socket completion.
         ++datagram_counts.sent;

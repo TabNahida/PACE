@@ -1928,6 +1928,58 @@ TEST_CASE("paced QUIC caps the bytes built during a flush and behind a stalled w
     );
 }
 
+TEST_CASE("QUIC preserves the packet destination when an ECN callback queues another datagram")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& port = *test.owner->port;
+    port.writing = true;
+    c.ecn = quic::ecn_state::capable;
+    const pace::udp::endpoint peer{"fe80:abcd:1234:5678::2", 443, pace::address_family::ipv6, 17};
+    c.peer = peer;
+    c.local_source.local_address = "fe80:abcd:1234:5678::1";
+    c.local_source.interface_index = 17;
+    c.local_source.original_destination = peer;
+    const auto policy = port.policy;
+    const auto marks = port.marks_ecn;
+    port.policy = std::shared_ptr<void>(policy, &test);
+    port.marks_ecn = [](void* value)
+    {
+        auto& sender = *static_cast<paced_test_connection*>(value);
+        sender.state->peer = {"127.0.0.1", 25003};
+        return sender.enqueue_raw(32);
+    };
+    test.pending(kind::application, 1400);
+    c.flush<false>();
+    port.policy = policy;
+    port.marks_ecn = marks;
+    c.local_source = {};
+    REQUIRE(port.packets.size() == 2);
+    const auto& nested = port.packets.front();
+    CHECK(nested.peer.port == 25003);
+    CHECK_FALSE(nested.source);
+    CHECK_FALSE(nested.quic);
+    const auto& packet = port.packets.back();
+    CHECK(same_endpoint(packet.peer, peer));
+    CHECK(packet.peer.family == pace::address_family::ipv6);
+    CHECK(packet.ect0);
+    if (!packet.source || !packet.source->original_destination || !packet.quic)
+    {
+        FAIL("missing the original source, destination or queued packet metadata after nested admission");
+        return;
+    }
+    CHECK(packet.source->local_address == "fe80:abcd:1234:5678::1");
+    CHECK(packet.source->interface_index == 17);
+    CHECK(same_endpoint(*packet.source->original_destination, peer));
+    CHECK(packet.quic->route_id == c.active_route_id);
+    CHECK(packet.quic->generation == c.send_generation);
+    CHECK(packet.connection.lock() == test.state);
+    ++c.active_route_id;
+    CHECK_FALSE(test.owner->live(port.packets.back(), port));
+}
+
 TEST_CASE("native QUIC retains a queued slice and its route after an ordinary datagram leaves")
 {
     using namespace quic::detail;

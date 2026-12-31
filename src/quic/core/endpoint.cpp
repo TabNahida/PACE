@@ -824,6 +824,39 @@ bool endpoint::send(
     bool reserved
 )
 {
+    return enqueue_packet(
+        std::move(to),
+        std::move(data),
+        via,
+        candidate_path,
+        ect0,
+        std::move(connection),
+        path_id,
+        source,
+        path_mtu_limited,
+        quic,
+        filtered,
+        std::move(slice),
+        reserved
+    );
+}
+
+bool endpoint::enqueue_packet(
+    udp::endpoint&& to,
+    buffer&& data,
+    local_port* via,
+    bool candidate_path,
+    bool ect0,
+    std::weak_ptr<connection_state> connection,
+    std::uint32_t path_id,
+    const udp::packet_info* source,
+    bool path_mtu_limited,
+    const std::optional<queued_packet>& quic,
+    bool* filtered,
+    send_slice&& slice,
+    bool reserved
+)
+{
     // The queue a datagram joins is its port's: the core owns it, and the host only drains it.
     auto& output = via ? *via : *port;
     const auto size = slice.slab ? slice.bytes.size() : data.size();
@@ -844,19 +877,32 @@ bool endpoint::send(
         return false;
     }
     const auto extra = local_port::extra_slots(size);
-    output.packets.emplace_back(
-        std::move(to),
-        source && !source->local_address.empty() ? std::optional(*source) : std::nullopt,
-        std::move(data),
-        candidate_path,
-        ect0,
-        path_mtu_limited,
-        std::move(connection),
-        path_id,
-        quic,
-        extra,
-        std::move(slice)
-    );
+    // Construct the optional source directly in its final slot. Its local
+    // address and any original destination must outlive the route.
+    const auto append = [&](const auto& local)
+    {
+        output.packets.emplace_back(
+            std::move(to),
+            local,
+            std::move(data),
+            candidate_path,
+            ect0,
+            path_mtu_limited,
+            std::move(connection),
+            path_id,
+            quic,
+            extra,
+            std::move(slice)
+        );
+    };
+    if (source && !source->local_address.empty())
+    {
+        append(*source);
+    }
+    else
+    {
+        append(std::nullopt);
+    }
     output.jumbo_slots += extra;
     ++output.queued;
     host->transmit(output);
