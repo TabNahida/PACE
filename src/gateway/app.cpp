@@ -306,12 +306,27 @@ public:
 
     [[nodiscard]] unsigned authority_status(const request& incoming) const override
     {
+        const handler* unused = nullptr;
+        return resolve_authority(incoming, unused);
+    }
+
+    [[nodiscard]] unsigned resolve_authority(const request& incoming, const handler*& selected) const override
+    {
         std::size_t site = 0;
         if (const auto status = route(incoming, site))
         {
             return status;
         }
-        return detail::route_authority_status(table_->handlers[site], incoming);
+        const auto& inner = table_->handlers[site];
+        const auto status = detail::route_authority_status(inner, incoming);
+        // On a multi-site TLS listener a certificate may be reloaded while
+        // reading the body. Keep the outer handler for the second coverage
+        // check, response decoration or delivery reports.
+        if (!status && !alt_svc_ && !table_->reports && (!secure_ || table_->handlers.size() == 1))
+        {
+            selected = &inner;
+        }
+        return status;
     }
 
 private:

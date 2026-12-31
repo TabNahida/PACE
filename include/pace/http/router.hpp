@@ -86,6 +86,13 @@ public:
         return 0;
     }
 
+    // A dispatcher may lend the already authorized site for this request
+    // while the server owns the root handler. Never cache it across requests.
+    [[nodiscard]] virtual unsigned resolve_authority(const request& incoming, const handler*&) const
+    {
+        return authority_status(incoming);
+    }
+
     /// Whether stream_for can return a function.
     [[nodiscard]] bool streams() const noexcept
     {

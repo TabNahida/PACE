@@ -4180,6 +4180,7 @@ struct server_session
             auto& incoming = reuse ? *current : current.emplace();
             const bool repeated = batch && batch->previous.repeated;
             bool read_only = false;
+            const handler* site = nullptr;
             bool complete = false;
             response outgoing{.body = {}, .content_type = {}};
             bool keep_alive = false;
@@ -4246,7 +4247,10 @@ struct server_session
                 {
                     if (!rejected)
                     {
-                        error_status = http::detail::route_authority_status(handle, message);
+                        if (const auto* root = http::detail::handler_access::get(handle))
+                        {
+                            error_status = root->resolve_authority(message, site);
+                        }
                         if (error_status == 400 && drain && drain->counts)
                         {
                             drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
@@ -4300,7 +4304,7 @@ struct server_session
                 {
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
-                        if (const auto* route = http::detail::select_stream(handle, message))
+                        if (const auto* route = http::detail::select_stream(site ? *site : handle, message))
                         {
                             input.compact();
                             if (batch)
@@ -4463,8 +4467,8 @@ struct server_session
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
                         auto& message = incoming.message;
-                        const auto* chosen =
-                            http::detail::handler_access::resolve(routed ? *routed : handle, message, outgoing);
+                        const auto& target = routed ? *routed : site ? *site : handle;
+                        const auto* chosen = http::detail::handler_access::resolve(target, message, outgoing);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
                             cancellation.throw_if_cancelled();

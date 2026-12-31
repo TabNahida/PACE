@@ -735,6 +735,113 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
     );
 }
 
+TEST_CASE("http::app selects one authorized site per pipelined request")
+{
+    h::app app;
+    app.get("/", [](const h::request&) { return h::text("default-body"); });
+    auto& exact = app.site({"a.example"});
+    exact.get("/", [](const h::request&) { return h::text("exact-body"); });
+    exact.get(
+        "/stream",
+        [](h::request, h::body_reader&, h::body_writer& out) -> task<void>
+        {
+            co_await out.start({}, 11);
+            co_await out.write("stream-body");
+        }
+    );
+    app.site({"*.example"}).get("/", [](const h::request&) { return h::text("wild-body"); });
+    app.listen({"127.0.0.1", 0});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            auto reply = co_await raw_exchange(
+                bound.front(),
+                "GET / HTTP/1.1\r\nHost: a.example\r\n\r\n"
+                "GET / HTTP/1.1\r\nHost: b.example\r\n\r\n"
+                "GET / HTTP/1.1\r\nHost: a.example\r\n\r\n"
+                "GET /stream HTTP/1.1\r\nHost: a.example\r\n\r\n"
+                "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                "GET / HTTP/1.1\r\nHost: a..example\r\nConnection: close\r\n\r\n"
+            );
+            std::string_view remaining = reply;
+            for (std::string_view expected : {"exact-body", "wild-body", "exact-body", "stream-body", "default-body"})
+            {
+                const auto pos = remaining.find("\r\n\r\n");
+                require(remaining.starts_with("HTTP/1.1 200") && pos != remaining.npos, "missing site response");
+                remaining.remove_prefix(pos + 4);
+                require(remaining.starts_with(expected), "wrong site in a pipeline");
+                remaining.remove_prefix(expected.size());
+            }
+            require(remaining.starts_with("HTTP/1.1 400"), "invalid authority reused a successful selection");
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 site pins a buffered upload before admission publishes a streaming replacement")
+{
+    h::app app;
+    auto& site = app.site({"live.example"}, {.dynamic = true});
+    auto live = site.routes();
+    std::optional<h::request> saved;
+    site.post(
+        "/v/:id",
+        [&](h::request incoming) -> task<h::response>
+        {
+            co_await pace::yield();
+            saved.emplace(std::move(incoming));
+            auto owner = std::make_shared<const h::request>(*saved);
+            co_return h::response{.shared_body = std::shared_ptr<const std::string>(owner, &owner->body)};
+        }
+    );
+    app.get("/", [] { return h::text("default"); });
+    app.listen(
+        {"127.0.0.1", 0},
+        {.http1 = {
+             .admit = [&, published = false](const h1::request_head&) mutable
+             {
+                 if (!std::exchange(published, true))
+                 {
+                     h::router next;
+                     next.post(
+                         "/v/:id",
+                         [](const h::request& req, h::body_reader& in, h::body_writer& out) -> task<void>
+                         {
+                             std::string value(req.path_param("id"));
+                             for (auto chunk = co_await in.read(); !chunk.empty(); chunk = co_await in.read())
+                             {
+                                 value += chunk;
+                             }
+                             co_await out.start({}, value.size());
+                             co_await out.write(value);
+                         }
+                     );
+                     live.publish(std::move(next));
+                 }
+                 return h1::admission::accept();
+             }
+         }}
+    );
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            const std::string head = "POST /v/42 HTTP/1.1\r\nHost: live.example\r\nContent-Length: 3\r\n\r\n";
+            auto wire = co_await raw_exchange(
+                bound.front(),
+                head + "old" + head + "new" + "GET / HTTP/1.1\r\nHost: other.example\r\nConnection: close\r\n\r\n"
+            );
+            require(wire.find("\r\n\r\noldHTTP/1.1 200") != wire.npos, "replaced the in-flight upload");
+            require(wire.find("\r\n\r\n42newHTTP/1.1 200") != wire.npos, "missed the new streaming route");
+            require(wire.ends_with("\r\n\r\ndefault"), "previous site leaked into the last request");
+        }
+    );
+    REQUIRE(saved);
+    CHECK(saved->body == "old");
+    CHECK(saved->path_param("id") == "42");
+    CHECK_FALSE(saved->route_snapshot);
+}
+
 TEST_CASE("http::app validates repeated authorities when there is only one site")
 {
     h::app app;
