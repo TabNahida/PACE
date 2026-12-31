@@ -3615,6 +3615,58 @@ TEST_CASE("HTTP/1 receives isolated keep-alive heads and resumes a fragmented up
     );
 }
 
+TEST_CASE("HTTP/1 short framing fields keep each request independent and respect a stricter listener")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::handler(
+                [&](request req) -> pace::task<response>
+                {
+                    co_await io.yield();
+                    auto body = req.method + req.target + "=" + req.body + "@" + std::string(req.header("Host"));
+                    req.headers[0].value = "changed";
+                    co_return pace::http::text(std::move(body));
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto server = co_await listener.accept();
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    const std::string fields = "Host: a\r\nContent-Length: 2\r\n\r\n";
+                    const std::string chunks = "Host: b\r\nTransfer-Encoding: chunked\r\n\r\n";
+                    const auto exchange = [&](std::string input, std::string expected) -> pace::task<void>
+                    {
+                        co_await client.write_all(pace::as_bytes(input));
+                        std::string wire;
+                        co_await read_until(client, wire, expected);
+                        require(wire.ends_with(expected), "stale framing, field or body");
+                    };
+                    co_await exchange("POST /a HTTP/1.1\r\n" + fields + "xy", "\r\n\r\nPOST/a=xy@a");
+                    co_await exchange("PUT /b HTTP/1.1\r\n" + chunks + "1\r\nx\r\n0\r\n\r\n", "\r\n\r\nPUT/b=x@b");
+                    co_await exchange("PATCH /c HTTP/1.1\r\n" + fields + "ab", "\r\n\r\nPATCH/c=ab@a");
+                    co_await exchange("POST /d HTTP/1.1\r\n" + chunks + "2\r\nyz\r\n0\r\n\r\n", "\r\n\r\nPOST/d=yz@b");
+                    client.close();
+
+                    auto limited = co_await pace::tcp::connect(listener.local_endpoint());
+                    auto peer = co_await listener.accept();
+                    (void)group.spawn(
+                        pace::http1::serve_connection(std::move(peer), handle, {.bounds = {.max_header_fields = 1}})
+                    );
+                    const auto input = "POST /a HTTP/1.1\r\n" + fields + "xy";
+                    co_await limited.write_all(pace::as_bytes(input));
+                    const auto rejected = co_await read_to_end(limited);
+                    require(rejected.starts_with("HTTP/1.1 431 "), "reused fields bypassed the current limit");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 suppresses the body of a fragmented HEAD at the header limit and on rejection")
 {
     run_test(
