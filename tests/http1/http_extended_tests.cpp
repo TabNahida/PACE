@@ -3754,6 +3754,57 @@ TEST_CASE("HTTP/1 batch fields preserve order across size and field count bounda
     );
 }
 
+TEST_CASE("HTTP/1 preserves mixed read-ahead across batch limits and a split chunk")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            auto handle =
+                pace::http::handler([](const request& req) { return pace::http::text(req.target + "=" + req.body); });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    std::string requests;
+                    for (int i = 0; i < 35; ++i)
+                    {
+                        requests += "POST /" + std::to_string(i) + " HTTP/1.1\r\nHost: test\r\n";
+                        requests += i % 2 ? "Transfer-Encoding: chunked\r\n\r\n1\r\nb\r\n0\r\n\r\n"
+                                          : "Content-Length: 1\r\n\r\na";
+                    }
+                    requests += "POST /split HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nxy";
+                    co_await client.write_all(pace::as_bytes(requests));
+                    std::string wire;
+                    co_await read_until(client, wire, "\r\n\r\n/34=a");
+                    require(occurrences(wire, "HTTP/1.1 200") == 35, "lost a reply before the incomplete chunk");
+                    co_await client.write_all(
+                        pace::as_bytes("z\r\n0\r\n\r\nGET /done HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                    );
+                    wire += co_await read_to_end(client);
+                    require(occurrences(wire, "HTTP/1.1 200") == 37, "wrong reply count after resuming a split body");
+                    std::size_t pos = 0;
+                    for (int i = 0; i < 35; ++i)
+                    {
+                        const auto expected = "\r\n\r\n/" + std::to_string(i) + (i % 2 ? "=b" : "=a");
+                        pos = wire.find(expected, pos);
+                        require(pos != std::string::npos, "wrong buffered body or response order");
+                        pos += expected.size();
+                    }
+                    require(
+                        wire.find("\r\n\r\n/split=xyzHTTP/1.1", pos) != std::string::npos
+                            && wire.ends_with("\r\n\r\n/done="),
+                        "lost the split chunk or trailing request"
+                    );
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 identical request heads retain distinct bodies and never mask a changed target")
 {
     run_test(

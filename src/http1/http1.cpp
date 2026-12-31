@@ -503,6 +503,41 @@ struct received_head
     }
 };
 
+// The parser owns every field before an application sees it. Keep the
+// read-ahead stationary while a bounded pipeline drains, then compact
+// once before yielding the buffer to a reader or leaving the batch.
+struct request_input
+{
+    std::string& storage;
+    std::size_t offset = 0;
+
+    std::string_view remaining() const
+    {
+        return std::string_view(storage).substr(offset);
+    }
+
+    void consume(const received_head& head)
+    {
+        if (head.in_pending)
+        {
+            offset += head.size;
+        }
+        else
+        {
+            // A borrowed socket or TLS buffer can expire after this step.
+            head.consume(storage);
+        }
+    }
+
+    void compact()
+    {
+        if (offset)
+        {
+            storage.erase(0, std::exchange(offset, 0));
+        }
+    }
+};
+
 constexpr std::size_t head_window = 8192;
 constexpr std::size_t compact_head_window = 1024;
 // Keep the smallest posted receive within 512 bytes including allocator bookkeeping.
@@ -907,9 +942,10 @@ std::size_t chunk_size(std::string_view line)
 // A small chunked upload can be complete in the same read as its head. Borrow
 // only whole chunks until the terminal CRLF is present. Incomplete input,
 // trailers and long sequences are left untouched for read_body().
-bool consume_buffered_chunks(std::string& pending, const limits& bounds, std::size_t limit, std::string& body)
+bool consume_buffered_chunks(request_input& pending, const limits& bounds, std::size_t limit, std::string& body)
 {
-    std::string_view input = pending;
+    const auto available = pending.remaining();
+    auto input = available;
     std::array<std::string_view, 8> parts;
     std::size_t total = 0;
     for (std::size_t count = 0; count < bounds.max_chunks; ++count)
@@ -933,7 +969,7 @@ bool consume_buffered_chunks(std::string& pending, const limits& bounds, std::si
             {
                 body.append(part);
             }
-            pending.erase(0, pending.size() - input.size() + 2);
+            pending.offset += available.size() - input.size() + 2;
             return true;
         }
         if (count == parts.size() || size > limit - total || size > input.size()
@@ -950,20 +986,21 @@ bool consume_buffered_chunks(std::string& pending, const limits& bounds, std::si
 
 // Consume an already buffered fixed-length body without constructing a lazy
 // reader task. Keep surplus bytes for the next pipelined message.
-bool consume_buffered_body(std::string& pending, std::size_t length, std::size_t limit, std::string& body)
+bool consume_buffered_body(request_input& pending, std::size_t length, std::size_t limit, std::string& body)
 {
     if (length > limit)
     {
         throw parse_failure{413};
     }
-    if (pending.size() < length)
-    {
-        return false;
-    }
     if (length)
     {
-        body.assign(pending.data(), length);
-        pending.erase(0, length);
+        const auto available = pending.remaining();
+        if (available.size() < length)
+        {
+            return false;
+        }
+        body.assign(available.substr(0, length));
+        pending.offset += length;
     }
     return true;
 }
@@ -1294,7 +1331,7 @@ void assign_target(request& result, std::string_view target)
 void parse_request_head(
     const received_head& received,
     parsed_request& incoming,
-    std::string& pending,
+    request_input& pending,
     const limits& bounds,
     batch_fields* previous
 )
@@ -1312,7 +1349,7 @@ void parse_request_head(
         incoming.frame = hit->frame;
         message.keep_alive = incoming.frame.keep_alive;
         message.chunked = incoming.frame.chunked;
-        received.consume(pending);
+        pending.consume(received);
         return;
     }
     const auto line_end = head.find("\r\n");
@@ -1381,7 +1418,7 @@ void parse_request_head(
             previous->commit(frame);
         }
     }
-    received.consume(pending);
+    pending.consume(received);
     if (result.method != "CONNECT" && !result.target.starts_with('/') && result.target != "*")
     {
         try
@@ -4037,6 +4074,7 @@ struct server_session
     )
     {
         transferable = false;
+        request_input input{pending};
         for (;;)
         {
             send_stall stall(stream, ticker.get(), options.send_timeout);
@@ -4055,10 +4093,10 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                parse_request_head(received, incoming, pending, bounds, batch ? &batch->previous : nullptr);
+                parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
-                    window.consumed(received, pending, count == 0);
+                    window.consumed(received, input.remaining(), count == 0);
                 }
                 complete = true;
                 deadline.check();
@@ -4148,6 +4186,7 @@ struct server_session
                     {
                         if (const auto* route = http::detail::select_stream(handle, message))
                         {
+                            input.compact();
                             if (batch)
                             {
                                 co_await flush_batch(stall, now);
@@ -4250,16 +4289,13 @@ struct server_session
                         throw parse_failure{501};
                     }
                     const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
-                    const bool buffered = incoming.frame.chunked
-                                              ? consume_buffered_chunks(pending, bounds, body_limit, message.body)
-                                              : consume_buffered_body(
-                                                    pending,
-                                                    incoming.frame.length.value_or(0),
-                                                    body_limit,
-                                                    message.body
-                                                );
+                    const bool buffered =
+                        incoming.frame.chunked
+                            ? consume_buffered_chunks(input, bounds, body_limit, message.body)
+                            : consume_buffered_body(input, incoming.frame.length.value_or(0), body_limit, message.body);
                     if (!buffered)
                     {
+                        input.compact();
                         if (batch)
                         {
                             co_await flush_batch(stall, now);
@@ -4317,7 +4353,7 @@ struct server_session
                         {
                             const auto token = co_await this_task::cancellation();
                             token.throw_if_cancelled();
-                            batchable = batch || !pending.empty();
+                            batchable = batch || !input.remaining().empty();
                             outgoing = chosen->call_sync(*chosen, message);
                             token.throw_if_cancelled();
                         }
@@ -4380,7 +4416,7 @@ struct server_session
             {
                 if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
                 {
-                    const auto more = response_batch::next_ready(pending, bounds.max_header_bytes);
+                    const auto more = response_batch::next_ready(input.remaining(), bounds.max_header_bytes);
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
                         if (batch->count >= 3 && more && stream.context().profile() != resource_profile::low_memory)
@@ -4390,6 +4426,7 @@ struct server_session
                         if (!more || batch->count == response_batch::max_count
                             || batch->bytes.size() == response_batch::max_bytes)
                         {
+                            input.compact();
                             co_await flush_batch(stall);
                             transferable = true;
                             co_return true;
@@ -4409,7 +4446,7 @@ struct server_session
                         );
                         const auto token = co_await this_task::cancellation();
                         token.throw_if_cancelled();
-                        head_request = pending.starts_with("HEAD ");
+                        head_request = input.remaining().starts_with("HEAD ");
                         early = false;
                         received = *more;
                         continue;
@@ -4420,6 +4457,7 @@ struct server_session
                     co_await flush_batch(stall);
                 }
             }
+            input.compact();
             auto writing =
                 write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
             bool sent;
