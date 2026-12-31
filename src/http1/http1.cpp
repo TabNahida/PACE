@@ -4715,10 +4715,9 @@ task<void> run_session(
     }
 #endif
     session.cancellation = co_await this_task::cancellation();
-    if (socket)
-    {
-        session.socket_wait.emplace(stream.context(), session.cancellation);
-    }
+    // Keep a stable reference to the same cancellation scope across native
+    // and fallback reads. The session owns it for the entire connection.
+    auto* wait = socket ? &session.socket_wait.emplace(stream.context(), session.cancellation) : nullptr;
     if constexpr (requires { stream.take_early_data(); })
     {
         auto early = stream.take_early_data();
@@ -4794,16 +4793,15 @@ task<void> run_session(
             // fragmented reads still go through read_request_head.
             if constexpr (direct)
             {
-                if (pending.empty() && bounds.max_header_bytes && session.socket_wait
+                if (wait && pending.empty() && bounds.max_header_bytes
                     && head_deadline.time() == pace::deadline::clock::time_point::max())
                 {
-                    auto& wait = *session.socket_wait;
                     request_window::release_empty(pending);
                     const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
                     socket_io_result result;
                     {
                         auto read = tcp::read_hint::post(stream, buffer);
-                        result = co_await socket_deadline::posted(wait, stream, read);
+                        result = co_await socket_deadline::posted(*wait, stream, read);
                     }
                     // Release the read guard before falling back to readiness.
                     std::size_t size;
@@ -4813,7 +4811,7 @@ task<void> run_session(
                     }
                     else
                     {
-                        size = co_await wait.run(stream, tcp::read_hint::retry(stream, buffer));
+                        size = co_await wait->run(stream, tcp::read_hint::retry(stream, buffer));
                     }
                     if (!size)
                     {
@@ -4835,9 +4833,9 @@ task<void> run_session(
             if (!received)
             {
                 auto reading = read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
-                if (session.socket_wait)
+                if (wait)
                 {
-                    received = co_await session.socket_wait->run(*socket, std::move(reading));
+                    received = co_await wait->run(*socket, std::move(reading));
                 }
                 else
                 {
