@@ -1297,9 +1297,9 @@ task<void> stream::write_impl(std::span<const std::byte> data, bool relayed, std
                 wire::reject("TLS session failed during write");
             }
             const auto count = std::min(remaining, limit);
-            // Keep the normal spare for contiguous writes. Gathered TLS 1.3
-            // records may fill the entire destination directly from the slices.
-            if (ordinary > 16384 && count >= 8192 && data.size() < count)
+            // Large TCP records can consume either a contiguous payload or
+            // gathered slices directly, including a full slice between splits.
+            if (ordinary > 16384 && count >= 8192)
             {
                 write_buffer<record_output> sealed;
                 current.protocol().write_into(data, parts, count, sealed.bytes);

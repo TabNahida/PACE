@@ -41,7 +41,7 @@ enum class content_type : std::uint8_t
     application = 23
 };
 
-// Private output for gathered TLS records. A no-argument resize starts
+// Private output for large TLS records. A no-argument resize starts
 // the byte lifetimes without clearing them. Only use it when the provider
 // writes the entire region before any bytes are made visible to the socket.
 template <class T>

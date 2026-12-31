@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include <openssl/evp.h>
@@ -273,7 +274,7 @@ void record_protection::append_sealed(
     const auto suffix = static_cast<std::byte>(type);
 #ifndef OPENSSL_IS_AWSLC
     if (tls13 && type == content_type::application && length >= max_plaintext / 2 && !padding
-        && source.head.size() < length)
+        && (source.head.size() < length || std::is_same_v<Buffer, record_output>))
     {
         auto input = source;
         input.advance(0);

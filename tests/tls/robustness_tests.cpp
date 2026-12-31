@@ -366,6 +366,32 @@ TEST_CASE("a server that rejected ECH accepts a re-encrypted ECH payload in the 
     }
 }
 
+TEST_CASE("TLS 1.3 consumes complete contiguous records in a reused output buffer")
+{
+    for (const auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer secret(algorithm == cipher::aes_256_gcm ? 48U : 32U, std::byte{7});
+        auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto reference = record_protection::tls13(algorithm, direction::encrypt, secret);
+        record_output storage(50000, std::byte{0xaa});
+        storage.resize(3);
+        const std::string body = std::string(8192, 'x') + std::string(8192, '\0') + std::string(16388, 'y');
+        record_source source{wire::text(body)};
+        auto expected = std::string_view(body);
+        for (const auto size : {8191U, 8192U, 16384U, 5U})
+        {
+            const auto start = storage.size();
+            writer.append_sealed(storage, content_type::application, source, size, 0);
+            const auto record = reference.seal(content_type::application, wire::text(expected.substr(0, size)));
+            CHECK(std::ranges::equal(bytes(storage).subspan(start), record));
+            expected.remove_prefix(size);
+            CHECK(wire::chars(source.head) == expected);
+            CHECK(storage.front() == std::byte{0xaa});
+        }
+        CHECK(source.head.empty());
+    }
+}
+
 TEST_CASE("TLS 1.3 gathered and contiguous records agree across split and fallback boundaries")
 {
     for (const auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
