@@ -144,6 +144,10 @@ public:
         {
             return local;
         }
+        // Count workers close enough to our load to compete for a quiet
+        // destination. Idle workers must not throttle a lone busy source.
+        const auto comparable = home.floor - home.floor / 4;
+        std::size_t sources = 1;
         auto target = local;
         auto least = home.floor;
         for (std::size_t i = 0; i < load_.size(); ++i)
@@ -161,6 +165,7 @@ public:
                 return local;
             }
             const auto recent = age <= 1 ? static_cast<std::uint32_t>(value) : 0;
+            sources += recent >= comparable;
             if (recent < least)
             {
                 least = recent;
@@ -174,13 +179,26 @@ public:
         // Several senders can see the same quiet worker until the next
         // report. Bound offers per period by the sustained gap. Spread
         // smaller corrections over more periods to avoid reversing them.
-        // Keep the original one-in-four cadence for groups of 32 or fewer.
-        if (home.floor > 32)
+        // Small groups keep the original cadence unless many sources
+        // could overwhelm one destination.
+        if (home.floor > 32 || sources > 4)
         {
             const auto gap = home.floor - least;
-            const auto divisor =
-                gap > home.floor / 4 ? std::clamp<std::size_t>(load_.size(), 4, gap) : 4 * load_.size();
-            if (home.corrections >= gap / divisor)
+            const bool large = gap > home.floor / 4;
+            // A large gap excludes the target from the comparable set.
+            const auto divisor = large ? std::max<std::size_t>(4, sources + 1) : load_.size();
+            const auto share = large ? gap : gap / 4;
+            const auto allowance = share / divisor;
+            if (!allowance)
+            {
+                // Rotate a fractional allowance. Rounding up for every
+                // sender could reverse the skew, rounding down stalls it.
+                if (home.corrections || (local + std::uint64_t{period} * share) % load_.size() >= share)
+                {
+                    return local;
+                }
+            }
+            else if (home.corrections >= allowance)
             {
                 return local;
             }

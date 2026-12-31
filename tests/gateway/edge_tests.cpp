@@ -2018,7 +2018,7 @@ TEST_CASE("worker activity limits offers by the sustained gap when several sende
     }
 }
 
-TEST_CASE("worker activity still moves a connection to an idle peer in a large worker pool")
+TEST_CASE("worker activity does not throttle a lone busy source in a large worker pool")
 {
     g::worker_activity workers(64);
     std::array<g::worker_activity::sample, 48> peers{};
@@ -2031,7 +2031,64 @@ TEST_CASE("worker activity still moves a connection to an idle peer in a large w
         {
             moves += workers.choose(0, sample, now) != 0;
         }
-        CHECK(moves == (period == 2 ? 1U : 0U));
+        CHECK(moves == (period == 2 ? 12U : 0U));
+    }
+}
+
+TEST_CASE("worker activity rotates a fractional correction among otherwise equal senders")
+{
+    g::worker_activity workers(16);
+    std::array<std::array<g::worker_activity::sample, 64>, 16> peers{};
+    std::array<unsigned, 16> offers{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    // A gap of 16 gives the pool four offers per period. Keep the reported
+    // loads stable for four eligible periods so every sender gets a turn.
+    for (unsigned period = 0; period != 6; ++period)
+    {
+        const auto now = start + 125ms * period;
+        for (unsigned id = 0; id < peers.size(); ++id)
+        {
+            for (unsigned i = 0; i < (id ? 64U : 48U); ++i)
+            {
+                const auto target = workers.choose(id, peers[id][i], now);
+                if (target != id)
+                {
+                    CHECK(period >= 2);
+                    CHECK(target == 0);
+                    ++offers[id];
+                }
+            }
+        }
+    }
+    CHECK(offers[0] == 0);
+    for (unsigned id = 1; id < offers.size(); ++id)
+    {
+        CHECK(offers[id] == 1);
+    }
+}
+
+TEST_CASE("worker activity limits small senders sharing one idle destination")
+{
+    g::worker_activity workers(8);
+    std::array<std::array<g::worker_activity::sample, 32>, 7> peers{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    for (unsigned period = 0; period != 3; ++period)
+    {
+        const auto now = start + 125ms * period;
+        for (unsigned id = 0; id < peers.size(); ++id)
+        {
+            unsigned moves = 0;
+            for (auto& sample : peers[id])
+            {
+                const auto target = workers.choose(id, sample, now);
+                if (target != id)
+                {
+                    CHECK(target == 7);
+                    ++moves;
+                }
+            }
+            CHECK(moves == (period == 2 ? 4U : 0U));
+        }
     }
 }
 
