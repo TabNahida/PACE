@@ -21,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace pace::http3::wire
 {
@@ -205,39 +206,56 @@ struct input_stream
     http::priority_parameters priority;
 };
 
-// A short HEADERS frame and the following DATA prefix fit in the stream record. A longer
-// field section or a sequence of informational responses spills into one owned string.
+// Keep a typical static response's HEADERS and first DATA prefix together.
+// Share the storage with the string used for larger field sections.
+struct inline_framing
+{
+    std::array<char, 127> data{};
+    std::uint8_t used = 0;
+};
+
 struct output_framing
 {
-    std::string overflow;
-    std::array<char, 64> local{};
-    std::size_t used = 0;
+    std::variant<inline_framing, std::string> storage;
 
     std::string_view bytes() const noexcept
     {
-        return used ? std::string_view(local.data(), used) : std::string_view(overflow);
+        if (const auto* local = std::get_if<inline_framing>(&storage))
+        {
+            return {local->data.data(), local->used};
+        }
+        return std::get<std::string>(storage);
     }
 
     void append(std::string_view part)
     {
-        if (overflow.empty() && part.size() <= local.size() - used)
+        if (auto* local = std::get_if<inline_framing>(&storage))
         {
-            std::ranges::copy(part, local.begin() + static_cast<std::ptrdiff_t>(used));
-            used += part.size();
+            if (part.size() <= local->data.size() - local->used)
+            {
+                std::ranges::copy(part, local->data.begin() + local->used);
+                local->used = static_cast<std::uint8_t>(local->used + part.size());
+                return;
+            }
+            // A partially written informational head can precede the final
+            // head. Keep its complete prefix so the write offset stays valid.
+            std::string expanded;
+            expanded.reserve(local->used + part.size());
+            expanded.append(local->data.data(), local->used).append(part);
+            storage = std::move(expanded);
             return;
         }
-        if (used)
-        {
-            overflow.assign(local.data(), used);
-            used = 0;
-        }
-        overflow.append(part);
+        std::get<std::string>(storage).append(part);
     }
 
     void clear() noexcept
     {
-        used = 0;
-        overflow.clear();
+        if (auto* local = std::get_if<inline_framing>(&storage))
+        {
+            local->used = 0;
+            return;
+        }
+        storage.emplace<inline_framing>();
     }
 };
 
@@ -1126,7 +1144,7 @@ public:
             {
                 if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
                 {
-                    item.framing.overflow = headers(id, *std::exchange(item.trailers, nullptr));
+                    item.framing.storage = headers(id, *std::exchange(item.trailers, nullptr));
                     item.fin = true;
                 }
                 if ((item.head_pending || item.framing.bytes().empty()) && item.body.empty() && item.needs_body

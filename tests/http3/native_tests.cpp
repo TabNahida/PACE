@@ -16,6 +16,7 @@
 #include <span>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace
@@ -687,6 +688,28 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
         CHECK(state.wire_nodes.retained() == expected);
         CHECK(state.scheduler_nodes.retained() == expected);
     }
+}
+
+TEST_CASE("HTTP/3 keeps a static HEADERS frame and the first DATA prefix inline until the buffer fills")
+{
+    detail::output_framing framing;
+    const auto head = frame(detail::headers_frame, std::string(119, 'h'));
+    std::string prefix;
+    write_varint(prefix, detail::data_frame);
+    write_varint(prefix, detail::fair_interval);
+    framing.append(head);
+    framing.append(prefix);
+    CHECK(std::holds_alternative<detail::inline_framing>(framing.storage));
+    CHECK(framing.bytes() == head + prefix);
+    framing.append("x");
+    CHECK(std::holds_alternative<std::string>(framing.storage));
+    framing.append("more");
+    CHECK(framing.bytes() == head + prefix + "xmore");
+    framing.clear();
+    CHECK(framing.bytes().empty());
+    framing.append(prefix);
+    CHECK(framing.bytes() == prefix);
+    CHECK(std::holds_alternative<detail::inline_framing>(framing.storage));
 }
 
 TEST_CASE("HTTP/3 lends a short body to the transport across partial framing and body writes")
@@ -1389,16 +1412,18 @@ TEST_CASE("HTTP/3 queued informational and final framing survives a partial writ
 {
     events calls;
     engine<events> conn(true, {}, calls);
-    pace::http::header_map interim{{":status", "103"}, {"x-hint", std::string(44, 'a')}};
+    pace::http::header_map interim{{":status", "103"}, {"x-hint", std::string(96, 'a')}};
     conn.submit_informational(0, interim);
     const auto first = std::string(conn.write().chunks.front());
-    REQUIRE(first.size() > 2);
+    REQUIRE(first.size() > 64);
+    REQUIRE(first.size() <= 127);
     conn.advance(0, 2);
     conn.submit_informational(0, interim);
     conn.submit(0, {{":status", "200"}}, false);
     const auto pending = conn.write();
     REQUIRE(pending.fin);
     std::string wire = first.substr(0, 2) + std::string(pending.chunks.front());
+    REQUIRE(wire.size() > 127);
     auto bytes = std::string_view(wire);
     qpack decoder(0);
     for (const auto status : {"103", "103", "200"})
@@ -1504,6 +1529,12 @@ TEST_CASE("an HTTP/3 body the handler ends with trailers sends them after its DA
     REQUIRE(read_frame_header(trailer, header));
     CHECK(header.type == 1);
     CHECK(header.length == trailer.size());
+    const auto encoded = std::string(out.chunks[0]);
+    conn.advance(0, 1);
+    out = conn.write();
+    REQUIRE(out.id == 0);
+    CHECK(out.fin);
+    CHECK(out.chunks[0] == std::string_view(encoded).substr(1));
     conn.advance(0, out.chunks[0].size());
     // The stream stays schedulable until the driver closes it after the FIN.
     conn.close(0, no_error);
