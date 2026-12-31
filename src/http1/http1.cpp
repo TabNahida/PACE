@@ -28,6 +28,7 @@
 #include "net/read_storage.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
+#include "runtime/idle_cache.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
@@ -1176,6 +1177,31 @@ struct batch_fields
     std::array<location, 16> fields{};
     std::array<snapshot, 4> images{};
     unsigned used{}, written{}, count{}, end{};
+    const snapshot* repeated{};
+
+    void clear() noexcept
+    {
+        used = written = count = end = 0;
+        repeated = nullptr;
+    }
+
+    // On the next loop iteration the cursor still points at this exact
+    // head. Include the terminating empty line in the comparison so an
+    // extra field or a partial terminator always goes through the scanner.
+    std::size_t match_next(std::string_view input) noexcept
+    {
+        if (used)
+        {
+            const auto head = images.front().head;
+            if (!head.empty() && input.size() >= head.size() + 2 && input.starts_with(head)
+                && input.substr(head.size(), 2) == "\r\n")
+            {
+                repeated = &images.front();
+                return head.size() + 2;
+            }
+        }
+        return 0;
+    }
 
     template <auto member>
     snapshot* find(std::string_view input) noexcept
@@ -1342,7 +1368,10 @@ void parse_request_head(
     const auto head = received.fields();
     // Only a validated origin-form HTTP/1.1 head can repeat in full. The
     // original wire bytes live in this batch, independent of the handler.
-    if (const auto* hit = previous && !head.empty() ? previous->find<&batch_fields::snapshot::head>(head) : nullptr)
+    const auto* repeated = previous ? std::exchange(previous->repeated, nullptr) : nullptr;
+    if (const auto* hit = repeated                    ? repeated
+                          : previous && !head.empty() ? previous->find<&batch_fields::snapshot::head>(head)
+                                                      : nullptr)
     {
         auto& message = incoming.message;
         message.method = head.substr(0, hit->method_size);
@@ -3929,11 +3958,19 @@ struct response_batch
     std::size_t count{};
     batch_fields previous;
 
-    static std::optional<received_head> next_ready(std::string_view input, std::size_t limit)
+    static std::unique_ptr<response_batch> acquire();
+    static void recycle(std::unique_ptr<response_batch> sent) noexcept;
+
+    static std::optional<received_head> next_ready(std::string_view input, std::size_t limit, response_batch* batch)
     {
         // Only the writes are coalesced. Parse, validate and run each handler
         // in wire order, flushing before a body read or an asynchronous call.
-        const auto end = input.substr(0, limit).find("\r\n\r\n");
+        const auto bounded = input.substr(0, limit);
+        if (const auto size = batch ? batch->previous.match_next(bounded) : 0)
+        {
+            return received_head{input, size, true};
+        }
+        const auto end = bounded.find("\r\n\r\n");
         if (end != std::string_view::npos)
         {
             return received_head{input, end + 4, true};
@@ -3956,8 +3993,7 @@ struct response_batch
             }
             if (!batch)
             {
-                batch = std::make_unique<response_batch>();
-                batch->bytes.reserve(max_bytes);
+                batch = acquire();
             }
             (batch->bytes.append(parts), ...);
             batch->bytes.append(body);
@@ -3987,6 +4023,57 @@ struct response_batch
         return store(body, encoded.bytes);
     }
 };
+
+// A completed write leaves one empty batch per worker. A suspended
+// write keeps exclusive ownership until the transport has consumed it.
+struct batch_spare final : pace::detail::idle_cache
+{
+    std::unique_ptr<response_batch> available;
+    bool recent = false;
+    using idle_cache::watch;
+
+    batch_spare() noexcept
+        : idle_cache(trim)
+    {
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& spare = static_cast<batch_spare&>(entry);
+        if (std::exchange(spare.recent, false) && spare.available)
+        {
+            return true;
+        }
+        spare.available.reset();
+        return false;
+    }
+};
+
+thread_local batch_spare spare_batch;
+
+std::unique_ptr<response_batch> response_batch::acquire()
+{
+    if (spare_batch.available)
+    {
+        return std::move(spare_batch.available);
+    }
+    auto batch = std::make_unique<response_batch>();
+    batch->bytes.reserve(max_bytes);
+    return batch;
+}
+
+void response_batch::recycle(std::unique_ptr<response_batch> sent) noexcept
+{
+    if (!spare_batch.available)
+    {
+        sent->previous.clear();
+        sent->count = 0;
+        sent->bytes.clear();
+        spare_batch.available = std::move(sent);
+        spare_batch.recent = true;
+        spare_batch.watch();
+    }
+}
 
 // Keep only transport state while waiting for a keep-alive request. Request,
 // response and handler temporaries occupy a pooled frame while it is active.
@@ -4038,6 +4125,7 @@ struct server_session
             }
         }
         stall.end();
+        response_batch::recycle(std::move(sending));
         if (reading)
         {
             const auto waited = std::chrono::steady_clock::now() - before;
@@ -4424,7 +4512,8 @@ struct server_session
             {
                 if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
                 {
-                    const auto more = response_batch::next_ready(input.remaining(), bounds.max_header_bytes);
+                    const auto more =
+                        response_batch::next_ready(input.remaining(), bounds.max_header_bytes, batch.get());
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
                         if (more && (batch->count >= 3 || window.capacity == idle_head_window)

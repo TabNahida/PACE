@@ -3851,6 +3851,62 @@ TEST_CASE("HTTP/1 preserves mixed read-ahead across batch limits and a split chu
     );
 }
 
+TEST_CASE("HTTP/1 repeated pipeline heads require a complete empty line and fresh fields on reuse")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    for (const auto* const host : {"first.test", "second.test"})
+                    {
+                        auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                        auto server = co_await listener.accept();
+                        unsigned calls = 0;
+                        auto handle = pace::http::handler(
+                            [&](const request& req)
+                            {
+                                ++calls;
+                                return pace::http::text(
+                                    std::string(req.header("Host")) + "/" + std::string(req.header("X-Tag")) + "/"
+                                    + std::to_string(calls)
+                                );
+                            }
+                        );
+                        auto serving = group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                        const auto head = std::string("GET /repeat HTTP/1.1\r\nHost: ") + host + "\r\n";
+                        const auto complete = head + "\r\n";
+                        std::string prefix;
+                        prefix.append(complete)
+                            .append(complete)
+                            .append(complete)
+                            .append(head)
+                            .append("X-Tag: next\r\n\r\n")
+                            .append(head)
+                            .append("\r");
+                        co_await client.write_all(pace::as_bytes(prefix));
+                        std::string wire;
+                        co_await read_until(client, wire, "/next/4");
+                        require(calls == 4, "partial empty line reached the handler");
+                        require(occurrences(wire, "HTTP/1.1 200") == 4, "wrong number of flushed responses");
+                        require(occurrences(wire, host) == 4, "stale fields during reuse");
+                        std::string ending{"\n"};
+                        ending.append(complete).append(head).append("Connection: close\r\n\r\n");
+                        co_await client.write_all(pace::as_bytes(ending));
+                        const auto tail = co_await read_to_end(client);
+                        require(occurrences(tail, host) == 3, "wrong host in final responses");
+                        require(tail.ends_with("//7") && calls == 7, "wrong final response");
+                        co_await std::move(serving);
+                    }
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 identical request heads retain distinct bodies and never mask a changed target")
 {
     run_test(
