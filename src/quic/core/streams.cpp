@@ -176,7 +176,7 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
         // MAX_STREAMS at the tail, never a frame already tied to a packet.
         const auto type = static_cast<std::byte>(uni ? wire::max_streams_frame::last : wire::max_streams_frame::first);
         const auto& pending = space(kind::application).pending;
-        const bool replace = !pending.empty() && pending.back().use_count() == 1 && !pending.back()->latest_packet
+        const bool replace = !pending.empty() && pending.back().use_count() == 1 && !pending.back()->transmitted()
                              && !pending.back()->done && !pending.back()->shared_payload
                              && !pending.back()->data.empty() && pending.back()->data.front() == type;
         buffer fresh;
@@ -668,7 +668,7 @@ bool complete_backlog(
 {
     auto& run = stream.backlog->runs.back();
     auto& last = *run.first;
-    if (run.count != 1 || !last.scheduled || last.done || last.latest_packet || last.fin || !last.bytes
+    if (run.count != 1 || !last.scheduled || last.done || last.transmitted() || last.fin || !last.bytes
         || last.offset + last.bytes != stream.total || last.encoded_size() >= packet)
     {
         return false;
@@ -915,7 +915,7 @@ void connection_state::send_stream(
         // must never acknowledge a FIN the peer has not received.
         auto& last = *(s.backlog ? s.backlog->runs.back().first : pending.back());
         const auto copies = s.backlog ? s.backlog->runs.back().count : 1;
-        if (!last.latest_packet && !last.done && last.bytes && last.stream.lock().get() == &s
+        if (!last.transmitted() && !last.done && last.bytes && last.stream.lock().get() == &s
             && last.offset + last.bytes * copies == s.total)
         {
             if (!last.shared_payload)

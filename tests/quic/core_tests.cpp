@@ -1298,7 +1298,7 @@ TEST_CASE("the QUIC core survives random authenticated frame sequences on an est
                 {
                     for (const auto& [sequence, announcement] : c.id_announcements)
                     {
-                        if (announcement->latest_packet && next(2))
+                        if (announcement->transmitted() && next(2))
                         {
                             return wire::retire_connection_id_frame{sequence};
                         }
@@ -2753,7 +2753,7 @@ TEST_CASE("QUIC retries the same single STREAM after the port runs out of room")
     REQUIRE(space.pending.front().get() == queued);
     CHECK(space.pending.front().use_count() == 1);
     CHECK(queued->queued);
-    CHECK_FALSE(queued->latest_packet);
+    CHECK_FALSE(queued->transmitted());
     port.jumbo_slots = 0;
     port.available();
     sender.flush<false>();

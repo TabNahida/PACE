@@ -362,7 +362,9 @@ struct transmission
     // How often this frame was declared lost, up to 255 (see first_loss).
     std::uint8_t losses{};
     std::uint8_t shared_header_size{}; // Used only while shared_payload owns the STREAM bytes.
-    std::optional<std::uint64_t> latest_packet{};
+    // A packet number is at most 62 bits. Keep the not-yet-sent state
+    // in the same word, including for frames first sent in packet zero.
+    std::uint64_t latest_packet = wire::maximum + 1;
     // connection_state::frames_queued when the frame was queued, which tells whether its stream may have been reset
     // since (connection_state::abandon_output).
     std::uint64_t order{};
@@ -378,6 +380,11 @@ struct transmission
     // Recovery can still build the exact frame after its stream weak pointer expires.
     std::uint64_t shared_stream_id{};
     std::shared_ptr<const std::byte> shared_payload{};
+
+    bool transmitted() const noexcept
+    {
+        return latest_packet <= wire::maximum;
+    }
 
     std::size_t encoded_size() const noexcept
     {
@@ -471,10 +478,9 @@ struct sent_packet
     std::size_t size{};
     std::uint64_t delivered{};
     stamp delivery_time{}, delivery_sent{};
-    bool limited{}, phase{};
+    bool limited{}, phase{}, ect0{}, filtered{};
     kind packet_type{};
     std::uint64_t send_order{}, route_id{};
-    bool ect0{}, filtered{};
     std::chrono::nanoseconds pacing_charge{};
     // One past the largest number its piggybacked ACK frame acknowledged, or 0 without one: once this packet is
     // acknowledged, the peer has that ACK (packet_space::ack_confirmed_through).

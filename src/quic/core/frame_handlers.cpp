@@ -454,7 +454,7 @@ void connection_state::on_frame(frame_context&, const wire::retire_connection_id
     // NEW_CONNECTION_ID has not been sent; accepting it let one packet retire a chain of CIDs that each
     // retirement had just issued.
     const auto announced = id_announcements.find(frame.sequence);
-    if (frame.sequence >= next_id || (announced != id_announcements.end() && !announced->second->latest_packet))
+    if (frame.sequence >= next_id || (announced != id_announcements.end() && !announced->second->transmitted()))
     {
         throw wire::error(10, "retired unsent QUIC CID");
     }

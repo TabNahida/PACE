@@ -621,19 +621,19 @@ bool connection_state::send_packet(
         auto& inserted = s.sent.insert_or_assign(
             pn,
             sent_packet{
-                std::move(content),
-                now,
-                size,
-                r.delivered,
-                r.last_delivery,
-                r.last_delivery_sent,
-                limited,
-                sent_phase,
-                level,
-                on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
-                route_id,
-                marked,
-                filtered
+                .content = std::move(content),
+                .time = now,
+                .size = size,
+                .delivered = r.delivered,
+                .delivery_time = r.last_delivery,
+                .delivery_sent = r.last_delivery_sent,
+                .limited = limited,
+                .phase = sent_phase,
+                .ect0 = marked,
+                .filtered = filtered,
+                .packet_type = level,
+                .send_order = on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now),
+                .route_id = route_id
             }
         );
         if (includes_ack)

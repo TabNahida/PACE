@@ -335,7 +335,7 @@ void connection_state::path_retire_connection_id(const wire::path_retire_connect
     if (it != p.local_ids.end())
     {
         // As for RETIRE_CONNECTION_ID (RFC 9000, Section 19.16), only a CID already sent may be retired.
-        if (!it->second.announcement->latest_packet)
+        if (!it->second.announcement->transmitted())
         {
             throw wire::error(10, "retired unsent path CID");
         }

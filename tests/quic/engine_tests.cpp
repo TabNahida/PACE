@@ -1347,6 +1347,23 @@ TEST_CASE("BBRv1 keeps a persistent-congestion collapse through probe_rtt")
     CHECK(bbr.congestion_window() == 4800);
 }
 
+TEST_CASE("QUIC transmission state distinguishes both ends of the packet number space from an unsent frame")
+{
+    using namespace quic::detail;
+    transmission frame;
+    CHECK_FALSE(frame.transmitted());
+    frame.latest_packet = 0;
+    CHECK(frame.transmitted());
+    CHECK(frame.latest_packet == 0);
+    frame.latest_packet = quic::wire::maximum;
+    CHECK(frame.transmitted());
+    auto probe = frame;
+    frame = {};
+    CHECK_FALSE(frame.transmitted());
+    CHECK(probe.transmitted());
+    CHECK(probe.latest_packet == quic::wire::maximum);
+}
+
 TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse flight")
 {
     using namespace quic::detail;
@@ -3943,7 +3960,7 @@ TEST_CASE("QUIC sends a full packet before deciding whether the next frames can 
         REQUIRE(packets.pending.size() == 1);
         CHECK(packets.pending.front() == second);
         CHECK(second->queued);
-        CHECK_FALSE(second->latest_packet);
+        CHECK_FALSE(second->transmitted());
     }
 }
 
@@ -8563,7 +8580,7 @@ TEST_CASE("native endpoint replaces a retired CID once and only after sending it
         buffer payload;
         for (const auto& [sequence, announcement] : c.id_announcements)
         {
-            REQUIRE(announcement->latest_packet);
+            REQUIRE(announcement->transmitted());
             quic::wire::append(payload, control({0x19, sequence}));
         }
         peer.deliver(payload);
@@ -10156,7 +10173,7 @@ TEST_CASE("QUIC survives arbitrary authenticated multipath frame sequences")
                     // Only a CID this endpoint has sent may be retired.
                     const auto it = c.paths.find(path);
                     if (it != c.paths.end() && !it->second.local_ids.empty()
-                        && it->second.local_ids.begin()->second.announcement->latest_packet)
+                        && it->second.local_ids.begin()->second.announcement->transmitted())
                     {
                         return control({quic::wire::path_retire_cid, path, it->second.local_ids.begin()->first});
                     }
