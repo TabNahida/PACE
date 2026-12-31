@@ -1144,30 +1144,73 @@ std::size_t batch_access::try_receive(socket& port, receive_batch& batch, bool l
     return received;
 }
 
-// UDP_SEGMENT permits a short last datagram. Each message in sendmmsg can have its own segment size and route.
-std::size_t batch_access::segment_count(std::span<const batch_output> packets)
+namespace
 {
-    const auto& first = packets.front();
+// UDP_SEGMENT permits a short final datagram. A new route, ECN mark,
+// larger payload, or kernel segment/size limit starts another message.
+bool can_segment(const batch_output& first, const batch_output& next, std::size_t count) noexcept
+{
+    const auto length = next.bytes.size();
     const auto size = first.bytes.size();
-    if (!first.segmentable || !size || size > 65507)
+    if (!first.segmentable || !next.segmentable || !length || length > size || size > 65507 || count >= max_gso_segments
+        || count * size + length > 65507 || first.ect0 != next.ect0)
     {
-        return 1;
+        return false;
     }
     const auto source = [](const batch_output& p) -> std::string_view
     { return p.source ? std::string_view(p.source->local_address) : std::string_view{}; };
-    std::size_t count = 1;
-    for (const auto& next : packets.first(std::min(packets.size(), max_gso_segments)).subspan(1))
+    return first.peer->port == next.peer->port && first.peer->family == next.peer->family
+           && first.peer->scope_id == next.peer->scope_id && first.peer->address == next.peer->address
+           && source(first) == source(next);
+}
+} // namespace
+
+bool send_batch::append(const batch_output& packet, bool gso) noexcept
+{
+    auto* previous = messages_used_ ? &messages_[messages_used_ - 1] : nullptr;
+    const bool extend =
+        gso && previous && !short_tail_ && can_segment(previous->first, packet, count_ - previous->start);
+    const bool contiguous = extend && storage_ && storage_ == packet.storage && tail_ == packet.bytes.data();
+    if ((!extend && messages_used_ == messages_.size()) || (!contiguous && vectors_used_ == vectors_.size()))
     {
-        const auto length = next.bytes.size();
-        if (!next.segmentable || !length || length > size || count * size + length > 65507 || first.ect0 != next.ect0
-            || first.peer->port != next.peer->port || first.peer->family != next.peer->family
-            || first.peer->scope_id != next.peer->scope_id || first.peer->address != next.peer->address
-            || source(first) != source(next))
+        return false;
+    }
+    if (!extend)
+    {
+        messages_[messages_used_++] = {packet, count_, count_, vectors_used_};
+    }
+    auto& current = messages_[messages_used_ - 1];
+    if (contiguous)
+    {
+        vectors_[vectors_used_ - 1].iov_len += packet.bytes.size();
+    }
+    else
+    {
+        vectors_[vectors_used_++] = {const_cast<std::byte*>(packet.bytes.data()), packet.bytes.size()};
+    }
+    storage_ = packet.storage;
+    tail_ = storage_ && !packet.bytes.empty() ? packet.bytes.data() + packet.bytes.size() : nullptr;
+    short_tail_ = packet.bytes.size() != current.first.bytes.size();
+    current.end = ++count_;
+    return true;
+}
+
+std::size_t batch_access::segment_count(std::span<const batch_output> packets)
+{
+    if (packets.empty())
+    {
+        return 0;
+    }
+    const auto& first = packets.front();
+    std::size_t count = 1;
+    for (const auto& next : packets.subspan(1))
+    {
+        if (!can_segment(first, next, count))
         {
             break;
         }
         ++count;
-        if (length < size)
+        if (next.bytes.size() < first.bytes.size())
         {
             break;
         }
@@ -1232,77 +1275,67 @@ void prepare_output(
 
 std::size_t batch_access::try_send(socket& port, std::span<const batch_output> packets, bool gso)
 {
+    send_batch batch;
+    for (const auto& packet : packets.first(std::min(packets.size(), max_gso_segments)))
+    {
+        if (!batch.append(packet, gso))
+        {
+            break;
+        }
+    }
+    return try_send(port, batch);
+}
+
+std::size_t batch_access::try_send(socket& port, send_batch& batch)
+{
     check(*port.context_, port.fd_, true);
     net::pending_operation guard(port.sending_, "another UDP operation is pending in this direction");
     const bool dual_stack = port.family_ == address_family::ipv6 && !port.ipv6_only_;
-    if (packets.size() == 1)
+    const auto count = batch.messages_used_;
+    if (!count)
     {
-        const auto& packet = packets.front();
-        if (!packet.ect0 && !packet.source)
-        {
-            const auto& target = batch_destination(*packet.peer, dual_stack);
-            return ::sendto(
-                       port.fd_,
-                       packet.bytes.data(),
-                       packet.bytes.size(),
-                       MSG_DONTWAIT,
-                       target.data(),
-                       target.length
-                   ) >= 0
-                       ? 1
-                       : 0;
-        }
-        net::socket_address target;
-        message_buffer message;
-        prepare_output(message, target, packets.front(), 1, dual_stack);
-        return ::sendmsg(port.fd_, &message.header, MSG_DONTWAIT) >= 0 ? 1 : 0;
+        return 0;
     }
-    std::array<net::socket_address, native_batch_size> peers;
-    std::array<message_buffer, native_batch_size> messages;
-    std::array<mmsghdr, native_batch_size> headers{};
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): each submitted segment is assigned below
-    std::array<iovec, max_gso_segments> segments;
-    packets = packets.first(std::min(packets.size(), segments.size()));
-    std::array<std::size_t, native_batch_size> ends{};
-    std::size_t count = 0;
-    for (std::size_t i = 0; i < packets.size() && count < headers.size();)
+    const auto& first = batch.messages_.front().first;
+    if (batch.size() == 1 && !first.ect0 && !first.source)
     {
-        const auto& packet = packets[i];
-        const auto group = gso ? segment_count(packets.subspan(i)) : 1;
-        auto& message = messages[count];
-        prepare_output(message, peers[count], packet, group, dual_stack);
-        auto& header = headers[count].msg_hdr;
-        header = message.header;
-        if (group > 1)
+        const auto& target = batch_destination(*first.peer, dual_stack);
+        return ::sendto(port.fd_, first.bytes.data(), first.bytes.size(), MSG_DONTWAIT, target.data(), target.length)
+                       >= 0
+                   ? 1
+                   : 0;
+    }
+
+    struct destination
+    {
+        net::socket_address peer;
+        message_buffer message;
+    };
+
+    // Initialize control storage only for the native messages actually sent.
+    std::array<std::optional<destination>, native_batch_size> destinations;
+    std::array<mmsghdr, native_batch_size> headers{};
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto& group = batch.messages_[i];
+        auto& dest = destinations[i].emplace();
+        const auto length = group.end - group.start;
+        prepare_output(dest.message, dest.peer, group.first, length, dual_stack);
+        auto& header = headers[i].msg_hdr;
+        header = dest.message.header;
+        if (length > 1)
         {
-            header.msg_iov = &segments[i];
-            header.msg_iovlen = 0;
-            for (std::size_t j = i; j < i + group; ++j)
-            {
-                const auto& part = packets[j];
-                if (j > i && part.storage && packets[j - 1].storage == part.storage
-                    && packets[j - 1].bytes.data() + packets[j - 1].bytes.size() == part.bytes.data())
-                {
-                    header.msg_iov[header.msg_iovlen - 1].iov_len += part.bytes.size();
-                }
-                else
-                {
-                    header.msg_iov[header.msg_iovlen++] = {
-                        const_cast<std::byte*>(part.bytes.data()),
-                        part.bytes.size()
-                    };
-                }
-            }
+            const auto end = i + 1 < count ? batch.messages_[i + 1].vector : batch.vectors_used_;
+            header.msg_iov = &batch.vectors_[group.vector];
+            header.msg_iovlen = end - group.vector;
         }
-        i += group;
-        ends[count++] = i;
     }
     if (count == 1)
     {
-        return ::sendmsg(port.fd_, &headers[0].msg_hdr, MSG_DONTWAIT) >= 0 ? ends[0] : 0;
+        return ::sendmsg(port.fd_, &headers[0].msg_hdr, MSG_DONTWAIT) >= 0 ? batch.size() : 0;
     }
     const auto sent = ::sendmmsg(port.fd_, headers.data(), static_cast<unsigned>(count), MSG_DONTWAIT);
-    return sent > 0 ? ends[static_cast<std::size_t>(sent) - 1] : 0;
+    return sent > 0 ? batch.messages_[static_cast<std::size_t>(sent) - 1].end : 0;
 }
 #endif
 

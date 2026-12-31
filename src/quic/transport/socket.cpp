@@ -331,17 +331,29 @@ std::size_t send_batch(
     {
         return 0;
     }
-    std::array<udp::batch_output, udp::max_gso_segments> batch;
-    std::size_t count = 0;
+    const auto describe = [&](const outgoing_packet& packet) -> udp::batch_output
+    {
+        return {
+            packet.payload(),
+            &packet.peer,
+            packet.source ? &*packet.source : nullptr,
+            packet.ect0 && socket.can_mark(socket.state.get()),
+            packet.path_mtu_limited,
+            packet.slice.slab.get()
+        };
+    };
+    udp::send_batch batch;
+    const bool offload = mode == udp::batch_mode::offload;
     for (auto& packet : packets)
     {
-        if (count == batch.size() || count == budget)
+        const auto count = batch.size();
+        if (count == budget || (!offload && count == udp::native_batch_size))
         {
             break;
         }
         if (packet.slice.header_key)
         {
-            if (!count || mode != udp::batch_mode::offload)
+            if (!count || !offload)
             {
                 break;
             }
@@ -367,15 +379,10 @@ std::size_t send_batch(
             }
             break;
         }
-        const bool marked = packet.ect0 && socket.can_mark(socket.state.get());
-        batch[count++] = {
-            packet.payload(),
-            &packet.peer,
-            packet.source ? &*packet.source : nullptr,
-            marked,
-            packet.path_mtu_limited,
-            packet.slice.slab.get()
-        };
+        if (!batch.append(describe(packet), offload))
+        {
+            break;
+        }
         if (const auto c = packet.quic && packet.quic->level == kind::handshake ? packet.connection.lock() : nullptr;
             c && !c->server() && c->key(kind::initial).tx)
         {
@@ -384,17 +391,24 @@ std::size_t send_batch(
     }
     try
     {
-        auto ready = std::span(batch).first(count);
-        if (count > 1 && mode == udp::batch_mode::offload)
+        if (batch.size())
         {
-            if (const auto sent = udp::batch_access::try_send(*socket.native_udp, ready, true))
+            const auto sent = udp::batch_access::try_send(*socket.native_udp, batch);
+            if (sent || !batch.segmented())
             {
                 return sent;
             }
-        }
-        if (count != 0)
-        {
-            return udp::batch_access::try_send(*socket.native_udp, ready, false);
+            // No message left the socket queue. Rebuild just the prefix
+            // that fits a plain sendmmsg, only on this offload fallback.
+            udp::send_batch plain;
+            for (std::size_t i = 0; i < std::min(udp::native_batch_size, batch.size()); ++i)
+            {
+                if (!plain.append(describe(packets[i]), false))
+                {
+                    break;
+                }
+            }
+            return udp::batch_access::try_send(*socket.native_udp, plain);
         }
     }
     catch (const std::system_error&)

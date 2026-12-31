@@ -21,6 +21,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -1020,6 +1021,120 @@ TEST_CASE("Linux UDP submits a full GSO segment vector in one batch")
                 const auto packet = co_await receiver.receive_from(received);
                 REQUIRE(packet.size == 1);
                 CHECK(received.front() == expected);
+            }
+        }
+    );
+}
+
+TEST_CASE("Linux UDP counts the datagram prefix across complete GSO messages")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            auto invalid = target;
+            invalid.port = 0;
+            // The first message reaches the segment limit. The next ends in
+            // a short datagram. Only the third destination rejects the send.
+            constexpr auto full = udp::max_gso_segments + 3;
+            std::array<std::byte, 2 * full + 1> data{};
+            udp::send_batch batch;
+            for (std::size_t i = 0; i < full; ++i)
+            {
+                data[2 * i] = static_cast<std::byte>(i);
+                data[2 * i + 1] = std::byte{0xa5};
+                REQUIRE(batch.append({std::span(data).subspan(i * 2, 2), &target, nullptr, false, true, data.data()}));
+            }
+            REQUIRE(batch.append({std::span(data).last(1), &target, nullptr, false, true, data.data()}));
+            REQUIRE(batch.append({as_bytes("bad"), &invalid}));
+            CHECK(batch.size() == full + 2);
+            REQUIRE(udp::batch_access::try_send(sender, batch) == full + 1);
+            for (std::size_t i = 0; i <= full; ++i)
+            {
+                std::array<std::byte, 3> received{};
+                const auto packet = co_await receiver.receive_from(received);
+                REQUIRE_FALSE(packet.truncated);
+                const auto length = i == full ? 1U : 2U;
+                REQUIRE(packet.size == length);
+                CHECK(std::ranges::equal(std::span(received).first(length), std::span(data).subspan(i * 2, length)));
+            }
+        }
+    );
+}
+
+TEST_CASE("Linux UDP batch bounds scatter slots and independent messages separately")
+{
+    using namespace pace;
+    const udp::endpoint target{"127.0.0.1", 1234};
+    udp::send_batch scattered;
+    for (std::size_t i = 0; i < udp::max_gso_segments; ++i)
+    {
+        REQUIRE(scattered.append({as_bytes("x"), &target, nullptr, false, true}));
+    }
+    CHECK_FALSE(scattered.append({as_bytes("x"), &target, nullptr, false, true}));
+    CHECK(scattered.size() == udp::max_gso_segments);
+
+    udp::send_batch mixed;
+    for (std::size_t i = 0; i < udp::native_batch_size; ++i)
+    {
+        REQUIRE(mixed.append({as_bytes("x"), &target, nullptr, i % 2 != 0, true}));
+    }
+    CHECK_FALSE(mixed.append({as_bytes("x"), &target, nullptr, false, true}));
+    // A rejected new message must leave the current group extendable.
+    CHECK(mixed.append({as_bytes("y"), &target, nullptr, true, true}));
+    CHECK(mixed.size() == udp::native_batch_size + 1);
+}
+
+TEST_CASE("Linux UDP caps each segmented message at the payload limit")
+{
+    using namespace pace;
+    const udp::endpoint target{"127.0.0.1", 1234};
+    const std::vector<std::byte> bytes(32754);
+    std::array packets{
+        udp::batch_output{bytes, &target, nullptr, false, true},
+        udp::batch_output{std::span(bytes).first(32753), &target, nullptr, false, true}
+    };
+    CHECK(udp::batch_access::segment_count(packets) == 2);
+    udp::send_batch exact;
+    REQUIRE(exact.append(packets.front()));
+    REQUIRE(exact.append(packets.back()));
+    CHECK(exact.segmented());
+
+    packets.back().bytes = bytes;
+    CHECK(udp::batch_access::segment_count(packets) == 1);
+    udp::send_batch separate;
+    REQUIRE(separate.append(packets.front()));
+    REQUIRE(separate.append(packets.back()));
+    CHECK_FALSE(separate.segmented());
+}
+
+TEST_CASE("Linux UDP preserves empty datagrams between segmented messages")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            const auto data = as_bytes("abcdef");
+            const std::array parts{data.first(2), data.subspan(2, 2), data.subspan(4, 0), data.last(2)};
+            udp::send_batch batch;
+            for (const auto part : parts)
+            {
+                REQUIRE(batch.append({part, &target, nullptr, false, true, data.data()}));
+            }
+            REQUIRE(batch.segmented());
+            REQUIRE(udp::batch_access::try_send(sender, batch) == parts.size());
+            for (const auto part : parts)
+            {
+                std::array<std::byte, 4> bytes{};
+                const auto packet = co_await receiver.receive_from(bytes);
+                REQUIRE_FALSE(packet.truncated);
+                CHECK(std::ranges::equal(std::span(bytes).first(packet.size), part));
             }
         }
     );

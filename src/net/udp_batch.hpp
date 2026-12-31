@@ -50,6 +50,56 @@ struct batch_output
     const void* storage{}; // Groups adjacent slices only when they share one allocation.
 };
 
+// One sendmmsg can carry several independent UDP_SEGMENT messages. Keep the
+// segment limit per message and the scatter limit per call. A run of adjacent
+// slices from a send slab costs one iovec, not one per QUIC datagram.
+// append() initializes every iovec used. Leave unused scatter slots untouched.
+// NOLINTBEGIN(cppcoreguidelines-pro-type-member-init)
+class send_batch
+{
+public:
+    send_batch() noexcept = default;
+    // NOLINTEND(cppcoreguidelines-pro-type-member-init)
+    ~send_batch() = default;
+    send_batch(const send_batch&) = delete;
+    send_batch& operator=(const send_batch&) = delete;
+    send_batch(send_batch&&) = delete;
+    send_batch& operator=(send_batch&&) = delete;
+
+    [[nodiscard]] bool append(const batch_output& packet, bool gso = true) noexcept;
+
+    [[nodiscard]] std::size_t size() const noexcept
+    {
+        return count_;
+    }
+
+    [[nodiscard]] bool segmented() const noexcept
+    {
+        return count_ != messages_used_;
+    }
+
+private:
+    friend struct batch_access;
+
+    struct message
+    {
+        batch_output first;
+        std::size_t start{};
+        std::size_t end{};
+        std::size_t vector{};
+    };
+
+    std::array<message, native_batch_size> messages_;
+    // Every submitted element is set by append().
+    std::array<iovec, max_gso_segments> vectors_;
+    std::size_t messages_used_{};
+    std::size_t vectors_used_{};
+    std::size_t count_{};
+    const void* storage_{};
+    const std::byte* tail_{};
+    bool short_tail_{};
+};
+
 struct batch_access
 {
     static batch_mode mode();
@@ -59,6 +109,7 @@ struct batch_access
     static task<void> wait_readable(socket& port);
     static std::size_t try_receive(socket& port, receive_batch& batch, bool local_address = true);
     static std::size_t segment_count(std::span<const batch_output> packets);
+    static std::size_t try_send(socket& port, send_batch& batch);
     static std::size_t try_send(socket& port, std::span<const batch_output> packets, bool gso);
 };
 } // namespace pace::udp
