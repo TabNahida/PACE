@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+## 1.5.0-alpha.2 — 2026-12-31
+
+This second preview focuses on HTTP serving, QUIC scheduling and memory use during bursts.
+**Rebuild PACE and its consumers together**, including projects built with alpha.1.
+Public layouts changed. Users of structured bindings for `quic::cc::sample` should account
+for the trailing `fresh_rtt` field. See the [migration guide](docs/migration/1.4-to-1.5.md)
+and its [Chinese translation](docs/migration/1.4-to-1.5.zh.md).
+
+### HTTP and gateways
+
+- Serve mounted static files through a synchronous handler. Add `static_files::serve`,
+  `as_handler()` and thread-safe `invalidate(path)`. Invalidation reaches service copies and
+  worker caches and prevents an older load from repopulating the entry. Responses already
+  in flight keep their data.
+- Add `revalidate_interval` for cached files. With revalidation enabled, the default of zero
+  preserves per-request checks. A positive interval can delay visibility of changes or
+  deletions. Cache hits extend neither the interval nor the entry's TTL.
+- Configure HTTP/1 upstream persistence and upgrade forwarding with `http1_connection_policy`
+  per proxy or route. The default retains the previous behavior.
+- Reuse validated HTTP/1 request fields and response prefixes, batch replies already available
+  in a pipeline, and send eligible short replies from the consumed receive window on Linux.
+  Account for competing workers when moving idle keep-alive connections.
+- Reduce HTTP/2 request and response header work. When a write stops partway through a
+  shared DATA frame, copy only the unsent suffix that needs independent storage.
+- Reuse eligible static QPACK field sections and immutable response bodies in HTTP/3.
+  Retry blocked streams when they can make progress. Keep a stalled stream's deadline
+  active while other streams continue sending.
+
+### Runtime, WebSocket, TLS and QUIC
+
+- Reclaim cold coroutine frames, protocol buffers and stream nodes during worker maintenance.
+  Allow a worker to register a nonblocking allocator callback with `io_context::set_idle_reclaimer`.
+- Add `receive_batch(as_result, ...)` for WebSocket and reduce submission overhead for
+  batched reads and writes on Linux.
+- Allow TLS and QUIC servers to honor client cipher ordering with `cipher_order`. Server
+  preference remains the default. The server's allowed suites and credentials still apply.
+- Count each new RTT sample once during QUIC CUBIC slow start. Send a pending ACK promptly
+  when the last STREAM packet cannot carry it.
+- Combine multiple QUIC segmentation groups in one Linux UDP submission. Reuse bounded
+  worker storage for deep queues and release unpinned blocks when traffic subsides.
+  Charge per-packet fallbacks to the same writer budget.
 - Limit queued QUIC stream data on paths where one batch can cover the stream window.
   Under local queue pressure, pause bulk writes once half a batch is ready and at least half
   a window remains unacknowledged. Keep reporting stalls caused by a lack of peer credit.
