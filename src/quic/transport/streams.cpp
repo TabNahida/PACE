@@ -4,19 +4,24 @@
 namespace pace::quic::detail
 {
 
+driver::input_status driver::inspect_signals(const stream& handle) noexcept
+{
+    // Keep scans of completed inputs on the stream's end flags. The receive buffer
+    // and connection may be cold while the response is still being acknowledged.
+    const auto& s = *handle.state_->data;
+    const bool reset = s.peer_reset.has_value();
+    const bool stop = s.peer_stop.has_value();
+    return {reset || stop, false, s.fin_acked};
+}
+
 driver::input_status driver::inspect_input(const stream& handle)
 {
     const auto& state = *handle.state_;
     const auto& s = *state.data;
-    // A protocol driver still visits every stream for resets and flow/QPACK progress. It can
-    // skip a read probe when the stream has no buffered input, final offset or error to deliver.
-    return {
-        s.peer_reset,
-        s.peer_stop,
-        !s.ready.empty() || s.final_size.has_value() || s.reset || s.read_stopped || s.receive_reset
-            || !state.owner->open || !state.owner->owner->live(),
-        s.fin_acked
-    };
+    auto status = inspect_signals(handle);
+    status.readable = s.final_size.has_value() || !s.ready.empty() || s.reset || s.read_stopped || s.receive_reset
+                      || !state.owner->open || !state.owner->owner->live();
+    return status;
 }
 
 bool driver::try_read_chunk(stream& s, std::span<std::byte> scratch, stream_input& chunk)

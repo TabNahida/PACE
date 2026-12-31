@@ -80,12 +80,16 @@ struct driver
 
     struct input_status
     {
-        std::optional<std::uint64_t> reset, stop;
+        // Only fetch the error codes on the uncommon peer_reset / peer_stop path.
+        bool reset_or_stop{};
         bool readable{};
         // Acknowledgement of our FIN can precede that of earlier STREAM bytes.
         bool write_fin_acked{};
     };
 
+    // Drivers that have finished reading still need peer signals and send acknowledgements.
+    // inspect_signals leaves readable false even when data is buffered.
+    static input_status inspect_signals(const stream&) noexcept;
     static input_status inspect_input(const stream&);
 
     static bool try_read_chunk(stream&, std::span<std::byte> scratch, stream_input&);

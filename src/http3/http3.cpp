@@ -1252,9 +1252,11 @@ struct session
         }
     }
 
-    quic::detail::driver::input_status inspect_transport(transport_map::iterator it)
+    quic::detail::driver::input_status inspect_transport(transport_map::iterator it, bool probe_readable)
     {
-        const auto status = quic::detail::driver::inspect_input(it->second.stream);
+        const auto& stream = it->second.stream;
+        const auto status = probe_readable ? quic::detail::driver::inspect_input(stream)
+                                           : quic::detail::driver::inspect_signals(stream);
         if (status.write_fin_acked)
         {
             // Reuse the required RESET_STREAM / STOP_SENDING check, including during handoff.
@@ -1821,65 +1823,68 @@ struct session
         {
             const auto current = it++;
             auto& [id, transport] = *current;
-            const auto input_state = inspect_transport(current);
-            auto reset_code = input_state.reset;
-            if (transport.stopped_input && reset_code == wire::no_error)
+            const auto input_state = inspect_transport(current, transport.readable && !transport.read_fin);
+            if (input_state.reset_or_stop)
             {
-                reset_code.reset();
-            }
-            const auto stop_code = input_state.stop;
-            // A peer stream that may still turn out to be a WebTransport stream is read before a STOP_SENDING on it
-            // is acted upon: the WebTransport peer that stops it no longer wants this side's data, but its header
-            // and data still name a session.
-            const bool unidentified = input_state.readable && !transport.read_fin && engine.webtransport()
-                                      && !transport.stream.is_unidirectional() && !transport.stream.is_local()
-                                      && !streams.contains(id);
-            if (stop_code && !reset_code && !transport.stopped
-                && webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
-            {
-                // On a WebTransport CONNECT stream STOP_SENDING only ends this side's output (draft 17 section 6):
-                // the capsules and FIN the peer still sends close the session in order.
-                transport.stopped = true;
-                consider_retirement(current);
-                engine.stop_output(id);
-                webtransport_sessions.at(static_cast<std::uint64_t>(id))->stop_output();
-                if (auto found = streams.find(id); found != streams.end() && found->second.flow)
+                auto reset_code = quic::detail::driver::peer_reset(transport.stream);
+                if (transport.stopped_input && reset_code == wire::no_error)
                 {
-                    found->second.flow->release_output();
+                    reset_code.reset();
                 }
-                progress = true;
-            }
-            else if (reset_code || (stop_code && !transport.stopped && !unidentified))
-            {
-                engine.peer_reset(id);
-                const auto code = reset_code.value_or(stop_code.value_or(wire::request_cancelled));
-                if (!server && !reset_code && code == wire::no_error && !transport.stream.is_unidirectional())
+                const auto stop_code = quic::detail::driver::peer_stop(transport.stream);
+                // A peer stream that may still turn out to be a WebTransport stream is read before a STOP_SENDING on it
+                // is acted upon: the WebTransport peer that stops it no longer wants this side's data, but its header
+                // and data still name a session.
+                const bool unidentified = input_state.readable && engine.webtransport()
+                                          && !transport.stream.is_unidirectional() && !transport.stream.is_local()
+                                          && !streams.contains(id);
+                if (stop_code && !reset_code && !transport.stopped
+                    && webtransport_sessions.contains(static_cast<std::uint64_t>(id)))
                 {
-                    charge_reset();
+                    // On a WebTransport CONNECT stream STOP_SENDING only ends this side's output (draft 17 section 6):
+                    // the capsules and FIN the peer still sends close the session in order.
                     transport.stopped = true;
                     consider_retirement(current);
                     engine.stop_output(id);
-                    if (auto found = streams.find(id);
-                        found != streams.end() && found->second.job && found->second.job->upload)
+                    webtransport_sessions.at(static_cast<std::uint64_t>(id))->stop_output();
+                    if (auto found = streams.find(id); found != streams.end() && found->second.flow)
                     {
-                        found->second.job->upload_stopped = true;
-                        found->second.job->upload->request_cancellation();
+                        found->second.flow->release_output();
                     }
-                }
-                else
-                {
-                    reset(
-                        id,
-                        wire::request_cancelled,
-                        code == wire::request_rejected ? "HTTP/3 peer refused the request"
-                                                       : "HTTP/3 peer reset the stream",
-                        true,
-                        code == wire::request_rejected
-                    );
                     progress = true;
-                    continue;
                 }
-                progress = true;
+                else if (reset_code || (stop_code && !transport.stopped && !unidentified))
+                {
+                    engine.peer_reset(id);
+                    const auto code = reset_code.value_or(stop_code.value_or(wire::request_cancelled));
+                    if (!server && !reset_code && code == wire::no_error && !transport.stream.is_unidirectional())
+                    {
+                        charge_reset();
+                        transport.stopped = true;
+                        consider_retirement(current);
+                        engine.stop_output(id);
+                        if (auto found = streams.find(id);
+                            found != streams.end() && found->second.job && found->second.job->upload)
+                        {
+                            found->second.job->upload_stopped = true;
+                            found->second.job->upload->request_cancellation();
+                        }
+                    }
+                    else
+                    {
+                        reset(
+                            id,
+                            wire::request_cancelled,
+                            code == wire::request_rejected ? "HTTP/3 peer refused the request"
+                                                           : "HTTP/3 peer reset the stream",
+                            true,
+                            code == wire::request_rejected
+                        );
+                        progress = true;
+                        continue;
+                    }
+                    progress = true;
+                }
             }
             // While WebTransport sessions run, their peers may still open streams for them (section 4.7).
             if ((draining || limit_reached) && !transport.stream.is_unidirectional() && !streams.contains(id)
@@ -1889,7 +1894,7 @@ struct session
                 progress = true;
                 continue;
             }
-            if (!transport.readable || transport.read_fin || !input_state.readable || engine.blocked_input(id))
+            if (!input_state.readable || engine.blocked_input(id))
             {
                 continue;
             }
@@ -2191,13 +2196,16 @@ struct session
             {
                 continue;
             }
-            const auto input = inspect_transport(it);
-            auto reset_code = input.reset;
+            if (!inspect_transport(it, false).reset_or_stop)
+            {
+                continue;
+            }
+            auto reset_code = quic::detail::driver::peer_reset(transport.stream);
             if (transport.stopped_input && reset_code == wire::no_error)
             {
                 reset_code.reset();
             }
-            if (reset_code || (input.stop && !transport.stopped))
+            if (reset_code || (!transport.stopped && quic::detail::driver::peer_stop(transport.stream)))
             {
                 ended.push_back(id);
             }

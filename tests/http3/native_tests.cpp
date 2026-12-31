@@ -1,8 +1,10 @@
 #include <pace/runtime/io_context.hpp>
+#include <pace/runtime/run.hpp>
 #include "http/field_compression.hpp"
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
+#include "quic/driver.hpp"
 #include "runtime/resource_limits.hpp"
 #include "support/pace_test.hpp"
 
@@ -150,6 +152,69 @@ std::string drain(engine<Handler>& connection, stream_id id)
     return result;
 }
 } // namespace
+
+TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing for input")
+{
+    using pace::quic::detail::driver;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto certs = pace::test::certificates();
+            pace::tls::config server;
+            pace::tls::config client;
+            server.identity = pace::crypto::credentials::from_pem_files(
+                (certs / "localhost.pem").string(),
+                (certs / "localhost-key.pem").string()
+            );
+            client.trust =
+                pace::crypto::trust_store::system_default()->with_roots_from_pem_file((certs / "ca.pem").string());
+            server.alpn = client.alpn = {"h3"};
+            pace::quic::listener listener(io, {"127.0.0.1", 0}, server);
+            auto caller = co_await pace::quic::connect(client, listener.local_endpoint(), "localhost");
+            auto peer = co_await listener.accept();
+            auto request = co_await caller.open_stream();
+            co_await request.write_all(pace::as_bytes("x"));
+            request.finish_write();
+            auto response = co_await peer.accept_stream();
+            std::array<std::byte, 1> scratch{};
+            CHECK(co_await response.read_some(scratch) == 1);
+            CHECK(co_await response.read_some(scratch) == 0);
+            CHECK(driver::inspect_input(response).readable);
+            const auto quiet = driver::inspect_signals(response);
+            CHECK_FALSE(quiet.readable);
+            CHECK_FALSE(quiet.reset_or_stop);
+            while (!driver::send_complete(request))
+            {
+                co_await driver::wait_events(request);
+            }
+            CHECK(driver::inspect_signals(request).write_fin_acked);
+
+            // Even after the request FIN, the caller can cancel the response with code zero.
+            request.stop_sending(0);
+            while (!driver::peer_stop(response))
+            {
+                co_await driver::wait_events(response);
+            }
+            CHECK(driver::inspect_signals(response).reset_or_stop);
+            CHECK(driver::peer_stop(response) == 0U);
+
+            // A receive-only stream can observe RESET_STREAM without STOP_SENDING.
+            auto send = co_await caller.open_stream(pace::quic::stream_type::unidirectional);
+            co_await send.write_all(pace::as_bytes("y"));
+            auto receive = co_await peer.accept_stream();
+            CHECK_FALSE(driver::inspect_signals(receive).readable);
+            CHECK(driver::inspect_input(receive).readable);
+            send.reset(request_cancelled);
+            while (!driver::peer_reset(receive))
+            {
+                co_await driver::wait_events(receive);
+            }
+            CHECK(driver::inspect_signals(receive).reset_or_stop);
+            CHECK(driver::peer_reset(receive) == request_cancelled);
+            CHECK_FALSE(driver::peer_stop(receive));
+        }
+    );
+}
 
 TEST_CASE("QPACK Appendix B decodes literal, post-base, duplicate and eviction examples")
 {
