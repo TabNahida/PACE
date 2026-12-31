@@ -540,7 +540,9 @@ struct request_input
 
 constexpr std::size_t head_window = 8192;
 constexpr std::size_t compact_head_window = 1024;
-// Keep the smallest posted receive within 512 bytes including allocator bookkeeping.
+// Short, isolated bodyless requests can use a 256-byte allocation including
+// bookkeeping. Leave slack for a changing path and small extra fields.
+constexpr std::size_t idle_head_window = 256 - 16;
 constexpr std::size_t request_head_window = 512 - 16;
 // Fit a 4 KiB body plus common headers, leaving space for string capacity rounding.
 // Large fixed-length responses switch to a separate DATA window after the head.
@@ -620,7 +622,7 @@ struct request_window
         }
     }
 
-    void consumed(const received_head& head, std::string_view pending, bool first)
+    void consumed(const received_head& head, std::string_view pending, bool first, bool has_body)
     {
         const bool large = head.size > head_window;
         const bool repeated = large && previous_large;
@@ -629,12 +631,13 @@ struct request_window
         {
             spare = std::move(bytes);
         }
-        if (capacity > request_head_window || (first && head.in_pending) || large || preferred == wide)
+        if (capacity || (first && head.in_pending) || large || preferred == wide)
         {
             // Only consecutive large heads qualify for the widest receive. Do
             // not count body or pipelined bytes, and shrink on the first small
             // head. Keep smaller buckets across occasional short requests.
-            const auto needed = repeated ? wide : bucket(head.size + pending.size());
+            const bool compact = !has_body && pending.empty() && head.size <= idle_head_window - 48;
+            const auto needed = repeated ? wide : compact ? idle_head_window : bucket(head.size + pending.size());
             if (first || preferred == wide || needed >= preferred || ++short_heads == 8)
             {
                 preferred = needed;
@@ -4096,7 +4099,12 @@ struct server_session
                 parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
-                    window.consumed(received, input.remaining(), count == 0);
+                    window.consumed(
+                        received,
+                        input.remaining(),
+                        count == 0,
+                        incoming.frame.chunked || incoming.frame.length.value_or(0)
+                    );
                 }
                 complete = true;
                 deadline.check();
@@ -4419,7 +4427,8 @@ struct server_session
                     const auto more = response_batch::next_ready(input.remaining(), bounds.max_header_bytes);
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
-                        if (batch->count >= 3 && more && stream.context().profile() != resource_profile::low_memory)
+                        if (more && (batch->count >= 3 || window.capacity == idle_head_window)
+                            && stream.context().profile() != resource_profile::low_memory)
                         {
                             window.pipelined();
                         }

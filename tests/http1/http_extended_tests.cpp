@@ -400,6 +400,52 @@ pace::task<void> request_head_windows(pace::io_context& io)
     const auto rejected = co_await raw_exchange(io, address, std::move(oversized));
     require(rejected.starts_with("HTTP/1.1 431"), "incomplete head at the configured limit must fail");
 
+    // A small request, a burst, and the next small requests all use the
+    // same connection. Split the new head at each side of its idle window.
+    auto alternating = co_await pace::tcp::connect(address);
+    const auto send_one = [&]() -> pace::task<void>
+    {
+        co_await alternating.write_all(pace::as_bytes("GET /small HTTP/1.1\r\nHost: local\r\n\r\n"));
+        std::string result;
+        std::array<char, 512> block{};
+        while (!result.ends_with("\r\n\r\n/small"))
+        {
+            const auto n = co_await alternating.read_some(pace::as_writable_bytes(block));
+            require(n && result.size() + n <= 512, "unexpected compact receive reply");
+            result.append(block.data(), n);
+        }
+    };
+    for (unsigned turn = 0; turn < 2; ++turn)
+    {
+        for (unsigned i = 0; i < 10; ++i)
+        {
+            co_await send_one();
+        }
+        std::string batch;
+        for (auto bytes : {239u, 240u, 241u, 243u, 4097u})
+        {
+            batch += head(bytes) + "first";
+        }
+        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(0, 240)));
+        co_await io.yield();
+        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(240)));
+        std::string input;
+        std::array<char, 512> buf{};
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            while (input.find("\r\n\r\nfirst") == std::string::npos)
+            {
+                const auto n = co_await alternating.read_some(pace::as_writable_bytes(buf));
+                require(n && input.size() < 2048, "missing reply after growing the request window");
+                input.append(buf.data(), n);
+            }
+            require(input.starts_with("HTTP/1.1 200"), "unexpected status after a short header");
+            input.erase(0, input.find("\r\n\r\nfirst") + 9);
+        }
+        require(input.empty(), "trailing response bytes");
+    }
+    alternating.close();
+
     // Two complete large heads on a persistent connection opt into a wider
     // receive. Cap that receive at a non-power-of-two limit. A smaller request
     // after a full one can carry both a body and the beginning of another head.
