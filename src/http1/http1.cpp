@@ -1104,9 +1104,9 @@ void recycle_request_head(request& message)
     http::detail::header_storage::recycle(message.headers, spare.fields);
 }
 
-// The read window moves as requests are consumed. Keep one small validated
-// field section in this batch only. The views never point at the request
-// (a handler may keep or mutate it) or at the next read window.
+// Keep a few validated field sections only while coalescing replies. The
+// read window moves as requests are consumed, and a handler may move the
+// entire request. Keep offsets into this batch's own copy of the bytes.
 struct batch_fields
 {
     batch_fields() = default;
@@ -1116,11 +1116,90 @@ struct batch_fields
     batch_fields(batch_fields&&) = delete;
     batch_fields& operator=(batch_fields&&) = delete;
 
-    std::array<char, 256> storage{};
-    std::string_view wire;
-    std::array<field_view, 6> fields;
-    std::size_t count{};
-    framing frame;
+    // Offsets are relative to the copied field section. A short run of
+    // headers need not retain two string_views per field in every batch.
+    struct location
+    {
+        std::uint16_t name, name_size, value, value_size;
+    };
+
+    struct snapshot
+    {
+        std::string_view head, wire;
+        unsigned offset{}, count{};
+        std::uint16_t method_size{}, target_size{};
+        framing frame;
+    };
+
+    // Bound the total bytes and descriptors even if every request differs.
+    std::array<char, 320> storage{};
+    std::array<location, 16> fields{};
+    std::array<snapshot, 4> images{};
+    unsigned used{}, written{}, count{}, end{};
+
+    template <auto member>
+    snapshot* find(std::string_view input) noexcept
+    {
+        for (unsigned i = 0; i < used; ++i)
+        {
+            if (images[i].*member == input)
+            {
+                return &images[i];
+            }
+        }
+        return nullptr;
+    }
+
+    bool begin(std::string_view head, std::string_view& section, const request& message)
+    {
+        const auto room = storage.size() - written;
+        if (used == images.size() || end == fields.size() || section.size() > room)
+        {
+            return false;
+        }
+        // Only an origin-form line can be reused without URI conversion.
+        const bool whole = head.size() <= room && message.target.starts_with('/');
+        const auto input = whole ? head : section;
+        auto* dest = storage.data() + written;
+        std::copy(input.begin(), input.end(), dest);
+        auto& image = images[used];
+        image.head = whole ? std::string_view(dest, head.size()) : std::string_view{};
+        image.wire = {dest + (input.size() - section.size()), section.size()};
+        image.method_size = whole ? static_cast<std::uint16_t>(message.method.size()) : 0;
+        image.target_size = whole ? static_cast<std::uint16_t>(message.target.size()) : 0;
+        section = image.wire;
+        return true;
+    }
+
+    void commit(const framing& frame)
+    {
+        if (count > fields.size() - end || !frame.connection_fields.empty())
+        {
+            return;
+        }
+        auto& image = images[used++];
+        image.frame = frame;
+        image.offset = end;
+        image.count = count;
+        end += count;
+        written += static_cast<unsigned>(image.head.empty() ? image.wire.size() : image.head.size());
+    }
+
+    void remember(std::size_t index, field_view field)
+    {
+        fields[end + index] = {
+            static_cast<std::uint16_t>(field.name.data() - storage.data()),
+            static_cast<std::uint16_t>(field.name.size()),
+            static_cast<std::uint16_t>(field.value.data() - storage.data()),
+            static_cast<std::uint16_t>(field.value.size())
+        };
+    }
+
+    field_view at(std::size_t index) const
+    {
+        const auto& entry = fields[index];
+        return {{storage.data() + entry.name, entry.name_size}, {storage.data() + entry.value, entry.value_size}};
+    }
 };
 
 void copy_field(std::vector<header_field>& fields, std::size_t index, field_view field)
@@ -1138,20 +1217,20 @@ void copy_field(std::vector<header_field>& fields, std::size_t index, field_view
     }
 }
 
-void restore_fields(header_map& headers, const batch_fields& previous)
+void restore_fields(header_map& headers, const batch_fields& previous, const batch_fields::snapshot& item)
 {
-    if (previous.count == 1)
+    if (item.count == 1)
     {
-        headers.push_back(previous.fields.front().own());
+        headers.push_back(previous.at(item.offset).own());
         return;
     }
     auto fields = std::move(head_storage().fields);
-    fields.reserve(previous.count);
-    for (std::size_t i = 0; i < previous.count; ++i)
+    fields.reserve(item.count);
+    for (std::size_t i = 0; i < item.count; ++i)
     {
-        copy_field(fields, i, previous.fields[i]);
+        copy_field(fields, i, previous.at(item.offset + i));
     }
-    fields.resize(previous.count);
+    fields.resize(item.count);
     http::detail::header_storage::take(headers, fields);
 }
 
@@ -1162,13 +1241,13 @@ void parse_request_fields(header_map& headers, std::string_view text, std::size_
         return;
     }
     const auto first = take_field(text, maximum);
-    if (record)
-    {
-        record->fields.front() = first;
-        record->count = 1;
-    }
     if (text.empty())
     {
+        if (record)
+        {
+            record->remember(0, first);
+            record->count = 1;
+        }
         headers.push_back(first.own());
         return;
     }
@@ -1180,9 +1259,9 @@ void parse_request_fields(header_map& headers, std::string_view text, std::size_
     std::size_t count = 0;
     const auto append = [&](field_view field)
     {
-        if (record && count < record->fields.size())
+        if (record && record->end + count < record->fields.size())
         {
-            record->fields[count] = field;
+            record->remember(count, field);
         }
         copy_field(fields, count++, field);
     };
@@ -1190,7 +1269,7 @@ void parse_request_fields(header_map& headers, std::string_view text, std::size_
     visit_fields(text, maximum, append);
     if (record)
     {
-        record->count = count;
+        record->count = static_cast<unsigned>(count);
     }
     fields.resize(count);
     http::detail::header_storage::take(headers, fields);
@@ -1203,6 +1282,15 @@ struct parsed_request
     std::uint16_t authority_default_port = 0;
 };
 
+void assign_target(request& result, std::string_view target)
+{
+    if (target.size() > result.target.capacity() && target.size() <= 4096)
+    {
+        result.target.swap(head_storage().target);
+    }
+    result.target = target;
+}
+
 void parse_request_head(
     const received_head& received,
     parsed_request& incoming,
@@ -1212,6 +1300,21 @@ void parse_request_head(
 )
 {
     const auto head = received.fields();
+    // Only a validated origin-form HTTP/1.1 head can repeat in full. The
+    // original wire bytes live in this batch, independent of the handler.
+    if (const auto* hit = previous && !head.empty() ? previous->find<&batch_fields::snapshot::head>(head) : nullptr)
+    {
+        auto& message = incoming.message;
+        message.method = head.substr(0, hit->method_size);
+        assign_target(message, head.substr(hit->method_size + 1, hit->target_size));
+        message.version = "HTTP/1.1";
+        restore_fields(message.headers, *previous, *hit);
+        incoming.frame = hit->frame;
+        message.keep_alive = incoming.frame.keep_alive;
+        message.chunked = incoming.frame.chunked;
+        received.consume(pending);
+        return;
+    }
     const auto line_end = head.find("\r\n");
     const auto first = head.substr(0, line_end);
     const auto space1 = first.find(' ');
@@ -1223,12 +1326,7 @@ void parse_request_head(
     }
     auto& result = incoming.message;
     result.method = first.substr(0, space1);
-    const auto target = first.substr(space1 + 1, space2 - space1 - 1);
-    if (target.size() > result.target.capacity() && target.size() <= 4096)
-    {
-        result.target.swap(head_storage().target);
-    }
-    result.target = target;
+    assign_target(result, first.substr(space1 + 1, space2 - space1 - 1));
     result.version = first.substr(space2 + 1);
     if (!valid_token(result.method) || !header_scan::valid_target(result.target))
     {
@@ -1262,29 +1360,25 @@ void parse_request_head(
         previous = nullptr;
     }
     // The version, field limits and complete wire image have to match.
-    // Always handle the request line, authority and body independently.
-    if (previous && fields == previous->wire)
+    // A field-only match never grants a match of the request line.
+    if (auto* hit = previous ? previous->find<&batch_fields::snapshot::wire>(fields) : nullptr)
     {
-        restore_fields(result.headers, *previous);
-        frame = previous->frame;
+        // A varying request line can keep using the same field section.
+        hit->head = {};
+        restore_fields(result.headers, *previous, *hit);
+        frame = hit->frame;
     }
     else
     {
-        if (previous)
+        if (previous && !previous->begin(head, fields, result))
         {
-            std::copy(fields.begin(), fields.end(), previous->storage.begin());
-            fields = {previous->storage.data(), fields.size()};
+            previous = nullptr;
         }
         parse_request_fields(result.headers, fields, bounds.max_header_fields, previous);
         frame = parse_framing(result.headers, result.version, true);
         if (previous)
         {
-            previous->wire = {};
-            if (previous->count <= previous->fields.size() && frame.connection_fields.empty())
-            {
-                previous->frame = frame;
-                previous->wire = fields;
-            }
+            previous->commit(frame);
         }
     }
     received.consume(pending);

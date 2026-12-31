@@ -3699,6 +3699,139 @@ TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, 
     );
 }
 
+TEST_CASE("HTTP/1 batch fields preserve order across size and field count boundaries")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> saved;
+            auto handle = pace::http::handler(
+                [&](request req)
+                {
+                    saved.push_back(std::move(req));
+                    return pace::http::text("ok");
+                }
+            );
+            std::string fields = "Host: test\r\nX-Empty:\t \r\n";
+            for (unsigned i = 0; i < 13; ++i)
+            {
+                fields += "X-Meta: " + std::to_string(i) + "\r\n";
+            }
+            fields += "X-Pad: ";
+            fields.append(318 - fields.size(), 'p');
+            fields += "\r\n";
+            auto changed = fields + "X-Last: changed\r\n";
+            auto extra = fields.substr(0, fields.find("X-Pad")) + "X-Pad: 0\r\nX-End: e\r\n";
+            std::string requests = "GET /start HTTP/1.1\r\nHost: test\r\n\r\n";
+            for (const auto* section : {&fields, &fields, &changed, &extra, &fields})
+            {
+                requests += "GET /next HTTP/1.1\r\n" + *section + "\r\n";
+            }
+            requests += "GET /end HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    co_await client.write_all(pace::as_bytes(requests));
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, " 200 ") == 7 && saved.size() == 7, "dropped field section");
+                }
+            );
+            for (auto index : {1U, 2U, 5U})
+            {
+                const auto& headers = saved[index].headers;
+                require(headers.size() == 16 && headers[1].value.empty(), "trimmed value");
+                require(headers[2].value == "0" && headers[14].value == "12", "duplicate order");
+                require(headers[15].value.size() > 100 && headers[15].value.back() == 'p', "long value");
+            }
+            require(saved[3].header("X-Last") == "changed", "long section");
+            require(saved[4].headers.size() == 17 && saved[4].headers[15].value == "0", "extra field");
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 identical request heads retain distinct bodies and never mask a changed target")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> saved;
+            auto handle = pace::http::handler(
+                [&](request req)
+                {
+                    saved.push_back(std::move(req));
+                    return pace::http::text("ok");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    co_await client.write_all(
+                        pace::as_bytes(
+                            "GET /start HTTP/1.1\r\nHost: test\r\n\r\n"
+                            "POST /longer-than-a-short-string?i=1 HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\nab"
+                            "GET /a HTTP/1.1\r\nHost: a.net\r\n\r\n"
+                            "PUT /b HTTP/1.1\r\nHost: b.net\r\nContent-Length: 1\r\n\r\nj"
+                            "GET /c HTTP/1.1\r\nHost: c.net\r\nX-Tag: c\r\n\r\n"
+                            "POST /longer-than-a-short-string?i=1 HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\ncd"
+                            "GET /a HTTP/1.1\r\nHost: a.net\r\n\r\n"
+                            "PUT /b HTTP/1.1\r\nHost: b.net\r\nContent-Length: 1\r\n\r\nm"
+                            "GET /c HTTP/1.1\r\nHost: c.net\r\nX-Tag: c\r\n\r\n"
+                            "POST /longer-than-a-short-string?i=2 HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\nef"
+                            "POST /longer-than-a-short-string?i=1 HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\ngh"
+                            "POST /longer-than-a-short-string?i=1 HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\nkl"
+                            "GET /end HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                        )
+                    );
+                    const auto wire = co_await read_to_end(client);
+                    require(occurrences(wire, " 200 ") == 13 && saved.size() == 13, "missing pipelined message");
+                }
+            );
+            std::string_view remaining = "abcdefghkl";
+            for (auto i : {1U, 5U, 9U, 10U, 11U})
+            {
+                const auto& req = saved[i];
+                require(
+                    req.method == "POST" && req.version == "HTTP/1.1" && req.keep_alive && !req.chunked,
+                    "changed framing"
+                );
+                require(
+                    req.target == std::string("/longer-than-a-short-string?i=") + (i == 9 ? "2" : "1"),
+                    "changed target"
+                );
+                require(req.body == remaining.substr(0, 2), "reused body");
+                remaining.remove_prefix(2);
+            }
+            for (auto i : {2U, 6U})
+            {
+                require(
+                    saved[i].header("Host") == "a.net" && saved[i].headers.size() == 1 && saved[i].target == "/a",
+                    "single field"
+                );
+                require(
+                    saved[i + 1].header("Host") == "b.net" && saved[i + 1].method == "PUT"
+                        && saved[i + 1].body == (i == 2 ? "j" : "m"),
+                    "rotated upload"
+                );
+                require(
+                    saved[i + 2].header("Host") == "c.net" && saved[i + 2].header("X-Tag") == "c"
+                        && saved[i + 2].target == "/c",
+                    "rotated section"
+                );
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 repeated fields in a batch preserve each request, method and body length")
 {
     run_test(
