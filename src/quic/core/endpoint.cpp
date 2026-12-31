@@ -669,14 +669,15 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
     return n;
 }
 
-void local_port::protect_front()
+void local_port::protect_front(std::size_t offset)
 {
     constexpr std::size_t max_headers = 64;
     std::array<std::array<std::byte, 16>, max_headers> samples{};
-    const auto& key = packets.front().slice.header_key;
+    const auto& key = packets[offset].slice.header_key;
     std::size_t count = 0;
-    for (const auto& packet : packets)
+    for (auto it = packets.begin() + static_cast<std::ptrdiff_t>(offset); it != packets.end(); ++it)
     {
+        const auto& packet = *it;
         const auto& slice = packet.slice;
         if (slice.header_key != key || count == samples.size())
         {
@@ -687,7 +688,7 @@ void local_port::protect_front()
     crypto::packet_cipher::masks(*key, std::span(samples).first(count));
     for (std::size_t i = 0; i < count; ++i)
     {
-        auto& packet = packets[i];
+        auto& packet = packets[offset + i];
         auto& slice = packet.slice;
         auto data = slice.slab ? slice.bytes : std::span(packet.data);
         const auto& mask = samples[i];

@@ -871,7 +871,7 @@ struct local_port : std::enable_shared_from_this<local_port>
     send_slice acquire_slice(std::size_t size);
 
     // Finish the same-key prefix before exposing any packet bytes to a UDP writer.
-    void protect_front();
+    void protect_front(std::size_t offset = 0);
     std::size_t complete_application_prefix(std::size_t count);
     void available();
     // Drops every queued datagram and waiter.

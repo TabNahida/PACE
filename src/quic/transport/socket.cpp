@@ -335,9 +335,28 @@ std::size_t send_batch(
     std::size_t count = 0;
     for (auto& packet : packets)
     {
-        if (count == batch.size() || count == budget || packet.slice.header_key)
+        if (count == batch.size() || count == budget)
         {
             break;
+        }
+        if (packet.slice.header_key)
+        {
+            if (!count || mode != udp::batch_mode::offload)
+            {
+                break;
+            }
+            try
+            {
+                // Never mix protection contexts. A UDP batch can still contain
+                // several independently prepared groups in queue order.
+                port.protect_front(count);
+            }
+            catch (...)
+            {
+                // Submit the ready prefix first. The normal writer charges a persistent
+                // provider failure to the affected connection when it reaches the front.
+                break;
+            }
         }
         if (!owner.live(packet, port))
         {

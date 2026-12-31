@@ -1430,17 +1430,22 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
             }
         }
         // The protecting epoch was destroyed before the UDP writer ran.
-        for (unsigned generation = 0; generation < 2; ++generation)
+        // Leave part of the first group in the queue as with a short send.
+        output.protect_front();
+        REQUIRE(output.packets[9].slice.header_key);
+        for (unsigned i = 0; i < 4; ++i)
         {
-            output.protect_front();
-            for (unsigned i = 0; i < 9; ++i)
-            {
-                const auto& packet = output.packets.front();
-                CHECK_FALSE(packet.slice.header_key);
-                CHECK(std::ranges::equal(packet.payload(), expected[generation * 9 + i]));
-                output.packets.pop_front();
-            }
+            CHECK(std::ranges::equal(output.packets.front().payload(), expected[i]));
+            output.packets.pop_front();
         }
+        output.protect_front(5);
+        for (unsigned i = 4; i < expected.size(); ++i)
+        {
+            CHECK_FALSE(output.packets.front().slice.header_key);
+            CHECK(std::ranges::equal(output.packets.front().payload(), expected[i]));
+            output.packets.pop_front();
+        }
+        CHECK(output.packets.empty());
     }
 }
 
