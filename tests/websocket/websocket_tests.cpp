@@ -1207,6 +1207,17 @@ TEST_CASE("WebSocket batches stop before control, fragmented and incomplete fram
             const auto expected = frame(opcode, body, true, false);
             require(co_await take(socket, pending, expected.size()) == expected, "reused slot changed frame bytes");
         }
+        // Cross the contiguous/gathered write boundary in both directions.
+        // Each lone send is followed by two frames ready for a single write.
+        for (const auto size : {1023u, 1024u, 1025u})
+        {
+            const std::string binary(size, '\xf0');
+            co_await socket.write_all(pace::as_bytes(frame(2, binary)));
+            co_await expect(0x82, binary);
+            co_await socket.write_all(pace::as_bytes(frame(1, "after") + frame(2, "")));
+            co_await expect(0x81, "after");
+            co_await expect(0x82, "");
+        }
         const std::string payload(127, 'x');
         const auto next = frame(2, payload);
         for (auto cut : {1u, 2u, 3u, 5u, 8u, 9u, 134u})

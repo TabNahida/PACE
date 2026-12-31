@@ -50,51 +50,6 @@
 #include <sys/uio.h>
 #endif
 
-namespace pace::tcp
-{
-struct read_hint
-{
-    using storage = stream::read_storage;
-
-    static bool completion(const stream& socket) noexcept
-    {
-        return !socket.pending_proxy_policy_ && socket_completion_access::enabled(*socket.context_, socket.adopted_);
-    }
-
-    static auto post(stream& socket, std::span<std::byte> buffer)
-    {
-        if (auto error = net::socket_state(*socket.context_, socket.fd_))
-        {
-            throw std::system_error(error.code(), "TCP read_some");
-        }
-        return stream::posted_read(socket, buffer);
-    }
-
-    static task<std::size_t> retry(stream& socket, std::span<std::byte> buffer)
-    {
-        return socket.read_interruptible(buffer);
-    }
-
-    static task<std::size_t> read(stream& socket, storage& scratch)
-    {
-        return socket.read_interruptible(scratch);
-    }
-
-    static task<std::size_t> receive(stream& socket, storage& scratch)
-    {
-        after_handoff(socket);
-        return socket.read_interruptible(scratch);
-    }
-
-    // The consumer has yielded to a different connection since the last short read.
-    // Try recv once when it requests more. The normal read path still waits on EAGAIN.
-    static void after_handoff(stream& socket) noexcept
-    {
-        socket.read_may_be_ready_ = true;
-    }
-};
-} // namespace pace::tcp
-
 namespace pace::http1
 {
 using http::buffered_response_start;

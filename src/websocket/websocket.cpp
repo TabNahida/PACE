@@ -11,6 +11,7 @@
 #include "http/multiplex_fields.hpp"
 #include "net/client_operation.hpp"
 #include "net/gather_write.hpp"
+#include "net/read_storage.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
 #include "runtime/active_context.hpp"
@@ -1432,15 +1433,56 @@ struct basic_stream<Transport>::implementation
                 }
                 if constexpr (!single)
                 {
+                    cancellation.throw_if_cancelled();
+                    std::span<const std::byte> bytes;
                     if (messages.size() > 1)
                     {
-                        cancellation.throw_if_cancelled();
-                        if (const auto bytes = encode_batch(messages, chunk); !bytes.empty())
+                        bytes = encode_batch(messages, chunk);
+                    }
+                    auto charge = bytes.size();
+#if defined(__linux__)
+                    if constexpr (relay_access::spliceable<Transport>)
+                    {
+                        // A batch can contain just one message. Keep the bytes in the
+                        // same output buffer and retain gathering for large frames.
+                        auto* socket = relay_access::forwarded_socket(transport, false);
+                        if (socket && socket_completion_access::enabled(socket->context(), false))
                         {
-                            co_await write_batch(bytes);
-                            account_traffic(bytes.size());
-                            continue;
+                            if (bytes.empty())
+                            {
+                                const auto& next = messages.front();
+                                const auto data = payload_view(next);
+                                if (data.size() <= chunk && data.size() < gather_payload)
+                                {
+                                    const auto opcode = next.type() == message_type::text ? 1U : 2U;
+                                    bytes = encode_frame(opcode, data, true, false).head;
+                                    charge = data.size();
+                                    messages = messages.subspan(1);
+                                }
+                            }
+                            if (!bytes.empty())
+                            {
+                                // Release the write guard before retrying a short completion.
+                                {
+                                    tcp::gather_write::single_send sending(*socket);
+                                    const auto sent = co_await sending.post(bytes);
+                                    bytes = bytes.subspan(sending.sent(sent));
+                                }
+                                if (!bytes.empty())
+                                {
+                                    co_await socket->write_all(bytes);
+                                }
+                                account_traffic(charge);
+                                continue;
+                            }
                         }
+                    }
+#endif
+                    if (!bytes.empty())
+                    {
+                        co_await write_batch(bytes);
+                        account_traffic(charge);
+                        continue;
                     }
                 }
                 const auto& value = messages.front();
@@ -1858,6 +1900,31 @@ struct basic_stream<Transport>::implementation
                     while (buffered() < need)
                     {
                         cancellation.throw_if_cancelled();
+#if defined(__linux__)
+                        if constexpr (std::is_same_v<Wire, implementation> && relay_access::spliceable<Transport>)
+                        {
+                            // A tunnel exposes TCP only after its Upgrade read-ahead is drained.
+                            auto* socket = relay_access::forwarded_socket(transport, true);
+                            if (socket && tcp::read_hint::completion(*socket))
+                            {
+                                const auto space = read_space();
+                                const auto result = co_await tcp::read_hint::post(*socket, space);
+                                if (!result.supported)
+                                {
+                                    received(co_await tcp::read_hint::retry(*socket, space));
+                                }
+                                else
+                                {
+                                    if (result.error)
+                                    {
+                                        throw std::system_error(result.error.code(), "TCP read_some");
+                                    }
+                                    received(static_cast<std::size_t>(result.value));
+                                }
+                                continue;
+                            }
+                        }
+#endif
                         received(co_await read_input(wire, read_space()));
                     }
                 }
