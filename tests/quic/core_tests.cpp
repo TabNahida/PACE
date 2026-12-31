@@ -2857,6 +2857,75 @@ TEST_CASE("QUIC rotates short private queues and trims their spilled suffix on r
     }
 }
 
+TEST_CASE("QUIC coalesces adjacent immutable runs without skipping another stream's queue order")
+{
+    for (const bool interleave : {false, true})
+    {
+        pair test(17);
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto out = open_stream(test.client);
+        REQUIRE(out);
+        auto& c = *test.client;
+        auto& space = c.space(kind::application);
+        REQUIRE(space.pending.empty());
+        const auto before = c.buffered_send;
+        auto& stream = *out->data;
+        const auto room = c.largest_send_mtu() - core::short_header_budget;
+        std::size_t cut = 0;
+        std::size_t size = 0;
+        for (unsigned n = 0; n < 40; ++n)
+        {
+            size += room - wire::stream_frame::header_size(stream.id, size, room);
+            if (n == 23)
+            {
+                cut = size;
+            }
+        }
+        const auto data = pattern(size, 23);
+        auto file = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+        const auto input = pace::as_bytes(*file);
+        REQUIRE(core::write_stream(*out, {}, input.first(cut), false, &file) == cut);
+        REQUIRE(stream.backlog);
+        const auto runs = stream.backlog->runs.size();
+        const auto sequence = c.frames_queued;
+        std::shared_ptr<core::stream_state> other;
+        if (interleave)
+        {
+            other = open_stream(test.client);
+            REQUIRE(other);
+            REQUIRE(core::write_stream(*other, input.first(1), {}, true) == 1);
+        }
+        REQUIRE(core::write_stream(*out, {}, input.subspan(cut), true, &file) == size - cut);
+        REQUIRE(stream.backlog);
+        CHECK(stream.backlog->runs.size() == runs + (interleave ? 1 : 0));
+        CHECK(c.frames_queued == sequence + (interleave ? 17 : 16));
+        CHECK(stream.backlog->size() + stream.ready_frames == 40);
+        CHECK(c.buffered_send == before + size + (interleave ? 1 : 0));
+        file.reset();
+        buffer received;
+        while (!space.pending.empty())
+        {
+            auto current = space.pending.front();
+            if (current->stream.lock() == out->data)
+            {
+                REQUIRE(current->offset == received.size());
+                if (current->offset == cut)
+                {
+                    CHECK(current->order == sequence + (interleave ? 1 : 0));
+                }
+                current->append_stream_data(received);
+                CHECK(current->fin == (received.size() == size));
+            }
+            space.pop_pending();
+            c.settle(current);
+        }
+        CHECK(stream.fin_acked);
+        CHECK(received == data);
+        CHECK(c.buffered_send == before);
+    }
+}
+
 TEST_CASE("QUIC schedules one ready slot per packet of a deferred immutable write")
 {
     pair test(61);

@@ -643,6 +643,17 @@ void charge_stream(connection_state& connection, stream_buffer& stream, std::siz
     connection.buffered_send += size;
 }
 
+bool contiguous_tail(
+    const transmission& last,
+    std::size_t length,
+    const std::shared_ptr<const std::string>& owner,
+    bytes next
+)
+{
+    return owner && last.shared_payload && last.shared_payload.get() + length == next.data()
+           && !owner.owner_before(last.shared_payload) && !last.shared_payload.owner_before(owner);
+}
+
 // Two consecutive frames in the private backlog can be separated by another stream
 // when their ready slots rotate. Finish the last unsent packet before adding more.
 // The caller has already checked flow control and has more than one packet to send.
@@ -671,11 +682,9 @@ bool complete_backlog(
     const auto extra = packet - header - last.bytes;
     const auto first = head.first(std::min(extra, head.size()));
     const auto second = tail.first(extra - first.size());
-    const auto previous = last.payload_tail();
     // When the scheduler resumes partway through the same immutable
     // extent, the old lease already owns the rest of this packet.
-    if (first.empty() && pinned && last.shared_payload && previous.data() + previous.size() == second.data()
-        && !pinned.owner_before(last.shared_payload) && !last.shared_payload.owner_before(pinned))
+    if (first.empty() && contiguous_tail(last, last.payload_tail().size(), pinned, second))
     {
         last.shared_header_size = wire::stream_frame::header_size(stream.id, last.offset, last.bytes + extra);
     }
@@ -878,6 +887,27 @@ void connection_state::send_stream(
             throw std::logic_error("invalid deferred STREAM range");
         }
         count = size / stride;
+        if (s.backlog)
+        {
+            // A scheduling boundary may interrupt one immutable extent.
+            // Join only consecutive full slots with identical header widths.
+            auto& run = s.backlog->runs.back();
+            auto& last = *run.first;
+            const auto extent = run.count * last.bytes;
+            if (last.bytes == stride && last.data.empty() && !last.fin && last.order + run.count == frames_queued
+                && last.offset + extent == s.total
+                && last.shared_header_size == wire::stream_frame::header_size(s.id, s.total, stride)
+                && contiguous_tail(last, extent, backing, tail))
+            {
+                run.count += count;
+                last.fin = fin;
+                s.backlog->frames += count;
+                frames_queued += count;
+                charge_stream(*this, s, size);
+                s.finish |= fin;
+                return;
+            }
+        }
     }
     if (fin && !size && (s.backlog || !pending.empty()))
     {
