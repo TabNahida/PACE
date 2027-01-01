@@ -269,6 +269,8 @@ bool connection_state::send_packet(
     }
     const bool includes_ack = !piggybacked_ack.empty();
     const auto size = plan.size();
+    // Only CONNECTION_CLOSE bypasses this check and it never creates a recovery record.
+    static_assert(local_port::limit <= std::numeric_limits<decltype(sent_packet::size)>::max() / ethernet_payload);
     if (!closing && !socket->has_room(size))
     {
         if (purpose != packet_probe::validation && r.output_blocked != socket)
@@ -673,15 +675,15 @@ bool connection_state::send_packet(
                 return sent_packet{
                     .content = std::move(frame),
                     .time = now,
-                    .size = size,
-                    .delivered = r.delivered,
-                    .delivery_time = r.last_delivery,
-                    .delivery_sent = r.last_delivery_sent,
+                    .size = static_cast<std::uint32_t>(size),
                     .limited = limited,
                     .phase = sent_phase,
                     .ect0 = marked,
                     .filtered = filtered,
                     .packet_type = level,
+                    .delivered = r.delivered,
+                    .delivery_time = r.last_delivery,
+                    .delivery_sent = r.last_delivery_sent,
                     .send_order = order,
                     .route_id = route_id,
                 };

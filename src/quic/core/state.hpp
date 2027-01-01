@@ -527,11 +527,15 @@ struct sent_packet
 {
     item content{};
     stamp time{};
-    std::size_t size{};
+    // The writer bounds each packet by its total queue capacity. Keep its length and flags together.
+    std::uint32_t size{};
+    bool limited{};
+    bool phase{};
+    bool ect0 : 1 = false;
+    bool filtered : 1 = false;
+    kind packet_type : 8 = kind::initial;
     std::uint64_t delivered{};
     stamp delivery_time{}, delivery_sent{};
-    bool limited{}, phase{}, ect0{}, filtered{};
-    kind packet_type{};
     std::uint64_t send_order{}, route_id{};
     std::chrono::nanoseconds pacing_charge{};
     // One past the largest number its piggybacked ACK frame acknowledged, or 0 without one: once this packet is

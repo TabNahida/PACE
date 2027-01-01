@@ -1371,14 +1371,14 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
     auto base = quic::wire::maximum - 5000;
     for (std::uint64_t n = base; n < base + 32; ++n)
     {
-        sent[n].size = n - base;
+        sent[n].size = static_cast<std::uint32_t>(n - base);
     }
     sent.erase(sent.find(base + 25));
     for (unsigned i = 0; i < 24; ++i)
     {
         REQUIRE(sent.begin()->second.size == i);
         sent.erase(sent.begin());
-        sent.insert_or_assign(base + 32 + i, sent_packet{.size = 32 + i});
+        sent.insert_or_assign(base + 32 + i, sent_packet{.size = static_cast<std::uint32_t>(32 + i)});
     }
     CHECK_FALSE(sent.contains(base + 25));
     CHECK(sent.lower_bound(base + 25)->second.size == 26);
@@ -2117,6 +2117,43 @@ TEST_CASE("QUIC preserves the packet destination when an ECN callback queues ano
     CHECK(packet.route->connection.lock() == test.state);
     ++c.active_route_id;
     CHECK_FALSE(test.owner->live(port.packets.back(), port));
+}
+
+TEST_CASE("QUIC recovery accounts for injected packets wider than a UDP length field")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& space = c.space(kind::application);
+    auto& port = *test.owner->port;
+    port.batched = port.writing = true;
+    c.queued = true;
+    c.delivered = test.controller().window = stream_window;
+    const auto before = c.delivered;
+    pacing_turn turn{.time = c.now()};
+    for (const auto bytes : {70000U, 1200U})
+    {
+        auto frame = std::make_shared<transmission>();
+        frame->data.assign(bytes, std::byte{1});
+        REQUIRE(c.send_packet<false>(kind::application, frame->data, frame, nullptr, {}, packet_probe::none, &turn));
+    }
+    REQUIRE(port.packets.size() == 2);
+    const auto large = port.packets.front().payload().size();
+    const auto small = port.packets.back().payload().size();
+    REQUIRE(large > 65535);
+    REQUIRE(space.sent.size() == 2);
+    CHECK(space.sent.begin()->second.size == large);
+    CHECK(c.flight == large + small);
+    REQUIRE(port.complete_application_prefix(2) == 2);
+    CHECK(port.jumbo_slots == 0);
+    CHECK(c.queued_bytes == 0);
+    c.ack<false>(kind::application, wire::ack_frame{.ranges = {{1, 1}}}, true);
+    CHECK(c.flight == large);
+    c.ack<false>(kind::application, wire::ack_frame{.ranges = {{0, 0}}}, true);
+    CHECK(c.flight == 0);
+    CHECK(c.delivered == before + large + small);
+    CHECK(space.sent.empty());
 }
 
 TEST_CASE("a paced QUIC run pins exactly its slab and header context across partial submissions")
@@ -2872,7 +2909,8 @@ TEST_CASE("QUIC counts one loss burst as one sign of a smaller path MTU")
     {
         for (const auto size : {base_mtu, ethernet_payload, base_mtu + 40, ethernet_payload})
         {
-            s.sent[s.next++] = {.time = now, .size = size, .packet_type = kind::application};
+            s.sent[s.next++] =
+                {.time = now, .size = static_cast<std::uint32_t>(size), .packet_type = kind::application};
             c.flight += size;
         }
         s.next += 3;
