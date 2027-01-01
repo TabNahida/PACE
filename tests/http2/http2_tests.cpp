@@ -1634,6 +1634,55 @@ TEST_CASE("HTTP/2 batch exchange over TLS")
     secure_roundtrip(tls_configs(certificates()));
 }
 
+TEST_CASE("HTTP/2 TLS wakes small writes on consecutive turns around a suspended bulk reply")
+{
+    auto configs = tls_configs(certificates());
+    SUBCASE("ordinary records")
+    {
+    }
+    SUBCASE("small negotiated records")
+    {
+        configs.client_config.record_size_limit = 1024;
+    }
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            pace::http::router routes;
+            routes.get("/", [](const pace::http::request&) { return pace::http::text("ok"); });
+            routes.get("/bulk", [](const pace::http::request&) { return pace::http::text(std::string(70000, 'x')); });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream peer(co_await listener.accept(), configs.server_config);
+                            co_await peer.handshake();
+                            co_await pace::http2::serve_connection(std::move(peer), routes);
+                        }
+                    );
+                    pace::tls::stream peer(io, configs.client_config);
+                    co_await peer.connect(listener.local_endpoint(), "localhost");
+                    pace::http2::connection connection(std::move(peer), "localhost");
+                    for (unsigned round = 0; round < 9; ++round)
+                    {
+                        const bool bulk = round == 4;
+                        pace::http::request request{.method = "GET", .target = bulk ? "/bulk" : "/"};
+                        const auto reply = co_await connection.request(std::move(request));
+                        require(
+                            reply.status == 200 && reply.body == (bulk ? std::string(70000, 'x') : "ok"),
+                            "HTTP/2 TLS write lost across pump turns"
+                        );
+                    }
+                    co_await connection.close_gracefully();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 TLS preserves gathered bodies across partial batches and flow-control waits")
 {
     auto configs = tls_configs(certificates());
@@ -2082,7 +2131,8 @@ pace::task<void> read_reset(pace::tcp::stream& peer, unsigned id, char code = 1)
     }
 }
 
-pace::task<void> expect_body(pace::tcp::stream& peer, unsigned id, std::string_view expected)
+template <class Stream>
+pace::task<void> expect_body(Stream& peer, unsigned id, std::string_view expected)
 {
     std::string body;
     bool complete = false;
@@ -3048,6 +3098,14 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
 TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
 {
     auto configs = tls_configs(certificates());
+    bool parked = false;
+    SUBCASE("asynchronous handler")
+    {
+    }
+    SUBCASE("small synchronous response after the writer has parked")
+    {
+        parked = true;
+    }
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -3067,14 +3125,26 @@ TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
                         {
                             pace::tls::stream peer(co_await listener.accept(), configs.server_config);
                             co_await peer.handshake();
-                            auto work = pace::http2::serve_connection(
-                                std::move(peer),
-                                [&](pace::http::request) -> pace::task<pace::http::response>
+                            pace::http::handler handler = [&](pace::http::request) -> pace::task<pace::http::response>
+                            {
+                                io.spawn(cancel());
+                                co_return pace::http::response{.body = "cancelled response"};
+                            };
+                            if (parked)
+                            {
+                                handler = [&](const pace::http::request& request)
                                 {
-                                    io.spawn(cancel());
-                                    co_return pace::http::response{.body = "cancelled response"};
-                                }
-                            );
+                                    if (request.headers.get("x-cancel").empty())
+                                    {
+                                        return pace::http::text("warm");
+                                    }
+                                    // The pump queues this reply synchronously. Posts
+                                    // run before it resumes from the shared yield.
+                                    io.post([stop] { stop.request_cancellation(); });
+                                    return pace::http::text("cancelled response");
+                                };
+                            }
+                            auto work = pace::http2::serve_connection(std::move(peer), std::move(handler));
                             try
                             {
                                 co_await pace::task_access::bind(std::move(work), stop.token());
@@ -3095,6 +3165,12 @@ TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
                     request[1] = static_cast<char>(0x87); // Indexed :scheme = https.
                     const auto input = frame(4, 1, 0) + frame(1, 5, 1, request);
                     co_await client.write_all(pace::as_bytes(input));
+                    if (parked)
+                    {
+                        co_await expect_body(client, 1, "warm");
+                        const auto second = frame(1, 5, 3, request + literal("x-cancel", "yes"));
+                        co_await client.write_all(pace::as_bytes(second));
+                    }
                     require(co_await std::move(server), "expected server cancellation");
                     std::string wire;
                     std::array<char, 512> bytes{};

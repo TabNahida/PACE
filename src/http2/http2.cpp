@@ -286,6 +286,17 @@ public:
         (void)co_await ready_.receive();
     }
 
+    // The server pump already yields after accepting a nonempty batch.
+    // Run a parked small write on its return, after previously queued work.
+    void resume_write()
+    requires(server && gathered)
+    {
+        if (writer_.active && writer_.parked)
+        {
+            resume(writer_);
+        }
+    }
+
     task<void> finish_write()
     {
         while (writer_.active)
@@ -420,16 +431,21 @@ private:
 
     worker reader_, writer_;
 
+    static void resume(worker& slot)
+    {
+        slot.inline_call = true;
+        std::exchange(slot.parked, {}).resume();
+        slot.inline_call = false;
+    }
+
     void submit(worker& slot, task<void> work)
     {
         group->token().throw_if_cancelled();
         slot.active = true;
         slot.next = std::move(work);
-        if (auto handle = std::exchange(slot.parked, {}))
+        if (slot.parked)
         {
-            slot.inline_call = true;
-            handle.resume();
-            slot.inline_call = false;
+            resume(slot);
         }
         else
         {
@@ -460,7 +476,21 @@ private:
                     {
                         // Borrowed DATA must be sealed in this pump turn. Owned batches
                         // can still let other ready connections read first.
-                        if (std::ranges::none_of(output.bodies, &wire::output_batch::body::borrowed))
+                        if (slot.inline_call && output.bodies.empty()
+                            && output.size() <= std::min<std::size_t>(output.inline_limit, wire::default_frame_size))
+                        {
+                            // The pump owns these bytes until the writer finishes.
+                            // It can wake us directly after its own fairness turn.
+                            co_await slot;
+                            // Match yield's failure semantics even if cancellation
+                            // arrives between the pump's check and this resume.
+                            token.throw_if_cancelled();
+                            if (stream_.context().stopped())
+                            {
+                                throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+                            }
+                        }
+                        else if (std::ranges::none_of(output.bodies, &wire::output_batch::body::borrowed))
                         {
                             co_await stream_.context().yield();
                         }
@@ -2797,6 +2827,10 @@ task<void> drive_server(
         if (progress)
         {
             co_await dispatch.io.yield();
+            if constexpr (requires { driver.resume_write(); })
+            {
+                driver.resume_write();
+            }
         }
         else if (!pending.eof && state.engine.want_read())
         {
