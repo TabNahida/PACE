@@ -5,6 +5,7 @@
 #include "quic/core/qlog.hpp"
 #include "quic/core/sent_history.hpp"
 #include "quic/core/stream_chunk.hpp"
+#include "quic/core/stream_index.hpp"
 #include "quic/core/stream_signals.hpp"
 #include "quic/native/frames.hpp"
 
@@ -1886,8 +1887,7 @@ struct connection_state
     std::uint64_t close_sequence{};
     bool version_locked{}, peer_validated{};
     std::optional<wire::protection> original_rx;
-    using stream_entry = std::pair<const std::uint64_t, std::shared_ptr<stream_buffer>>;
-    std::map<std::uint64_t, std::shared_ptr<stream_buffer>, std::less<>, send_allocator<stream_entry>> streams;
+    stream_index<stream_buffer> streams;
     // Out-of-order STREAM fragments held across all streams. 8192 fragments cost under 1 MB of overhead per
     // connection. With adjacent data coalesced a fragment marks a gap, and only a peer sending tiny frames at
     // scattered offsets, or a loss pattern no real path shows, leaves thousands of gaps open in one window.

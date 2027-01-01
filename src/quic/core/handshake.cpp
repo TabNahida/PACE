@@ -243,13 +243,15 @@ void connection_state::apply_parameters(bytes encoded)
     {
         // 0-RTT streams took their credit from the remembered parameters, which an accepted
         // handshake may raise (RFC 9000, Section 7.4.1).
-        for (auto& [id, s] : streams)
-        {
-            if ((id & 1) == 0)
+        streams.for_each(
+            [&](stream_buffer& stream)
             {
-                s->send_limit = std::max(s->send_limit, (id & 2) ? p.uni : p.bidi_remote);
+                if ((stream.id & 1U) == 0)
+                {
+                    stream.send_limit = std::max(stream.send_limit, (stream.id & 2U) ? p.uni : p.bidi_remote);
+                }
             }
-        }
+        );
     }
     if (log)
     {

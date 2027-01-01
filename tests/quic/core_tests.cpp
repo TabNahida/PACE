@@ -1975,10 +1975,7 @@ TEST_CASE("QUIC flow-control windows and stream limits follow the transport opti
     REQUIRE(received);
     CHECK(*received == pattern(200'000, 200'000));
     CHECK(test.server->window.size == 64 * 1024);
-    for (const auto& [id, s] : test.server->streams)
-    {
-        CHECK(s->window.size == 16 * 1024);
-    }
+    test.server->streams.for_each([](const core::stream_buffer& stream) { CHECK(stream.window.size == 16 * 1024); });
     // Three bidirectional streams in all, the transfer's included, and one unidirectional.
     std::vector<std::shared_ptr<core::stream_state>> open;
     for (unsigned i = 0; i < 2; ++i)

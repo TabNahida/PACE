@@ -4641,8 +4641,8 @@ TEST_CASE("QUIC PTO rebuilds a bundle after STOP_SENDING abandons one stream")
     auto live = std::make_shared<stream_buffer>();
     stopped->id = 0;
     live->id = 4;
-    c.streams[stopped->id] = stopped;
-    c.streams[live->id] = live;
+    c.streams.insert(stopped);
+    c.streams.insert(live);
     auto& s = c.space(kind::application);
     c.send_stream(stopped, pace::as_bytes("a"), false, kind::application);
     c.send_stream(live, pace::as_bytes("b"), false, kind::application);
@@ -5432,7 +5432,7 @@ TEST_CASE("finishing a stream coalesces only with bytes that have never been tra
     );
     auto c = std::make_shared<connection_io>(owner);
     auto s = std::make_shared<stream_buffer>();
-    c->streams.emplace(s->id, s);
+    c->streams.insert(s);
     auto& pending = c->space(kind::application).pending;
     c->send_stream(s, pace::test::bytes_of(42), false);
     SUBCASE("immediate finish")
@@ -9867,6 +9867,111 @@ TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit an
     CHECK(pace::as_string_view(stream->ready) == "abcd");
     CHECK(stream->fragments.next == 4);
     CHECK(shared == 0);
+}
+
+TEST_CASE("QUIC stream IDs survive direct-slot collisions, contraction and 0-RTT-style reuse")
+{
+    using namespace quic::detail;
+    stream_index<stream_buffer> streams;
+    std::vector<std::shared_ptr<stream_buffer>> live;
+    const auto add = [&](std::uint64_t id)
+    {
+        auto stream = std::make_shared<stream_buffer>();
+        stream->id = id;
+        streams.insert(stream);
+        live.push_back(stream);
+    };
+    add(0);
+    add(32); // Same slot in the initial window.
+    for (std::uint64_t id = 64; id < 384; ++id)
+    {
+        add(id);
+    }
+    add(quic::wire::maximum);
+    CHECK(streams.size() == live.size());
+    // The accepted 0-RTT walk must visit each stream exactly once.
+    streams.for_each([](stream_buffer& stream) { ++stream.send_limit; });
+    for (const auto& stream : live)
+    {
+        CHECK(stream->send_limit == 1);
+        CHECK(streams.at(stream->id) == stream);
+    }
+    for (std::size_t i = live.size(); i > 2; --i)
+    {
+        const auto id = live[i - 1]->id;
+        streams.erase(id);
+        streams.erase(id);
+        CHECK_FALSE(streams.contains(id));
+    }
+    REQUIRE(streams.size() == 2);
+    CHECK(streams.at(0) == live[0]);
+    CHECK(streams.at(32) == live[1]);
+    streams.erase(0);
+    add(0); // A rejected 0-RTT attempt may reopen the first stream.
+    CHECK(streams.at(0) == live.back());
+    CHECK(streams.at(32) == live[1]);
+    streams.clear();
+    CHECK(streams.empty());
+    CHECK_THROWS_AS(streams.at(32), std::out_of_range);
+}
+
+TEST_CASE("QUIC stream removal publishes the new membership before releasing either kind of slot")
+{
+    using namespace quic::detail;
+
+    for (const auto id : {0U, 32U})
+    {
+        std::array<stream_buffer, 2> buffers;
+        std::size_t remaining = 0;
+        stream_index<stream_buffer> streams;
+        for (const auto next : {0U, 32U})
+        {
+            auto& entry = buffers[next / 32U];
+            entry.id = next;
+            // The stack owns the storage. Observe the index at the point
+            // where its last shared reference to this entry disappears.
+            streams.insert(
+                std::shared_ptr<stream_buffer>(
+                    &entry,
+                    [&](const stream_buffer* stream)
+                    {
+                        if (stream->id == id)
+                        {
+                            remaining = streams.size();
+                            streams.erase(32U - id);
+                        }
+                    }
+                )
+            );
+        }
+        streams.erase(id);
+        CHECK(remaining == 1);
+        CHECK(streams.empty());
+    }
+}
+
+TEST_CASE("QUIC stale retirement cannot release a replacement or return credit twice")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_uni = 128;
+    auto old = c.stream_for(2, true);
+    old->final_size = 0;
+    c.streams.erase(2);
+    auto current = c.stream_for(2, true);
+    current->final_size = 0;
+    auto other = c.stream_for(34, true);
+    CHECK(c.stream_for(2, true) == current);
+    c.release(*old);
+    CHECK(c.streams.at(2) == current);
+    CHECK(c.released_slots[1] == 0);
+    c.release(*current);
+    c.consumed(*current, 0);
+    CHECK(c.released_slots[1] == 1);
+    CHECK_FALSE(c.streams.contains(2));
+    CHECK(c.streams.at(34) == other);
 }
 
 TEST_CASE("native stream ID gaps a peer leaves stay within its stream limit")
