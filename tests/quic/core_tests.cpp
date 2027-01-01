@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <random>
@@ -2552,6 +2553,54 @@ TEST_CASE("QUIC short flights need no index and preserve holes until the last AC
         sent.erase(sent.begin());
     }
     CHECK(history::retained_slots() == 0);
+}
+
+TEST_CASE("QUIC widens only dense recovery indexes and releases them with a small tail still in flight")
+{
+    using history = core::sent_history<unsigned>;
+    const auto base = quic::wire::maximum - 6000;
+    history dense;
+    history sparse;
+    for (unsigned i = 0; i <= 1024; ++i)
+    {
+        if (i % 4 != 3)
+        {
+            dense[base + i] = i;
+            if (i != 2)
+            {
+                sparse[base + i] = i;
+            }
+        }
+    }
+    CHECK(dense.indexed_slots() == 2048);
+    CHECK(sparse.indexed_slots() == 0);
+    CHECK_FALSE(sparse.contains(base + 2));
+    REQUIRE(sparse.lower_bound(base + 2) != sparse.end());
+    CHECK(sparse.lower_bound(base + 2)->second == 4);
+
+    const auto first = dense.begin();
+    for (unsigned i = 1025; i < 4096; ++i)
+    {
+        dense[base + i] = i;
+    }
+    CHECK(dense.indexed_slots() == 4096);
+    CHECK_FALSE(dense.contains(base + 1023));
+    REQUIRE(dense.lower_bound(base + 1023) != dense.end());
+    CHECK(dense.lower_bound(base + 1023)->second == 1024);
+    const auto last = dense.find(base + 4095);
+    REQUIRE(last != dense.end());
+    for (auto it = std::next(first); it != last;)
+    {
+        it = dense.erase(it);
+    }
+    CHECK(dense.indexed_slots() == 0);
+    CHECK(dense.find(base) == first);
+    CHECK(dense.lower_bound(base + 1) == last);
+    dense[base + 4096] = 4096;
+    CHECK(dense.indexed_slots() == 0);
+    CHECK(dense.at(base + 4096) == 4096);
+    CHECK(last->second == 4095);
+    CHECK(first->second == 0);
 }
 
 TEST_CASE("QUIC short flight iterators survive promotion and a sparse index shrinking to one live packet")

@@ -27,7 +27,8 @@ class sent_history
     using position = records::iterator;
     using iterator = records::const_iterator;
     static constexpr std::size_t direct_slots = 8;
-    static constexpr std::size_t max_slots = 1024;
+    static constexpr std::size_t cached_slots = 1024;
+    static constexpr std::size_t max_slots = 4096;
     using ring = std::vector<std::optional<position>>;
 
     // A worker may reuse the empty index of a recently drained flight.
@@ -123,7 +124,11 @@ class sent_history
             sparse_->emplace_hint(sparse_->end(), pos->first, pos);
             return;
         }
-        if (distance >= max_slots)
+        // A large, dense flight can keep direct lookup without a second
+        // allocation per packet. Only widen an index beyond the cache limit
+        // if at least three quarters of the packet numbers are present.
+        if (distance >= cached_slots
+            && (distance >= max_slots || ordered_.size() < (distance + 1) - (distance + 1) / 4))
         {
             // Do not size the ring to a gap in packet numbers. Preserve the complete sparse flight.
             auto replacement = std::make_unique<sparse_index>();
@@ -185,6 +190,11 @@ class sent_history
 
 public:
     using const_iterator = iterator;
+
+    std::size_t indexed_slots() const noexcept
+    {
+        return ring_.size();
+    }
 
     static std::size_t retained_slots() noexcept
     {
@@ -362,7 +372,13 @@ public:
             }
         }
         auto next = ordered_.erase(pos);
-        if (empty() && !ring_.empty())
+        if (size() <= direct_slots && ring_.size() > cached_slots)
+        {
+            // A few delayed packets should neither pin a large index nor
+            // leave it in the worker cache. Their list handles gaps too.
+            decltype(ring_){}.swap(ring_);
+        }
+        else if (empty() && !ring_.empty())
         {
             ring_cache::release(std::exchange(ring_, {}));
         }
