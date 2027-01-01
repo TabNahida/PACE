@@ -1409,6 +1409,45 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
     CHECK(sent.at(7).size == 23);
 }
 
+TEST_CASE("QUIC reuses only empty recovery indexes and returns the spare on idle")
+{
+    using history = quic::detail::sent_history<unsigned>;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    history first;
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        first[119 + i] = i;
+    }
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        first.erase(first.find(119 + (i * 17) % 64));
+    }
+    CHECK(history::retained_slots() == 64);
+
+    history next;
+    next[184] = 1;
+    next[185] = 2;
+    CHECK(history::retained_slots() == 64);
+    next[191] = 3;
+    CHECK(history::retained_slots() == 0);
+    CHECK_FALSE(next.contains(187));
+    REQUIRE(next.lower_bound(186) != next.end());
+    CHECK(next.lower_bound(186)->second == 3);
+    first[55] = 7;
+    first[57] = 8;
+    first.erase(first.begin());
+    first.erase(first.begin());
+    CHECK(history::retained_slots() == 4);
+    (void)worker.poll_timeout(-1);
+    CHECK(history::retained_slots() == 0);
+    CHECK(next.at(184) == 1);
+    CHECK(next.at(191) == 3);
+    next[1900] = 9;
+    CHECK(next.at(185) == 2);
+    next.clear();
+    CHECK(history::retained_slots() == 0);
+}
+
 TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each header key")
 {
     using namespace quic::detail;

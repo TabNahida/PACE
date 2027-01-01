@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quic/core/send_allocator.hpp"
+#include "runtime/idle_cache.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -24,8 +25,70 @@ class sent_history
     using position = records::iterator;
     using iterator = records::const_iterator;
     static constexpr std::size_t max_slots = 1024;
+    using ring = std::vector<std::optional<position>>;
+
+    // A worker may reuse the empty index of a recently drained flight.
+    // The connection itself retains no slots after its last outstanding ACK.
+    struct ring_cache final : pace::detail::idle_cache
+    {
+        static inline thread_local bool retired = false;
+        ring spare;
+
+        ring_cache()
+            : idle_cache(trim)
+        {
+        }
+
+        ring_cache(const ring_cache&) = delete;
+        ring_cache& operator=(const ring_cache&) = delete;
+
+        ~ring_cache()
+        {
+            retired = true;
+        }
+
+        static ring_cache& local()
+        {
+            static thread_local ring_cache cache;
+            return cache;
+        }
+
+        static bool trim(idle_cache& entry) noexcept
+        {
+            ring{}.swap(static_cast<ring_cache&>(entry).spare);
+            return false;
+        }
+
+        static ring acquire(std::size_t capacity)
+        {
+            if (!retired)
+            {
+                auto& slots = local().spare;
+                // Skip at most three growth steps. Don't give a tiny
+                // exchange the index left by a long, high-bandwidth flight.
+                if (slots.size() >= capacity && slots.size() <= 8 * capacity)
+                {
+                    return std::exchange(slots, {});
+                }
+            }
+            return ring(capacity);
+        }
+
+        static void release(ring slots) noexcept
+        {
+            // erase() has disengaged every iterator. Sparse transitions
+            // and clear() discard their index instead of donating it.
+            if (!retired)
+            {
+                auto& cache = local();
+                cache.spare.swap(slots);
+                cache.watch();
+            }
+        }
+    };
+
     records ordered_;
-    std::vector<std::optional<position>> ring_;
+    ring ring_;
     using sparse_index = std::map<std::uint64_t, position>;
     std::unique_ptr<sparse_index> sparse_;
 
@@ -74,8 +137,8 @@ class sent_history
         }
         else if (distance >= ring_.size())
         {
-            const auto capacity = std::bit_ceil(static_cast<std::size_t>(distance + 1));
-            decltype(ring_) replacement(capacity);
+            auto replacement = ring_cache::acquire(std::bit_ceil(static_cast<std::size_t>(distance + 1)));
+            const auto capacity = replacement.size();
             for (auto it = ordered_.begin(); it != ordered_.end(); ++it)
             {
                 replacement[it->first & (capacity - 1)] = it;
@@ -105,6 +168,11 @@ class sent_history
 
 public:
     using const_iterator = iterator;
+
+    static std::size_t retained_slots() noexcept
+    {
+        return ring_cache::retired ? 0 : ring_cache::local().spare.size();
+    }
 
     sent_history() = default;
     ~sent_history() = default;
@@ -241,9 +309,9 @@ public:
             ring_[pos->first & (ring_.size() - 1)].reset();
         }
         auto next = ordered_.erase(pos);
-        if (empty())
+        if (empty() && !ring_.empty())
         {
-            decltype(ring_){}.swap(ring_);
+            ring_cache::release(std::exchange(ring_, {}));
         }
         return next;
     }
