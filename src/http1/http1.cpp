@@ -1989,7 +1989,9 @@ struct response_prefix
         {
             return false;
         }
-        if (length != size)
+        // In independent parsing mode only the constant fields and Date
+        // can carry over. Generate the framing from this response each time.
+        if (!http::detail::cache_request_fields || length != size)
         {
             // No caller borrows the worker's bytes across a suspension.
             // Replace just the decimal digits. Date is addressed from the end.
@@ -2000,8 +2002,15 @@ struct response_prefix
                 return false;
             }
             const auto count = static_cast<std::size_t>(end - digits.data());
-            wire.replace(length_offset, length_digits, digits.data(), count);
-            length_digits = count;
+            if (count == length_digits)
+            {
+                std::copy_n(digits.data(), count, wire.data() + length_offset);
+            }
+            else
+            {
+                wire.replace(length_offset, length_digits, digits.data(), count);
+                length_digits = count;
+            }
             length = size;
         }
         return true;

@@ -4350,11 +4350,13 @@ TEST_CASE("HTTP/1 short replies grow and shrink Content-Length without shifting 
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             auto client = co_await pace::tcp::connect(listener.local_endpoint());
             auto server = co_await listener.accept();
-            constexpr std::array<std::size_t, 15> lengths{1, 9, 10, 99, 100, 127, 128, 0, 193, 1000, 999, 11, 8, 0, 12};
+            constexpr std::array<std::size_t, 18>
+                lengths{1, 1, 9, 10, 99, 100, 127, 128, 128, 0, 193, 1000, 999, 11, 8, 0, 12, 12};
             std::string requests;
+            char symbol = 'a';
             for (const auto length : lengths)
             {
-                requests.append("GET /").append(length, 'x').append(" HTTP/1.1\r\nHost: test\r\n\r\n");
+                requests.append("GET /").append(length, symbol++).append(" HTTP/1.1\r\nHost: test\r\n\r\n");
             }
             const auto handle = pace::http::make_handler(
                 [](const request& req)
@@ -4365,6 +4367,7 @@ TEST_CASE("HTTP/1 short replies grow and shrink Content-Length without shifting 
             co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(requests));
             const auto wire = co_await read_to_end(client);
             auto rest = std::string_view(wire);
+            symbol = 'a';
             for (const auto length : lengths)
             {
                 const auto end = rest.find("\r\n\r\n");
@@ -4378,7 +4381,7 @@ TEST_CASE("HTTP/1 short replies grow and shrink Content-Length without shifting 
                 require(occurrences(head, "Content-Type: text/x-example\r\n") == 1, "wrong type");
                 require(occurrences(head, "\r\nDate: ") == 1, "missing Date");
                 rest.remove_prefix(end + 4);
-                require(rest.starts_with(std::string(length, 'x')), "wrong body");
+                require(rest.starts_with(std::string(length, symbol++)), "wrong body");
                 rest.remove_prefix(length);
             }
             require(rest.empty(), "trailing response bytes");
