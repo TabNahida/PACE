@@ -696,13 +696,27 @@ TEST_CASE("HTTP/2 independent field blocks retain only live HPACK positions")
             CHECK(decoded.fields[i].value == fields[i].value);
             CHECK(decoded.fields[i].never_index == fields[i].never_index);
         }
+        return block;
     };
     round_trip();
     round_trip();
     CHECK(hints.count == 0);
     round_trip();
-    CHECK(hints.count == 4);
+    REQUIRE(hints.count == 4);
+    const auto block = round_trip();
+    REQUIRE(block.size() == hints.count);
+    for (std::size_t i = 0; i < block.size(); ++i)
+    {
+        CHECK(static_cast<unsigned char>(block[i]) == (128U | hints.positions[i]));
+    }
+    fields.remove("content-type");
     round_trip();
+    REQUIRE(hints.count == 3);
+    CHECK(round_trip().size() == 3);
+    fields.push_back({"content-type", "text/plain"});
+    round_trip();
+    REQUIRE(hints.count == 4);
+    CHECK(round_trip().size() == 4);
     REQUIRE(decoder.decode(encoder.encode({{"x", "new"}}), 1024, 1024, 4).error == hpack_error::none);
     round_trip();
     encoder.encoder_limit(0);

@@ -689,6 +689,15 @@ std::string hpack::encode(const http::header_map& fields, hpack_indices& hints)
     if (hints.count && hints.revision == revision_ && hints.count == fields.size())
     {
         // Every field still has a single-byte index. Generate a new block.
+        if (hints.count == hints.positions.size())
+        {
+            auto block = hints.positions;
+            for (auto& index : block)
+            {
+                index |= 128U;
+            }
+            return {reinterpret_cast<const char*>(block.data()), block.size()};
+        }
         std::string result(hints.count, '\0');
         for (unsigned i = 0; i < hints.count; ++i)
         {
