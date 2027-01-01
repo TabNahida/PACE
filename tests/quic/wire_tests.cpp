@@ -186,7 +186,37 @@ TEST_CASE("QUIC writes a STREAM header into its exact packet slot at every varin
     std::array<std::byte, 11> slot{};
     CHECK_THROWS_AS(stream_frame::write_header(std::span(slot).first(3), 0, 0, 0, false), std::length_error);
     CHECK_THROWS_AS(stream_frame::write_header(slot, 0, 0, 0, false), std::length_error);
+    slot.fill(std::byte{0xa5});
+    const auto untouched = slot;
     CHECK_THROWS_AS(stream_frame::write_header(slot, maximum + 1, 0, 0, true), std::length_error);
+    CHECK_THROWS_AS(stream_frame::write_header(slot, 0, maximum + 1, 0, true), std::length_error);
+    CHECK_THROWS_AS(stream_frame::write_header(slot, 0, 0, maximum + 1, true), std::length_error);
+    CHECK(slot == untouched);
+}
+
+TEST_CASE("QUIC writes the complete STREAM varint including its high bits at unaligned addresses")
+{
+    constexpr std::array<std::uint64_t, 4> values{0x2a, 0x2abc, 0x2abcdef0, 0x2abcdef012345678ULL};
+    for (const auto field : values)
+    {
+        for (const auto fin : {false, true})
+        {
+            buffer expected;
+            stream_frame::write_header(expected, field, field, field, fin);
+            for (std::size_t start = 0; start < 8; ++start)
+            {
+                buffer actual(40, std::byte{0xa5});
+                auto slot = std::span(actual).subspan(start, expected.size());
+                stream_frame::write_header(slot, field, field, field, fin);
+                CHECK(std::ranges::equal(slot, expected));
+                CHECK(actual[start + expected.size()] == std::byte{0xa5});
+                if (start)
+                {
+                    CHECK(actual[start - 1] == std::byte{0xa5});
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("native QUIC decodes core frame types with exact field boundaries")

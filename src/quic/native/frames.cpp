@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <stdexcept>
 #include <type_traits>
 
@@ -216,13 +215,30 @@ void stream_frame::write_header(
     *next++ = fin ? std::byte{0x0f} : std::byte{0x0e};
     const auto put = [&](std::uint64_t value)
     {
-        const auto width = varint_width(value);
-        auto start = next;
-        for (unsigned remaining = width; remaining; --remaining)
+        // A constant byte count lets each width compile to one unaligned
+        // network-order store, without revisiting the first byte for the tag.
+        const auto emit = [&](auto tagged)
         {
-            *next++ = static_cast<std::byte>(value >> (8 * (remaining - 1)));
+            for (auto i = sizeof(tagged); i; --i)
+            {
+                *next++ = static_cast<std::byte>(tagged >> (8 * (i - 1)));
+            }
+        };
+        switch (varint_width(value))
+        {
+            case 1:
+                emit(static_cast<std::uint8_t>(value));
+                break;
+            case 2:
+                emit(static_cast<std::uint16_t>(value | 0x4000));
+                break;
+            case 4:
+                emit(static_cast<std::uint32_t>(value | 0x80000000U));
+                break;
+            default:
+                emit(value | (std::uint64_t{3} << 62));
+                break;
         }
-        *start |= static_cast<std::byte>(std::countr_zero(width) << 6);
     };
     put(stream_id);
     put(offset);
