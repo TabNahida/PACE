@@ -2113,6 +2113,7 @@ struct session
         {
             resume_outputs();
         }
+        using driver = quic::detail::driver;
         constexpr std::size_t max_batch = 256;
         for (std::size_t batch = 0; batch < max_batch; ++batch)
         {
@@ -2125,7 +2126,7 @@ struct session
             auto& transport = it->second;
             const auto& [framing, body] = output.chunks;
             if (!output.fin && body.size() >= wire::detail::data_chunk_size / 2
-                && quic::detail::driver::defer_bulk_write(transport.stream))
+                && driver::defer_bulk_write(transport.stream))
             {
                 // Leave the application buffer in place. This is local queue
                 // pressure, so it must not start a peer flow-control timeout.
@@ -2136,10 +2137,10 @@ struct session
             }
             if (output.backing && !output.fin && body.size() == wire::detail::data_chunk_size)
             {
-                const auto room = quic::detail::driver::bulk_write_capacity(transport.stream);
+                const auto room = driver::bulk_write_capacity(transport.stream);
                 batch += engine.extend_body(output, room, max_batch - batch);
             }
-            const auto written = quic::detail::driver::try_write(
+            const auto written = driver::try_write(
                 transport.stream,
                 pace::as_bytes(framing),
                 pace::as_bytes(body),
@@ -2147,6 +2148,7 @@ struct session
                 output.backing
             );
             const bool all = written == framing.size() + body.size();
+            const bool partial_body = !all && output.backing;
             if (output.id == control_id && written)
             {
                 note_settings_output(framing.substr(0, written), transport.written);
@@ -2188,8 +2190,13 @@ struct session
                 finish_output(it);
                 progress = true;
             }
-            else if (!written)
+            else if (
+                !written
+                || (partial_body && driver::retry_status(transport.stream) == driver::write_retry::queue_limited)
+            )
             {
+                // A short immutable write can fill the local send buffer.
+                // Skip the empty retry, but let QUIC report a new peer limit.
                 block_output(it);
             }
         }

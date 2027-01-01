@@ -5893,14 +5893,27 @@ TEST_CASE("QUIC pending acknowledgements can fill a local send window without a 
             );
             auto peer = co_await listener.accept();
             auto output = co_await client.open_stream();
-            const std::string body(1200, 'q');
-            REQUIRE(driver::try_write(output, pace::as_bytes(body)) == body.size());
+            auto backing = std::make_shared<const std::string>(std::string(1200, 'q') + "x");
+            const auto body = std::string_view(*backing).substr(0, 1200);
+            SUBCASE("an exact write")
+            {
+                REQUIRE(driver::try_write(output, pace::as_bytes(body)) == body.size());
+            }
+            SUBCASE("a short immutable write with deferred FIN")
+            {
+                REQUIRE(driver::try_write(output, {}, pace::as_bytes(*backing), true, &backing) == body.size());
+            }
+            CHECK(driver::retry_status(output) == driver::write_retry::queue_limited);
             REQUIRE(driver::try_write(output, pace::as_bytes("x")) == 0);
             CHECK(driver::retry_status(output) == driver::write_retry::queue_limited);
             auto input = co_await peer.accept_stream();
             REQUIRE(pace::as_string_view(co_await pace::read_exact(input, body.size())) == body);
             co_await output.drain();
             CHECK(driver::retry_status(output) == driver::write_retry::ready);
+            REQUIRE(driver::try_write(output, {}, pace::as_bytes(*backing).last(1), true, &backing) == 1);
+            CHECK(pace::as_string_view(co_await pace::read_exact(input, 1)) == "x");
+            std::array<std::byte, 1> eof{};
+            CHECK(co_await input.read_some(eof) == 0);
         }
     );
 }
