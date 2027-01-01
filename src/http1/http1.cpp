@@ -42,6 +42,7 @@
 #include <cerrno>
 #include <charconv>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -6685,25 +6686,61 @@ task<void> run_tcp_connection(
     co_await process_connection(stream, handle, options, std::move(pre_read), first_head, drain);
 }
 
-// Keep the worker reservation until the connection has completely unwound.
+// A listener keeps its immutable configuration through the group join.
+// Copy the handler and any stateful callbacks for each accepted connection.
+template <class Options>
 task<void> serve_tcp_connection(
     tcp::stream stream,
     handler handle,
-    server_options options,
+    Options options,
     [[maybe_unused]] gateway::connection_slot slot,
     std::chrono::steady_clock::time_point accepted,
-    socket_cancellations& shared
+    socket_cancellations& shared,
+    group_access::isolated_root lifetime
 )
 {
     try
     {
-        // The listener already validated the options. Include time queued on the worker in both receive budgets.
+        lifetime.check();
         stream.set_no_delay();
         co_await process_connection(stream, handle, options, {}, {}, nullptr, nullptr, accepted, &shared);
     }
-    catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
+    catch (...) // NOLINT(bugprone-empty-catch): isolate failures on an accepted connection
     {
         // A transport error or a misconfigured connection belongs to this client; the listener keeps serving.
+    }
+}
+
+void launch_connection(
+    task_group& group,
+    tcp::stream stream,
+    const handler& handle,
+    const server_options& options,
+    gateway::connection_slot slot,
+    std::chrono::steady_clock::time_point accepted,
+    socket_cancellations& shared
+)
+{
+    const auto launch = [&](const auto& configuration)
+    {
+        auto work = serve_tcp_connection(
+            std::move(stream),
+            handle,
+            configuration,
+            std::move(slot),
+            accepted,
+            shared,
+            group_access::isolated_root(group)
+        );
+        this_context().spawn(task_access::bind(std::move(work), group.token()));
+    };
+    if (options.admit || options.on_error)
+    {
+        launch(options);
+    }
+    else
+    {
+        launch(std::cref(options));
     }
 }
 } // namespace
@@ -6725,14 +6762,15 @@ task<void> serve_tcp_worker(
             {
                 while (auto item = co_await balance->inbox[worker].receive())
                 {
-                    (void)group.spawn(serve_tcp_connection(
+                    launch_connection(
+                        group,
                         std::move(item->socket).take(this_context()),
                         handle,
                         options,
                         std::move(item->slot),
                         item->position.idle_since,
                         shared
-                    ));
+                    );
                 }
                 co_return;
             }
@@ -6747,9 +6785,7 @@ task<void> serve_tcp_worker(
                                               : std::chrono::steady_clock::time_point{};
                     if (!balance || !balance->handoff(worker, socket, {}, slot, accepted))
                     {
-                        (void)group.spawn(
-                            serve_tcp_connection(std::move(socket), handle, options, std::move(slot), accepted, shared)
-                        );
+                        launch_connection(group, std::move(socket), handle, options, std::move(slot), accepted, shared);
                     }
                 }
                 catch (const std::system_error& error)

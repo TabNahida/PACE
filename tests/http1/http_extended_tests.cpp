@@ -2255,6 +2255,82 @@ TEST_CASE("owned handlers, exact routes and owned listener")
     run_test(router_contracts);
 }
 
+TEST_CASE("HTTP/1 listener joins silent clients and keeps callback state per connection")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            enum class policy
+            {
+                plain,
+                admission,
+                error
+            };
+            for (const auto mode : {policy::plain, policy::admission, policy::error})
+            {
+                pace::tcp::listener listener(io, {"127.0.0.1", 0});
+                const auto endpoint = listener.local_endpoint();
+                const pace::http::handler handle = [mode]
+                {
+                    if (mode == policy::error)
+                    {
+                        throw std::runtime_error("intentional handler error");
+                    }
+                    return pace::http::text("ok");
+                };
+                pace::http1::server_options options;
+                if (mode == policy::admission)
+                {
+                    options.admit = [seen = false](const pace::http1::request_head&) mutable
+                    {
+                        return std::exchange(seen, true)
+                                   ? pace::http1::admission::reject(pace::http::text("later", 403))
+                                   : pace::http1::admission::accept();
+                    };
+                }
+                if (mode == policy::error)
+                {
+                    options.on_error = [calls = 0](const pace::http::handler_failure&) mutable
+                    { return pace::http::text(std::to_string(++calls), 503); };
+                }
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(5s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto serving = group.spawn(pace::http1::serve(listener, handle, options));
+                        auto silent = co_await pace::tcp::connect(endpoint);
+                        auto partial = co_await pace::tcp::connect(endpoint);
+                        co_await partial.write_all(pace::as_bytes("GET / HTTP/1.1\r\n"));
+                        pace::http1::connection first(co_await pace::tcp::connect(endpoint));
+                        pace::http1::connection second(co_await pace::tcp::connect(endpoint));
+                        for (auto* client : {&first, &second})
+                        {
+                            const auto reply = co_await client->request(message());
+                            if (mode == policy::error)
+                            {
+                                require(reply.status == 503 && reply.body == "1", "shared error state");
+                            }
+                            else
+                            {
+                                require(reply.status == 200 && reply.body == "ok", "shared admission state");
+                            }
+                        }
+                        if (mode == policy::admission)
+                        {
+                            const auto reply = co_await first.request(message());
+                            require(reply.status == 403 && reply.body == "later", "admission state was lost");
+                        }
+                        listener.close();
+                        co_await std::move(serving);
+                        std::array<std::byte, 1> byte{};
+                        require(co_await silent.read_some(byte) == 0, "listener left a silent client open");
+                    }
+                );
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP app, URL client, response helpers and feature bounds")
 {
     run_test(easy_http);
