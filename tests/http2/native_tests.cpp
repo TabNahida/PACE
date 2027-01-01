@@ -1150,6 +1150,61 @@ TEST_CASE("HTTP/2 pseudo-field lookup requires the full spelling before dispatch
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
+TEST_CASE("HTTP/2 validates semantic and ordinary fields on both literal and indexed requests")
+{
+    replaying_server h2;
+    hpack client;
+    std::int32_t id = 1;
+    std::int32_t dispatched = 0;
+    h2.events.respond = [&](auto&, std::int32_t stream_id) { dispatched = stream_id; };
+    const pace::http::header_map request{
+        {":path", "/example.Service/Call"},
+        {":scheme", "https"},
+        {":authority", "localhost"},
+        {":method", "POST"},
+    };
+    for (const auto& bad : {
+             pace::http::header_field{"te", "trailers "},
+             pace::http::header_field{"te", "trailers, gzip"},
+             pace::http::header_field{"content-length", "+0"},
+             pace::http::header_field{"content-length", std::string("0\0", 2)},
+             pace::http::header_field{"content-length", "18446744073709551616"},
+             pace::http::header_field{"content-type", "application/grpc\r"},
+             pace::http::header_field{"user-agent", " client"},
+             pace::http::header_field{"accept-encoding", "br\n"},
+             pace::http::header_field{"user-AgeNt", "client"},
+             pace::http::header_field{"transfer-encoding", "chunked"},
+         })
+    {
+        auto fields = request;
+        fields.push_back(bad);
+        for (int repeat = 0; repeat < 2; ++repeat)
+        {
+            h2.receive(frame(wire::headers, 5, id, client.encode(fields)));
+            CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+            CHECK(dispatched == 0);
+            id += 2;
+        }
+    }
+
+    auto fields = request;
+    fields.push_back({"content-type", "application/grpc"});
+    fields.push_back({"te", "Trailers"});
+    fields.push_back({"content-length", "0"});
+    fields.push_back({"content-length", "00"});
+    for (int repeat = 0; repeat < 2; ++repeat)
+    {
+        h2.receive(frame(wire::headers, 5, id, client.encode(fields)));
+        CHECK(dispatched == id);
+        id += 2;
+    }
+    fields[1].value = "app+v1.2";
+    fields[3].value = "PROPFIND";
+    h2.receive(frame(wire::headers, 5, id, client.encode(fields)));
+    CHECK(dispatched == id);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 native services an incremental stream during a large nonincremental reply")
 {
     server h2;

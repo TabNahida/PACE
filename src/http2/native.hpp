@@ -910,23 +910,21 @@ struct engine_state
                 {
                     return false;
                 }
-                // Every legal pseudo-field has a distinct third byte. Use
-                // that to select one candidate, then match the full name.
-                static constexpr auto by_third = []
+                // Match complete, fixed-width names. Keeping the candidate set
+                // local allows each comparison to use its known length.
+                static constexpr auto pseudo_index = [](std::string_view key)
                 {
-                    std::array<unsigned char, 256> lookup{};
                     for (std::size_t i = 0; i < names.size(); ++i)
                     {
-                        lookup[static_cast<unsigned char>(names[i][2])] = static_cast<unsigned char>(i);
+                        if (key == names[i])
+                        {
+                            return i;
+                        }
                     }
-                    return lookup;
-                }();
-                if (name.size() < 3)
-                {
-                    return false;
-                }
-                const auto index = by_third[static_cast<unsigned char>(name[2])];
-                if (name != names[index] || (pseudo & (1U << index)) != 0)
+                    return names.size();
+                };
+                const auto index = pseudo_index(name);
+                if (index == names.size() || (pseudo & (1U << index)) != 0)
                 {
                     return false;
                 }
@@ -935,8 +933,29 @@ struct engine_state
                 continue;
             }
             regular = true;
-            if (!valid_field_value(value) || !valid_regular_field(name, value)
-                || (name == "te" && (!server || state.received_head)))
+            // For TE and Content-Length, an exact lowercase name and a
+            // complete value parse also exclude controls and stray whitespace.
+            if (name == "te")
+            {
+                if (!server || state.received_head || !ascii::iequals(value, "trailers"))
+                {
+                    return false;
+                }
+                continue;
+            }
+            if (name == "content-length")
+            {
+                std::uint64_t bytes = 0;
+                const auto result = std::from_chars(value.data(), value.data() + value.size(), bytes);
+                if (state.received_head || result.ec != std::errc{} || result.ptr != value.data() + value.size()
+                    || (length && *length != bytes))
+                {
+                    return false;
+                }
+                length = bytes;
+                continue;
+            }
+            if (!valid_field_value(value))
             {
                 return false;
             }
@@ -948,20 +967,18 @@ struct engine_state
                 }
                 host = value;
             }
-            else if (name == "content-length")
-            {
-                std::uint64_t bytes = 0;
-                const auto result = std::from_chars(value.data(), value.data() + value.size(), bytes);
-                if (state.received_head || result.ec != std::errc{} || result.ptr != value.data() + value.size()
-                    || (length && *length != bytes))
-                {
-                    return false;
-                }
-                length = bytes;
-            }
             else if (name == "priority")
             {
                 requested_priority = http::parse_priority(value);
+            }
+            // Common representation and client fields need no token scan
+            // after an exact match. Their values were still checked above.
+            else if (
+                name != "user-agent" && name != "content-type" && name != "accept-encoding"
+                && !valid_regular_field(name, value)
+            )
+            {
+                return false;
             }
         }
         if (state.received_head)
@@ -973,7 +990,9 @@ struct engine_state
         {
             constexpr unsigned status_bit = 1U << 5;
             constexpr unsigned protocol_bit = 1U << 4;
-            if ((pseudo & status_bit) != 0 || !valid_token(method)
+            // The common HTTP methods and schemes are complete valid tokens.
+            // Keep the full grammar for extension methods and other schemes.
+            if ((pseudo & status_bit) != 0 || (method != "GET" && method != "POST" && !valid_token(method))
                 || ((pseudo & (1U << 3)) != 0 && (!valid_field_value(authority) || !valid_authority(authority)))
                 || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
             {
@@ -987,7 +1006,8 @@ struct engine_state
                 }
             }
             else if (
-                !valid_scheme(scheme) || (authority.empty() && host.empty()) || !valid_path(path, method)
+                (scheme != "http" && scheme != "https" && !valid_scheme(scheme)) || (authority.empty() && host.empty())
+                || !valid_path(path, method)
                 || ((pseudo & protocol_bit) != 0
                     && (method != "CONNECT" || !valid_token(protocol) || authority.empty()))
             )
