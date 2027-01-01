@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <memory>
 #include <type_traits>
 
@@ -39,9 +40,9 @@ struct send_allocator
         auto& pool = cache();
         if (count == 1 && pool.count)
         {
-            --pool.count;
+            auto* storage = pool.pop();
             pool.cold = std::min(pool.cold, pool.count);
-            return pool.nodes[pool.count];
+            return storage;
         }
         return std::allocator<T>{}.allocate(count);
     }
@@ -54,10 +55,10 @@ struct send_allocator
             return;
         }
         auto& pool = cache();
-        if (count == 1 && pool.count < pool.nodes.size())
+        if (count == 1 && pool.count < capacity)
         {
             pool.watch();
-            pool.nodes[pool.count++] = storage;
+            pool.push(storage);
             return;
         }
         std::allocator<T>{}.deallocate(storage, count);
@@ -77,7 +78,11 @@ private:
     struct free_list : pace::detail::idle_cache
     {
         using idle_cache::watch;
-        std::array<T*, capacity> nodes{};
+        // Keep a short worker-local stack. Large flights can link more
+        // spare nodes through their raw storage, without a second allocation
+        // or a larger per-thread table. No T is alive while a node is here.
+        static constexpr auto slots = sizeof(T) < sizeof(T*) ? capacity : std::min<std::size_t>(capacity, 512);
+        std::array<T*, slots> nodes{};
         std::size_t count{};
 
         std::size_t cold{};
@@ -96,6 +101,36 @@ private:
             reduce(0);
         }
 
+        void push(T* storage) noexcept
+        {
+            if constexpr (capacity > slots)
+            {
+                if (count >= slots)
+                {
+                    std::memcpy(static_cast<void*>(storage), static_cast<const void*>(&nodes.back()), sizeof(T*));
+                    nodes.back() = storage;
+                    ++count;
+                    return;
+                }
+            }
+            nodes[count++] = storage;
+        }
+
+        T* pop() noexcept
+        {
+            --count;
+            if constexpr (capacity > slots)
+            {
+                if (count >= slots)
+                {
+                    auto* storage = nodes.back();
+                    std::memcpy(static_cast<void*>(&nodes.back()), static_cast<const void*>(storage), sizeof(T*));
+                    return storage;
+                }
+            }
+            return nodes[count];
+        }
+
         // Shrink by the minimum number of spare nodes across a whole
         // interval. Leave the working set in place even at high churn.
         static bool trim(idle_cache& entry) noexcept
@@ -110,7 +145,7 @@ private:
         {
             while (count > keep)
             {
-                std::allocator<T>{}.deallocate(nodes[--count], 1);
+                std::allocator<T>{}.deallocate(pop(), 1);
             }
         }
     };

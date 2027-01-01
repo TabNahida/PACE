@@ -2552,6 +2552,53 @@ TEST_CASE("QUIC short flights need no index and preserve holes until the last AC
     CHECK(history::retained_slots() == 0);
 }
 
+TEST_CASE("QUIC bursts recycle send nodes above the inline stack and trim them while a packet stays live")
+{
+    struct record
+    {
+        std::shared_ptr<unsigned> payload;
+    };
+
+    pace::detail::cache_maintenance worker{0ms};
+    core::send_allocator<record, 2048> cache;
+    auto payload = std::make_shared<unsigned>(37);
+    auto* pinned = std::construct_at(cache.allocate(1), payload);
+    const auto burst = [&](unsigned count)
+    {
+        std::vector<record*> records(count);
+        for (auto& packet : records)
+        {
+            packet = std::construct_at(cache.allocate(1), payload);
+        }
+        CHECK(payload.use_count() == count + 2);
+        for (auto* packet : records)
+        {
+            REQUIRE(packet->payload == payload);
+            std::destroy_at(packet);
+            cache.deallocate(packet, 1);
+        }
+        CHECK(payload.use_count() == 2);
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        burst(2050);
+        CHECK(cache.retained() == 2048);
+        CHECK(worker.poll_timeout(-1) == 0);
+        burst(1500);
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK(cache.retained() == 1500);
+        burst(17);
+        CHECK(worker.poll_timeout(-1) == 0);
+        CHECK(cache.retained() == 17);
+        CHECK(worker.poll_timeout(-1) == -1);
+        CHECK(cache.retained() == 0);
+        CHECK(*pinned->payload == 37);
+    }
+    std::destroy_at(pinned);
+    cache.deallocate(pinned, 1);
+    CHECK(payload.use_count() == 1);
+}
+
 TEST_CASE("QUIC widens only dense recovery indexes and releases them with a small tail still in flight")
 {
     using history = core::sent_history<unsigned>;
