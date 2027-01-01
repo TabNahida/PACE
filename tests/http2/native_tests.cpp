@@ -420,6 +420,36 @@ TEST_CASE("HPACK sizes Huffman-decoded strings to what they hold")
     }
 }
 
+TEST_CASE("HPACK owning fields survive growth and eviction while discarded inserts stay synchronized")
+{
+    hpack decoder(64);
+    const auto dropped = decoder.decode(hex("4001780179"), 34, 2, 1, false);
+    REQUIRE(dropped.error == hpack_error::none);
+    CHECK(dropped.fields.empty());
+    CHECK(dropped.list_size == 34);
+
+    // Index 62 is x: y. Grow beyond the small initial reservation, keep
+    // one never-indexed literal and evict x: y with user-agent: a.
+    const auto block = hex("be9090909090909090100178017a7a0161");
+    const auto many = decoder.decode(block, 591, 239, 11);
+    REQUIRE(many.error == hpack_error::none);
+    REQUIRE(many.fields.size() == 11);
+    CHECK(many.list_size == 591);
+    CHECK(many.fields[0].name == "x");
+    CHECK(many.fields[0].value == "y");
+    CHECK(many.fields[8].name == "accept-encoding");
+    CHECK(many.fields[9].value == "z");
+    CHECK(many.fields[9].never_index);
+    CHECK(many.fields[10].name == "user-agent");
+    const auto single = decoder.decode(hex("be"), 43, 11, 1);
+    REQUIRE(single.error == hpack_error::none);
+    REQUIRE(single.fields.size() == 1);
+    CHECK(single.fields[0].name == "user-agent");
+    CHECK(single.fields[0].value == "a");
+    CHECK(decoder.decode(hex("be82"), 1000, 1000, 1).error == hpack_error::header_limit);
+    CHECK(decoder.decode(hex("be82"), 1000, 1000, 1, false).error == hpack_error::header_limit);
+}
+
 TEST_CASE("HPACK borrows indexed fields within the exact section and decoder limits")
 {
     hpack decoder;
@@ -1246,6 +1276,39 @@ TEST_CASE("HTTP/2 pseudo-field lookup requires the full spelling before dispatch
     h2.events.respond = [&](auto&, std::int32_t stream_id) { dispatched = stream_id; };
     h2.receive(frame(wire::headers, 5, id, get_block));
     CHECK(dispatched == id);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("borrowed HPACK names follow eviction and new literal values retain their own validation")
+{
+    replaying_server h2;
+    std::int32_t id = 1;
+    std::int32_t delivered = 0;
+    h2.events.respond = [&](auto&, std::int32_t stream_id) { delivered = stream_id; };
+    const auto send = [&](std::string_view bytes, bool valid)
+    {
+        CAPTURE(bytes);
+        delivered = 0;
+        h2.receive(frame(wire::headers, 5, id, hex(bytes)));
+        CHECK(delivered == (valid ? id : 0));
+        CHECK(h2.send() == (valid ? std::string{} : frame(wire::rst_stream, 0, id, hex("00000001"))));
+        id += 2;
+    };
+
+    // A 64-byte table holds one of these fields. BE borrows the entire
+    // newest entry (62), while 0F 2F borrows just its name.
+    send("3f21828644022f78010178", true); // Insert :path /x.
+    send("8286be010178", true);
+    send("82860f2f022f79010178", true);
+    send("82860f2f0161010178", false); // Invalid path.
+    send("8286840101787a0161", true);  // Evict :path with user-agent.
+    send("828684010178be", true);
+    send("8286840101780f2f010d", false); // Invalid field value.
+    // A stream error still leaves the table synchronized. The indexed
+    // content-length is 1, but the new value 0 agrees with END_STREAM.
+    send("8286840101785c0131", false);
+    send("828684010178be", false);
+    send("8286840101780f2f0130", true);
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 

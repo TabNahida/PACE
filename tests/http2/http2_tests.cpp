@@ -2333,7 +2333,13 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                     // A smaller field list reuses storage after the two inline
                     // requests. An empty Accept precedes a regular Host.
                     const auto late = std::string("\x86\x83\x84\x0f\x04\x00\x0f\x17\x07", 9) + "another";
-                    const std::array<std::string_view, 6> blocks{rich, rich, host, host, late, basic_request};
+                    // A never-indexed authority forces full decoding. Check both a
+                    // single inline Host and a larger list retaining field order.
+                    const auto owned = std::string("\x86\x11\x07", 3) + "private" + std::string("\x84\x82", 2);
+                    const auto extra =
+                        owned + std::string("\x0f\x04\x03", 3) + "one" + std::string("\x0f\x04\x03", 3) + "two";
+                    const std::array<std::string_view, 8>
+                        blocks{rich, rich, host, host, late, basic_request, owned, extra};
                     unsigned id = 1;
                     for (const auto block : blocks)
                     {
@@ -2345,7 +2351,7 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                     co_await std::move(server);
                 }
             );
-            REQUIRE(requests.size() == 6);
+            REQUIRE(requests.size() == 8);
             for (std::size_t i = 0; i < 2; ++i)
             {
                 const auto& request = requests[i];
@@ -2371,8 +2377,19 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
             CHECK(requests[4].headers[0].value.empty());
             CHECK(requests[4].headers[1].name == "host");
             CHECK(requests[4].headers[1].value == "another");
-            REQUIRE(requests.back().headers.size() == 1);
-            CHECK(requests.back().headers.front().value == "localhost");
+            REQUIRE(requests[5].headers.size() == 1);
+            CHECK(requests[5].headers.front().value == "localhost");
+            for (const auto i : {6U, 7U})
+            {
+                CHECK(requests[i].method == "GET");
+                CHECK(requests[i].target == "/");
+                REQUIRE(requests[i].headers.size() == (i == 6 ? 1 : 3));
+                CHECK(requests[i].headers[0].name == "host");
+                CHECK(requests[i].headers[0].value == "private");
+                CHECK(requests[i].headers[0].never_index);
+            }
+            CHECK(requests[7].headers[1].value == "one");
+            CHECK(requests[7].headers[2].value == "two");
         }
     );
 }

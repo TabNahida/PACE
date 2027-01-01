@@ -893,14 +893,21 @@ struct engine_state
         send_header_block(id, encoder.encode(fields), flags);
     }
 
-    bool validate_fields(const auto& fields, stream& state, bool end_stream)
+    // The borrowed block supplies one classification for each view. The
+    // owning decoder passes ordinary strings and classifies them here.
+    template <std::size_t capacity = 0>
+    bool validate_fields(
+        const auto& fields,
+        stream& state,
+        bool end_stream,
+        const std::array<std::uint8_t, capacity>& kinds = {}
+    )
     {
         using namespace http::multiplex_fields;
         bool regular = false;
         std::string_view host;
-        static constexpr std::array<std::string_view, 6>
-            names{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
-        std::array<std::string_view, names.size()> values{};
+        std::array<std::string_view, hpack_name::pseudo.size()> values{};
+        std::size_t position = 0;
         std::uint32_t pseudo = 0;
         std::optional<std::uint64_t> length;
         std::optional<http::priority_parameters> requested_priority;
@@ -910,27 +917,10 @@ struct engine_state
             const auto& value = field.value;
             // The method, scheme, protocol, status and path each have
             // stricter grammars below, including the asterisk exception.
-            if (name.starts_with(':'))
+            const auto index = kinds.empty() ? hpack_name::classify(name) : kinds[position++];
+            if (index < values.size())
             {
-                if (regular || state.received_head)
-                {
-                    return false;
-                }
-                // Match complete, fixed-width names. Keeping the candidate set
-                // local allows each comparison to use its known length.
-                static constexpr auto pseudo_index = [](std::string_view key)
-                {
-                    for (std::size_t i = 0; i < names.size(); ++i)
-                    {
-                        if (key == names[i])
-                        {
-                            return i;
-                        }
-                    }
-                    return names.size();
-                };
-                const auto index = pseudo_index(name);
-                if (index == names.size() || (pseudo & (1U << index)) != 0)
+                if (regular || state.received_head || (pseudo & (1U << index)) != 0)
                 {
                     return false;
                 }
@@ -939,6 +929,14 @@ struct engine_state
                 continue;
             }
             regular = true;
+            if (index == hpack_name::regular)
+            {
+                if (!valid_field_value(value))
+                {
+                    return false;
+                }
+                continue;
+            }
             // For TE and Content-Length, an exact lowercase name and a
             // complete value parse also exclude controls and stray whitespace.
             if (name == "te")
@@ -978,12 +976,8 @@ struct engine_state
             {
                 requested_priority = http::parse_priority(value);
             }
-            // Common representation and client fields need no token scan
-            // after an exact match. Their values were still checked above.
-            else if (
-                name != "user-agent" && name != "content-type" && name != "accept-encoding"
-                && !valid_regular_field(name, value)
-            )
+            // An unknown pseudo-field also fails the regular field name grammar.
+            else if (!valid_regular_field(name, value))
             {
                 return false;
             }
@@ -1831,7 +1825,7 @@ private:
             return false;
         }
         auto fields = std::span(views.entries).first(views.count);
-        if (!validate_fields(fields, state, ended))
+        if (!validate_fields(fields, state, ended, views.kinds))
         {
             reset(pending.head.stream_id, protocol_error);
             return true;

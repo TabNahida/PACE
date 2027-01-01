@@ -1058,17 +1058,6 @@ struct session
     {
         static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
         auto& request = state.request();
-        // Exactly method, path and scheme have separate slots. Validation
-        // requires at least one other field (:authority or a regular Host).
-        // Set up contiguous destinations once, including the inline slot.
-        if (fields.size() == 4)
-        {
-            request.headers.push_back({});
-        }
-        else
-        {
-            http::detail::idle_headers::local().take(request.headers, fields.size() - 3);
-        }
         auto* next = request.headers.begin();
         const auto append = [&](std::string_view name, std::string_view value)
         {
@@ -1117,6 +1106,41 @@ struct session
         }
     }
 
+    // Move owned fields into the same request slots. This keeps the
+    // decoder's growth capacity out of long-lived requests. Pseudo-fields
+    // form a prefix, with any :authority becoming the first Host.
+    static void take_request_fields(wire::stream& state, http::header_map& fields)
+    {
+        auto& request = state.request();
+        auto* next = request.headers.begin();
+        auto* first = fields.begin();
+        auto* const end = fields.end();
+        while (first != end && first->name.starts_with(':'))
+        {
+            auto& field = *first++;
+            switch (field.name[1])
+            {
+                case 'm':
+                    request.method = std::move(field.value);
+                    break;
+                case 'p':
+                    request.target = std::move(field.value);
+                    break;
+                case 's':
+                    state.authority_default_port = field.value == "https" ? 443 : field.value == "http" ? 80 : 0;
+                    break;
+                case 'a':
+                    state.authority_index = 0;
+                    field.name = "host";
+                    *next++ = std::move(field);
+                    break;
+                default:
+                    throw std::logic_error("unexpected validated HTTP/2 pseudo-header");
+            }
+        }
+        std::move(first, end, next);
+    }
+
     // Decoded fields, or with HPACK's borrowed views a request's fields.
     template <class Fields>
     void on_fields(int32_t id, wire::stream& state, Fields& decoded, std::size_t list_size)
@@ -1133,19 +1157,29 @@ struct session
         }
         state.header_bytes += list_size;
         state.header_fields += decoded.size();
-        if constexpr (std::same_as<Fields, std::span<indexed_field>>)
+        if (server && !state.trailer_block && !state.connect_request)
         {
-            if (server && !state.trailer_block && !state.connect_request)
+            auto& headers = state.request().headers;
+            // Exactly method, path and scheme have separate slots. Validation
+            // requires at least one other field (:authority or a regular Host).
+            // Set up contiguous destinations once, including the inline slot.
+            if (decoded.size() == 4)
+            {
+                headers.push_back({});
+            }
+            else
+            {
+                http::detail::idle_headers::local().take(headers, decoded.size() - 3);
+            }
+            if constexpr (std::same_as<Fields, std::span<indexed_field>>)
             {
                 copy_request_views(state, decoded);
-                return;
             }
-        }
-        if (server && !state.trailer_block && !state.connect_request && decoded.size() > 4)
-        {
-            // The validated method, scheme and path have their own slots.
-            // An authority, if present, becomes a regular Host field.
-            state.request().headers.reserve(decoded.size() - 3);
+            else
+            {
+                take_request_fields(state, decoded);
+            }
+            return;
         }
         for (auto& field : decoded)
         {

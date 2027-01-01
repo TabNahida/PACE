@@ -35,10 +35,50 @@ struct indexed_field
     bool operator==(const indexed_field&) const = default;
 };
 
+// Exact HPACK names can be classified with the table entry. Their values,
+// ordering and use in each field section still need independent validation.
+struct hpack_name
+{
+    static constexpr std::array<std::string_view, 6>
+        pseudo{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
+    static constexpr std::uint8_t regular = pseudo.size();
+    static constexpr std::uint8_t other = regular + 1;
+
+    static constexpr std::uint8_t classify(std::string_view name)
+    {
+        if (name.starts_with(':'))
+        {
+            for (std::size_t i = 0; i < pseudo.size(); ++i)
+            {
+                if (name == pseudo[i])
+                {
+                    return static_cast<std::uint8_t>(i);
+                }
+            }
+        }
+        else if (name == "user-agent" || name == "content-type" || name == "accept-encoding")
+        {
+            return regular;
+        }
+        return other;
+    }
+};
+
+template <class Text>
+struct hpack_entry
+{
+    Text name;
+    Text value;
+    std::uint8_t kind = hpack_name::classify(name);
+};
+
 // Views remain valid until the decoder table or the literal storage changes.
 struct hpack_field_block
 {
-    std::array<indexed_field, 16> entries;
+    static constexpr std::size_t capacity = 16;
+    std::array<indexed_field, capacity> entries;
+    // Parallel to entries. Keep each pair of views at its original size.
+    std::array<std::uint8_t, capacity> kinds{};
     std::string literals;
     std::size_t count = 0;
     std::size_t list_size = 0;
@@ -99,8 +139,16 @@ public:
     std::string encode(const http::header_map& fields, hpack_indices& hints);
 
 private:
+    template <bool multiple>
+    hpack_result decode_fields(
+        std::string_view input,
+        std::size_t list_limit,
+        std::size_t decoded_limit,
+        std::size_t field_limit,
+        bool keep_single = false
+    );
     std::string encode_fields(const http::header_map& fields, bool index_date, hpack_indices* hints = nullptr);
-    std::optional<indexed_field> lookup(std::size_t index) const;
+    std::optional<indexed_field> lookup(std::size_t index, std::uint8_t* kind = nullptr) const;
     void resize(std::size_t capacity);
 
     struct field_hash
@@ -110,7 +158,7 @@ private:
 
     void evict();
     void insert(const http::header_field& field, bool encoding = false);
-    std::deque<http::header_field> entries_;
+    std::deque<hpack_entry<std::string>> entries_;
     std::unordered_map<indexed_field, std::size_t, field_hash> encoded_entries_;
     std::size_t inserted_ = 0;
     std::uint64_t revision_ = 0;

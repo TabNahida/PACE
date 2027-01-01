@@ -1,26 +1,22 @@
 #include "http2/hpack.hpp"
 
 #include "http/field_compression.hpp"
+#include "http/header_storage.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <vector>
 
 namespace pace::http2
 {
 namespace
 {
-// The static table and Huffman code assignments are specified in RFC 7541, Appendices A and B.
-struct static_field
-{
-    std::string_view name;
-    std::string_view value;
-};
-
 constexpr std::size_t minimum_date_table = 512;
 
-constexpr std::array<static_field, 62> static_table{{
+// The static table is specified in RFC 7541, Appendix A.
+constexpr std::array<hpack_entry<std::string_view>, 62> static_table{{
     {},
     {":authority", ""},
     {":method", "GET"},
@@ -254,7 +250,7 @@ bool read_literal_view(
     return true;
 }
 
-std::size_t field_size(const http::header_field& field)
+std::size_t field_size(const auto& field)
 {
     return field.name.size() + field.value.size() + 32;
 }
@@ -333,7 +329,7 @@ void hpack::insert(const http::header_field& field, bool encoding)
     {
         evict();
     }
-    entries_.push_front(field);
+    entries_.emplace_front(field.name, field.value);
     if (encoding)
     {
         ++revision_;
@@ -343,21 +339,28 @@ void hpack::insert(const http::header_field& field, bool encoding)
     size_ += bytes;
 }
 
-std::optional<indexed_field> hpack::lookup(std::size_t index) const
+std::optional<indexed_field> hpack::lookup(std::size_t index, std::uint8_t* kind) const
 {
     if (index == 0)
     {
         return {};
     }
+    const auto borrow = [kind](const auto& field)
+    {
+        if (kind)
+        {
+            *kind = field.kind;
+        }
+        return indexed_field{field.name, field.value};
+    };
     if (index < static_table.size())
     {
-        const auto [name, value] = static_table[index];
-        return indexed_field{name, value};
+        return borrow(static_table[index]);
     }
     index -= static_table.size();
     if (index < entries_.size())
     {
-        return indexed_field{entries_[index].name, entries_[index].value};
+        return borrow(entries_[index]);
     }
     return {};
 }
@@ -394,7 +397,7 @@ bool hpack::decode_views(
         // A fully indexed field usually fits into the seven-bit prefix.
         if (indexed && first != 0xff)
         {
-            const auto item = lookup(first & 127U);
+            const auto item = lookup(first & 127U, &block.kinds[count]);
             if (!item)
             {
                 return false;
@@ -410,7 +413,7 @@ bool hpack::decode_views(
                 return false;
             }
             const auto index = read_integer(input, indexed ? 7 : 4);
-            const auto item = index ? lookup(*index) : std::nullopt;
+            const auto item = index ? lookup(*index, &block.kinds[count]) : std::nullopt;
             if (!item || item->name.size() > limit)
             {
                 return false;
@@ -443,14 +446,37 @@ hpack_result hpack::decode(
     bool keep_fields
 )
 {
+    // Each field takes at least one byte. Decode into a vector only when
+    // multiple retained fields are possible. Discarded sections still
+    // process dynamic table inserts and check all limits.
+    if (keep_fields && input.size() > 1 && field_limit > 1)
+    {
+        return decode_fields<true>(input, list_limit, decoded_limit, field_limit);
+    }
+    return decode_fields<false>(input, list_limit, decoded_limit, field_limit, keep_fields);
+}
+
+template <bool multiple>
+hpack_result hpack::decode_fields(
+    std::string_view input,
+    std::size_t list_limit,
+    std::size_t decoded_limit,
+    std::size_t field_limit,
+    bool keep_single
+)
+{
+    const bool keep_fields = multiple || keep_single;
     hpack_result result;
     if (require_update_ && (input.empty() || (static_cast<unsigned char>(input.front()) & 224) != 32))
     {
         return {{}, hpack_error::invalid_encoding};
     }
-    if (keep_fields)
+    // Decode straight into the final vector. A dynamic table insertion
+    // can evict the source of either string, so copy before inserting.
+    std::vector<http::header_field> owned;
+    if constexpr (multiple)
     {
-        result.fields.reserve(std::min({input.size(), field_limit, std::size_t{8}}));
+        owned.reserve(std::min({input.size(), field_limit, std::size_t{8}}));
     }
     std::size_t field_count = 0;
     while (!input.empty())
@@ -481,7 +507,8 @@ hpack_result hpack::decode(
         {
             return {{}, hpack_error::invalid_encoding};
         }
-        http::header_field field;
+        http::header_field single;
+        auto& field = multiple ? owned.emplace_back() : single;
         field.never_index = !indexed && !insert_field && (first & 16) != 0;
         // Discarded sections still validate every representation and update the dynamic table.
         const bool materialize = keep_fields || insert_field;
@@ -501,14 +528,14 @@ hpack_result hpack::decode(
             }
             if (materialize)
             {
-                field.name.assign(entry->name);
+                field.name.append(entry->name);
             }
             if (indexed)
             {
                 value_size = entry->value.size();
                 if (keep_fields)
                 {
-                    field.value.assign(entry->value);
+                    field.value.append(entry->value);
                 }
             }
         }
@@ -536,10 +563,14 @@ hpack_result hpack::decode(
         list_limit -= decoded;
         decoded_limit -= decoded;
         result.list_size += decoded + 32;
-        if (keep_fields)
+        if (!multiple && keep_single)
         {
-            result.fields.push_back(std::move(field));
+            result.fields.push_back(std::move(single));
         }
+    }
+    if constexpr (multiple)
+    {
+        http::detail::header_storage::take(result.fields, owned);
     }
     return result;
 }
