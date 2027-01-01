@@ -197,19 +197,25 @@ struct field_view
     }
 };
 
-field_view parse_field(std::string_view line)
+// The first byte outside the token must be the specified delimiter.
+// Check both in one pass, including whitespace before a field colon.
+std::size_t token_end(std::string_view line, char delimiter)
 {
-    // A colon terminates the name but is never a token character.
-    // Find it while checking the token, including whitespace before ':'.
-    std::size_t colon = 0;
-    while (colon < line.size() && token_char(line[colon]))
+    std::size_t end = 0;
+    while (end < line.size() && token_char(line[end]))
     {
-        ++colon;
+        ++end;
     }
-    if (!colon || colon == line.size() || line[colon] != ':')
+    if (!end || end == line.size() || line[end] != delimiter)
     {
         throw parse_failure{400};
     }
+    return end;
+}
+
+field_view parse_field(std::string_view line)
+{
+    const auto colon = token_end(line, ':');
     const auto name = line.substr(0, colon);
     const auto value = trim(line.substr(colon + 1));
     if (!valid_value(value))
@@ -1464,6 +1470,38 @@ struct direct_routes
     }
 };
 
+// A single-entry hint for requests outside a pipeline. The worker keeps
+// neither a request nor a handler alive. Both borrowed strings come from
+// the immutable table, and resolve rechecks the current method and path.
+struct recent_route
+{
+    using base = http::detail::handler_base;
+    direct_routes routes;
+    std::weak_ptr<const base> owner;
+
+    static const base* resolve(const handler& target, request& message, response& immediate, base::route_hint* batch)
+    {
+        if (batch)
+        {
+            return http::detail::handler_access::resolve(target, message, immediate, batch);
+        }
+
+        static thread_local recent_route last;
+        if (last.routes.hint.router && last.owner.expired())
+        {
+            // The next table could occupy the same address.
+            last.routes.clear();
+        }
+        const auto* previous = last.routes.hint.router;
+        const auto* chosen = http::detail::handler_access::resolve(target, message, immediate, &last.routes.hint);
+        if (last.routes.hint.router && last.routes.hint.router != previous)
+        {
+            last.owner = last.routes.hint.router->weak_from_this();
+        }
+        return chosen;
+    }
+};
+
 void assign_field(header_field& slot, field_view field)
 {
     slot.name.assign(field.name);
@@ -1628,9 +1666,9 @@ void parse_request_head(
         pending.consume(received);
         return;
     }
-    const auto line_end = head.find("\r\n");
+    const auto line_end = header_scan::find_crlf(head);
     const auto first = head.substr(0, line_end);
-    const auto space1 = first.find(' ');
+    const auto space1 = token_end(first, ' ');
     // The version suffix locates the last separator without rescanning the
     // target. Its mandatory byte validation below also rejects any extra SP.
     constexpr std::string_view suffix = " HTTP/1.1";
@@ -1642,7 +1680,7 @@ void parse_request_head(
     }
     const auto method = first.substr(0, space1);
     const auto target = first.substr(space1 + 1, space2 - space1 - 1);
-    if (!valid_token(method) || !header_scan::valid_target(target))
+    if (!header_scan::valid_target(target))
     {
         throw parse_failure{400};
     }
@@ -4871,7 +4909,7 @@ struct server_session
                         // A body read can flush the batch. Do not borrow its
                         // route hint until all request bytes are accounted for.
                         auto* hint = batch ? batch->previous.route(repeated) : nullptr;
-                        const auto* chosen = http::detail::handler_access::resolve(target, message, outgoing, hint);
+                        const auto* chosen = recent_route::resolve(target, message, outgoing, hint);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
                             cancellation.throw_if_cancelled();

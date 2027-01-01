@@ -4611,6 +4611,69 @@ TEST_CASE("HTTP/1 identical pipeline heads keep copied and moved uploads indepen
     );
 }
 
+TEST_CASE("HTTP/1 independent requests recheck the owning table and follow published routes")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router live({.dynamic = true});
+            const auto dynamic = pace::http::make_handler(live);
+            for (const bool update : {false, true})
+            {
+                for (int generation = 0; generation < 3; ++generation)
+                {
+                    std::weak_ptr<std::string> callback;
+                    {
+                        pace::http::router routes;
+                        const auto name = std::make_shared<std::string>("table-" + std::to_string(generation));
+                        callback = name;
+                        routes.get(
+                            "/orders",
+                            [name](const request& req)
+                            { return pace::http::text(*name + req.target + std::string(req.header("X-Tag"))); }
+                        );
+                        routes.get(
+                            "/orders/:id",
+                            [](const request& req)
+                            { return pace::http::text("item-" + std::string(req.path_param("id"))); }
+                        );
+                        if (update)
+                        {
+                            live.publish(routes);
+                        }
+                        const auto handle = update ? dynamic : pace::http::make_handler(std::move(routes));
+                        for (const auto* suffix : {"?a", "?b", "/42", "?c"})
+                        {
+                            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                            auto server = co_await listener.accept();
+                            std::string input = "GET /orders";
+                            input.append(suffix).append(" HTTP/1.1\r\nHost: test\r\nX-Tag: ").append(suffix);
+                            input.append("\r\nConnection: close\r\n\r\n");
+                            co_await pace::http1::serve_connection(
+                                std::move(server),
+                                handle,
+                                {},
+                                pace::as_bytes(input)
+                            );
+                            const auto wire = co_await read_to_end(client);
+                            const auto body = *suffix == '/' ? "item-42" : *name + "/orders" + suffix + suffix;
+                            require(
+                                wire.ends_with("\r\n\r\n" + body),
+                                "wrong callback, capture, query or request field"
+                            );
+                        }
+                    }
+                    if (!update)
+                    {
+                        require(callback.expired(), "worker kept a retired static handler alive");
+                    }
+                }
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 buffered routing checks each method and path and resets derived request state")
 {
     run_test(
