@@ -1159,11 +1159,11 @@ struct engine_state
                && (state.data_finished || (send_window > 0 && state.send_window > 0));
     }
 
-    stream_table::iterator choose_data()
+    stream_table::iterator choose_data(stream_table::iterator first)
     {
         const bool give_turn = data_bytes - last_fair_service >= service_interval;
         auto chosen = streams.end();
-        for (auto it = streams.begin(); it != streams.end(); ++it)
+        for (auto it = first; it != streams.end(); ++it)
         {
             const auto& item = it->second;
             // Local HEADERS are sent in ID order. The remaining client streams
@@ -1359,7 +1359,8 @@ struct engine_state
             return true;
         }
         return !failed
-               && ((!local_requests.empty() && active_local < peer_concurrency) || choose_data() != streams.end());
+               && ((!local_requests.empty() && active_local < peer_concurrency)
+                   || choose_data(streams.begin()) != streams.end());
     }
 
     void check_timeout(clock::time_point at)
@@ -2465,9 +2466,26 @@ private:
         const bool can_extend = batch && batch->fit_data_to_write && batch->synchronous_write
                                 && batch->inline_limit >= 2 * batch_size
                                 && bounds.max_queued_output_bytes >= 2 * batch_size;
+        // Only peer input can restore stream credit for buffered DATA.
+        // Keep the last blocked node as the anchor while its successors
+        // retire, then discard the hint before the next receive.
+        auto blocked = streams.end();
+        if (server && !failed && queued.size() + gathered_bytes < budget)
+        {
+            for (auto it = streams.begin(); it != streams.end(); ++it)
+            {
+                const auto& item = it->second;
+                if (item.send_window > 0 || item.data_finished || item.deferred || item.body.buffered.empty())
+                {
+                    break;
+                }
+                blocked = it;
+                starved = true;
+            }
+        }
         while (!failed && queued.size() + gathered_bytes < budget)
         {
-            const auto it = choose_data();
+            const auto it = choose_data(blocked == streams.end() ? streams.begin() : std::next(blocked));
             if (it == streams.end())
             {
                 break;

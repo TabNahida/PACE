@@ -2580,6 +2580,37 @@ TEST_CASE("HTTP/2 sends a paused slice once and continues a ready sibling in the
     CHECK(h2.engine.open_streams().empty());
 }
 
+TEST_CASE("HTTP/2 revisits a blocked DATA prefix after resets, stream credit and SETTINGS")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000000")));
+    const auto grant = [](std::int32_t id) { return frame(wire::window_update, 0, id, hex("00000002")); };
+    const auto done = [](std::int32_t id) { return frame(wire::data, wire::flag_end_stream, id, "ok"); };
+    std::string expected = frame(wire::settings, wire::flag_ack, 0);
+    for (int id = 1; id <= 15; id += 2)
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = "ok"});
+        expected += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+    }
+    h2.receive(grant(9) + grant(11) + grant(13) + grant(15));
+    REQUIRE(h2.send() == expected + done(9) + done(11) + done(13) + done(15));
+    CHECK(h2.engine.credit_starved());
+    CHECK_FALSE(h2.engine.want_write());
+    // The last blocked stream disappears. Credit for an earlier one
+    // must be observed even if a later peer reset changed the list.
+    h2.receive(frame(wire::rst_stream, 0, 7, hex("00000008")) + grant(3));
+    CHECK(h2.engine.want_write());
+    REQUIRE(h2.send() == done(3));
+    CHECK(h2.engine.credit_starved());
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000002")));
+    REQUIRE(h2.send() == frame(wire::settings, wire::flag_ack, 0) + done(1) + done(5));
+    CHECK(h2.engine.open_streams().empty());
+    CHECK_FALSE(h2.engine.credit_starved());
+    CHECK(h2.engine.connection_send_window() == wire::initial_window - 14);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 a deferred provider leaves the fair turn to the next waiting stream")
 {
     server h2;
