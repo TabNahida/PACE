@@ -963,6 +963,8 @@ struct frame_context
     std::optional<wire::path_challenge_frame> challenge{};
     // The packet carried IMMEDIATE_ACK.
     bool immediate_ack{};
+    // A complete response FIN may allow the peer to return stream credit.
+    bool credit_fin{};
     // A PING is the only ack-eliciting frame seen so far, if any.
     bool probe_only = true;
 
@@ -2145,6 +2147,8 @@ struct connection_state
     bool version_locked{}, peer_validated{};
     // Only socket workers can donate empty stream windows after a burst.
     bool reuse_stream_windows{};
+    // One opportunity to return a FIN ACK for each reported bidirectional limit.
+    bool awaiting_bidi_credit{};
     std::optional<wire::protection> original_rx;
     stream_index<stream_buffer> streams;
     // Out-of-order STREAM fragments held across all streams. 8192 fragments cost under 1 MB of overhead per
@@ -2462,7 +2466,8 @@ struct connection_state
     std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool defer_announcement = false);
     std::shared_ptr<stream_buffer> new_stream(stream_type);
     // STREAM data, or with `reset` a RESET_STREAM whose final size is `offset`.
-    void receive_stream(
+    // True for a complete response when our next bidirectional opener is waiting for credit.
+    bool receive_stream(
         std::uint64_t id,
         std::uint64_t offset,
         bytes data,

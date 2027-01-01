@@ -260,6 +260,10 @@ std::shared_ptr<stream_buffer> connection_state::new_stream(stream_type type)
         {
             enqueue(kind::application, wire::encode(wire::streams_blocked_frame{limit, uni}));
             streams_blocked_at[uni] = limit;
+            if (!uni)
+            {
+                awaiting_bidi_credit = true;
+            }
         }
         return {};
     }
@@ -267,7 +271,7 @@ std::shared_ptr<stream_buffer> connection_state::new_stream(stream_type type)
     return stream_for(id, true);
 }
 
-void connection_state::receive_stream(
+bool connection_state::receive_stream(
     std::uint64_t id,
     std::uint64_t offset,
     bytes data,
@@ -346,8 +350,12 @@ void connection_state::receive_stream(
     if (s->reset || s->receive_reset || s->read_stopped || s->released)
     {
         consumed(*s, s->highest - s->window.consumed);
-        return;
+        return false;
     }
+    // Only the last stream under this limit needs help. Let earlier
+    // replies aggregate their ACKs with the rest of a busy receive batch.
+    const bool complete = fin && awaiting_bidi_credit && ours && id / 4 + 1 == remote.max_bidi && s->finish
+                          && !s->send_reset && !s->reset_at;
     auto& fragments = s->fragments;
     if (offset == fragments.next && fragments.parts.empty() && !data.empty() && *stream_fragments < fragments.limit)
     {
@@ -374,7 +382,7 @@ void connection_state::receive_stream(
             s->push_ready(buffer(data.begin(), data.end()));
         }
         fragments.next = end;
-        return;
+        return complete;
     }
     // Keep a shared reference only once the assembler may hold a gap.
     // Contiguous streams still check the same connection-wide limit above.
@@ -387,6 +395,7 @@ void connection_state::receive_stream(
     {
         s->push_ready(std::move(part));
     }
+    return complete && fragments.next == end;
 }
 
 void connection_state::consumed(stream_buffer& s, std::uint64_t n)

@@ -9891,6 +9891,171 @@ std::uint64_t error_code(const std::exception_ptr& failure)
     }
 }
 
+TEST_CASE("QUIC promptly acknowledges a complete response once per blocked bidirectional stream limit")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    short_header_peer peer(test);
+    c.confirmed = c.queued = true;
+    c.key(kind::initial).tx.reset();
+    c.key(kind::handshake).tx.reset();
+    c.pmtu.state = mtu_discovery::phase::complete;
+    c.pmtu.due = never;
+    c.remote.max_bidi = 1;
+    c.remote.bidi_remote = c.remote.max_data = stream_window;
+    auto& space = c.space(kind::application);
+    const auto open = [&](bool finish = true)
+    {
+        auto stream = c.new_stream(quic::stream_type::bidirectional);
+        REQUIRE(stream);
+        c.send_stream(stream, pace::as_bytes("question"), finish);
+    };
+    const auto block = [&]
+    {
+        REQUIRE_FALSE(c.new_stream(quic::stream_type::bidirectional));
+        const auto count = space.pending.size();
+        REQUIRE_FALSE(c.new_stream(quic::stream_type::bidirectional));
+        CHECK(space.pending.size() == count);
+    };
+    const auto flush = [&]
+    {
+        c.next_send = {};
+        c.flush<false>();
+        REQUIRE(space.pending.empty());
+    };
+    const auto reply = wire::encode(wire::stream_frame{0, 0, pace::as_bytes("ok"), true});
+    const auto credit = control({0x12, 2});
+    const auto delayed = [&]
+    {
+        REQUIRE(c.open);
+        CHECK(space.ack_at == space.largest_time + c.ack_rate.max_delay);
+    };
+    const auto stalled = [&]
+    {
+        open();
+        block();
+        flush();
+    };
+    SUBCASE("zero credit still reports each limit once")
+    {
+        c.remote.max_bidi = 0;
+        block();
+        REQUIRE(space.pending.size() == 1);
+        flush();
+        block();
+        CHECK(space.pending.empty());
+    }
+    SUBCASE("a blocked unidirectional opener cannot hurry responses")
+    {
+        open();
+        c.remote.max_uni = 0;
+        REQUIRE_FALSE(c.new_stream(quic::stream_type::unidirectional));
+        flush();
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("no blocked opener keeps the negotiated delay")
+    {
+        open();
+        flush();
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("a pending control frame can carry feedback")
+    {
+        stalled();
+        test.pending(kind::application, 1);
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("a response cannot release credit while its request is unfinished")
+    {
+        open(false);
+        block();
+        flush();
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("earlier replies in a busy stream batch keep the normal ACK budget")
+    {
+        c.remote.max_bidi = 2;
+        open();
+        stalled();
+        peer.deliver(reply);
+        delayed();
+        CHECK(c.awaiting_bidi_credit);
+        peer.deliver(wire::encode(wire::stream_frame{4, 0, pace::as_bytes("ok"), true}));
+        CHECK(space.ack_at == space.largest_time);
+        CHECK_FALSE(c.awaiting_bidi_credit);
+    }
+    SUBCASE("the same blocked limit does not hurry retransmitted FINs")
+    {
+        stalled();
+        peer.deliver(reply);
+        REQUIRE(space.ack_at == space.largest_time);
+        flush();
+        CHECK(space.ack_at == never);
+        block();
+        CHECK(space.pending.empty());
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("another blocked limit permits fresh feedback")
+    {
+        stalled();
+        peer.deliver(reply);
+        REQUIRE(space.ack_at == space.largest_time);
+        flush();
+        peer.deliver(credit);
+        open();
+        block();
+        flush();
+        peer.deliver(wire::encode(wire::stream_frame{4, 0, pace::as_bytes("ok"), true}));
+        CHECK(space.ack_at == space.largest_time);
+    }
+    SUBCASE("the peer already returned credit after FIN in the same packet")
+    {
+        stalled();
+        auto payload = reply;
+        wire::append(payload, credit);
+        peer.deliver(payload);
+        CHECK(c.remote.max_bidi == 2);
+        delayed();
+    }
+    SUBCASE("the peer already returned credit before FIN in the same packet")
+    {
+        stalled();
+        auto payload = credit;
+        wire::append(payload, reply);
+        peer.deliver(payload);
+        delayed();
+    }
+    SUBCASE("negotiated ACK frequency including sequence zero takes priority")
+    {
+        stalled();
+        c.ack_rate.received_sequence = 0;
+        c.ack_rate.threshold = 4;
+        peer.deliver(reply);
+        delayed();
+    }
+    SUBCASE("the response still has a gap")
+    {
+        stalled();
+        peer.deliver(wire::encode(wire::stream_frame{0, 5, pace::as_bytes("tail"), true}));
+        delayed();
+    }
+    SUBCASE("the peer opened its own stream")
+    {
+        stalled();
+        c.local.max_bidi = 1;
+        peer.deliver(wire::encode(wire::stream_frame{1, 0, pace::as_bytes("peer"), true}));
+        delayed();
+    }
+    CHECK(c.open);
+}
+
 TEST_CASE("QUIC answers fresh delivery probes at a drained send queue without starting ACK loops")
 {
     using namespace quic::detail;

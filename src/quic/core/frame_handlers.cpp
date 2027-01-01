@@ -135,9 +135,21 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
         // delivered bytes so repeated probes cannot force an ACK for every packet.
         const bool late_probe = context.probe_only && level == kind::application && delivered != delivered_before
                                 && s.pending.empty() && confirmed && !ack_rate.received_sequence && !multipath();
+        // A blocked opener may have sent STREAMS_BLOCKED with its last
+        // request. The next request cannot carry an ACK if the peer waits
+        // for that ACK to grant MAX_STREAMS. Recheck after all frames,
+        // including any new credit in this packet, and hurry at most one
+        // response per reported limit.
+        const bool credit_fin = context.credit_fin && awaiting_bidi_credit && streams_blocked_at[0] == remote.max_bidi
+                                && level == kind::application && s.pending.empty() && confirmed
+                                && !ack_rate.received_sequence && !multipath();
+        if (credit_fin)
+        {
+            awaiting_bidi_credit = false;
+        }
         const bool immediate =
             level == kind::initial || level == kind::handshake
-            || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack || late_probe);
+            || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack || late_probe || credit_fin);
         s.ack_at = std::min(s.ack_at, immediate ? now : now + ack_rate.max_delay);
     }
 }
@@ -294,7 +306,7 @@ void connection_state::on_frame(frame_context& context, const wire::stream_frame
 {
     if (!stream_closed(frame.stream_id))
     {
-        receive_stream(
+        context.credit_fin |= receive_stream(
             frame.stream_id,
             frame.offset,
             frame.data,
@@ -335,6 +347,10 @@ void connection_state::on_frame(frame_context&, const wire::max_streams_frame& f
         throw wire::error(7, "excessive MAX_STREAMS");
     }
     auto& limit = frame.unidirectional ? remote.max_uni : remote.max_bidi;
+    if (!frame.unidirectional && frame.maximum > limit)
+    {
+        awaiting_bidi_credit = false;
+    }
     limit = std::max(limit, frame.maximum);
 }
 
