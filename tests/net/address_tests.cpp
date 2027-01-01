@@ -24,6 +24,38 @@ TEST_CASE("numeric address round trips and explicit unmapping")
     CHECK_FALSE(ip_address::parse(std::string_view("::1\0x", 5)));
 }
 
+TEST_CASE("dotted decimal reads exactly four octets from a non-terminated address view")
+{
+    for (unsigned n = 0; n < 256; ++n)
+    {
+        const auto part = std::to_string(n);
+        std::string input("tcp://");
+        input.append(part).append(".0.255.").append(part).append(":8080");
+        const auto view = std::string_view(input).substr(6, input.size() - 11);
+        const auto parsed = ip_address::parse(view);
+        if (!parsed)
+        {
+            FAIL("missing IPv4 result for ", view);
+            return;
+        }
+        const auto bytes = parsed->bytes();
+        REQUIRE(bytes.size() == 4);
+        CHECK(bytes[0] == n);
+        CHECK(bytes[1] == 0);
+        CHECK(bytes[2] == 255);
+        CHECK(bytes[3] == n);
+    }
+    for (const auto* invalid : {"1.2.3.4.", "1.2.3.4x", "1.2.3.4.5", "0.1..22", "255.256.2.3", "1000.1.2.3", "1.2.3."})
+    {
+        CHECK_FALSE(ip_address::parse(invalid));
+    }
+    CHECK_FALSE(ip_address::parse(std::string_view("1.2.3.4\0x", 9)));
+    const auto broadcast = ip_address::parse("255.255.255.255");
+    CHECK((broadcast && broadcast->to_string() == "255.255.255.255"));
+    const auto mixed = ip_address::parse("1::ffff:1.2.3.4");
+    CHECK((mixed && mixed->bytes().size() == 16));
+}
+
 TEST_CASE("network-order octets produce owned addresses and preserve mapped IPv6")
 {
     std::array<std::uint8_t, 4> source{192, 0, 2, 37};

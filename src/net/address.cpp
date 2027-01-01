@@ -10,6 +10,44 @@ namespace pace::net
 {
 namespace
 {
+// Parse the unambiguous dotted-decimal form directly from the view.
+// Leave other spellings, including IPv6 with an IPv4 tail, to inet_pton.
+bool dotted_decimal(std::string_view text, std::array<std::uint8_t, 4>& octets) noexcept
+{
+    const auto* p = text.data();
+    const auto* end = p + text.size();
+    for (auto& octet : octets)
+    {
+        if (p != text.data())
+        {
+            if (p == end || *p != '.')
+            {
+                return false;
+            }
+            ++p;
+        }
+        if (p == end || *p < '0' || *p > '9')
+        {
+            return false;
+        }
+        auto value = static_cast<unsigned>(*p++ - '0');
+        if (value && p != end && *p >= '0' && *p <= '9')
+        {
+            value = value * 10 + static_cast<unsigned>(*p++ - '0');
+            if (p != end && *p >= '0' && *p <= '9')
+            {
+                value = value * 10 + static_cast<unsigned>(*p++ - '0');
+                if (value > 255)
+                {
+                    return false;
+                }
+            }
+        }
+        octet = static_cast<std::uint8_t>(value);
+    }
+    return p == end;
+}
+
 bool decimal(std::string_view text, unsigned& value)
 {
     if (text.empty())
@@ -65,6 +103,14 @@ bool hostname(std::string_view text)
 
 std::optional<ip_address> ip_address::parse(std::string_view text)
 {
+    std::array<std::uint8_t, 4> octets{};
+    if (text.size() >= 7 && text.size() <= 15 && dotted_decimal(text, octets))
+    {
+        initialize_sockets();
+        ip_address address;
+        std::copy(octets.begin(), octets.end(), address.bytes_.begin());
+        return address;
+    }
     if (text.empty() || text.size() >= INET6_ADDRSTRLEN || text.find('\0') != std::string_view::npos
         || text.find('%') != std::string_view::npos)
     {
