@@ -2128,6 +2128,56 @@ TEST_CASE("socket close cancels pending read")
     run_test(close_pending_read);
 }
 
+TEST_CASE("backpressured TCP sends resume with the exact unwritten suffix")
+{
+    using namespace pace;
+    auto exercise = [](io_context& io) -> task<void>
+    {
+        auto listener = tcp::listen(io, {"127.0.0.1", 0});
+        auto writer = co_await tcp::connect(listener.local_endpoint());
+        auto reader = co_await listener.accept();
+        const int size = 4096;
+        require(
+            ::setsockopt(
+                writer.native_handle(),
+                SOL_SOCKET,
+                SO_SNDBUF,
+                reinterpret_cast<const char*>(&size),
+                sizeof(size)
+            ) == 0,
+            "SO_SNDBUF"
+        );
+        // Cross the write quantum with an unaligned tail, then send another
+        // block through the result overload to exercise rearming on this fd.
+        constexpr std::size_t tail = 65537;
+        std::string data(1024 * 1024 + 257 + tail, '\0');
+        for (std::size_t i = 0; i < data.size(); ++i)
+        {
+            data[i] = static_cast<char>(i % 251);
+        }
+        co_await with_task_group(
+            [&](task_group& group) -> task<void>
+            {
+                auto sending = group.spawn(
+                    [&]() -> task<void>
+                    {
+                        co_await writer.write_all(as_bytes(data).first(data.size() - tail));
+                        auto result = co_await writer.write_all(as_result, as_bytes(data).last(tail));
+                        require(static_cast<bool>(result), "TCP result write");
+                        co_await writer.shutdown_write();
+                    }
+                );
+                auto received = co_await read_exact(reader, data.size(), data.size());
+                require(as_string_view(received) == data, "TCP suffix mismatch");
+                std::array<std::byte, 1> byte{};
+                require(co_await reader.read_some(byte) == 0, "TCP duplicate suffix");
+                co_await std::move(sending);
+            }
+        );
+    };
+    pace::run([&](io_context& io) { return with_deadline(deadline::after(10s), exercise(io)); });
+}
+
 TEST_CASE("closing a backpressured TCP stream completes the borrowed write")
 {
     pace::run(

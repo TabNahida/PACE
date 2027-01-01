@@ -969,24 +969,34 @@ task<result_access::value<with_result, void>> stream::write_impl(
                     );
                 }
                 budget = write_quantum;
+                continue;
             }
-            continue;
+            // A short non-blocking send usually exhausted the TCP send queue.
+            // Await writable on the remaining suffix as for EAGAIN. Level
+            // readiness also covers space freed since send() returned.
+            if (sent == size || completion.supported || gathered || adopted_)
+            {
+                continue;
+            }
         }
-        if (!completion.error)
+        else if (!completion.error)
         {
             co_return result_access::fail<with_result, void>(
                 std::make_error_code(std::errc::broken_pipe),
                 "TCP write_all"
             );
         }
-        const auto error = completion.error.value();
-        if (interrupted(error))
+        else
         {
-            continue;
-        }
-        if (!would_block(error))
-        {
-            co_return result_access::fail<with_result, void>(completion.error, "send");
+            const auto error = completion.error.value();
+            if (interrupted(error))
+            {
+                continue;
+            }
+            if (!would_block(error))
+            {
+                co_return result_access::fail<with_result, void>(completion.error, "send");
+            }
         }
         if (auto reason = co_await net::socket_wait{*context_, fd_, true})
         {
