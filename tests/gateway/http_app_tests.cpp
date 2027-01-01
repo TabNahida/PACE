@@ -805,6 +805,53 @@ TEST_CASE("http::app binds route parameters on persistent and multiplexed reques
     );
 }
 
+TEST_CASE("streaming path lengths cover all sites and stay open to dynamic publication")
+{
+    using selection = h::detail::routing_handler;
+    const auto stream = [](h::request, h::body_reader&, h::body_writer& writer) -> task<void>
+    {
+        co_await writer.start({}, 3);
+        co_await writer.write("yes");
+    };
+    h::router plain;
+    plain.get("/plain", [] { return h::text("ok"); });
+    h::router exact;
+    exact.get("/s", stream);
+    exact.route("CONNECT", "/", stream);
+    const auto lengths = selection::stream_lengths(plain) | selection::stream_lengths(exact);
+    CHECK_FALSE(selection::may_stream(lengths, {.method = "GET", .target = "/plain"}));
+    CHECK(selection::may_stream(lengths, {.method = "GET", .target = "/s?query"}));
+    CHECK(selection::may_stream(lengths, {.method = "CONNECT", .target = "localhost:443"}));
+    CHECK(selection::may_stream(lengths, {.method = "GET", .target = "/" + std::string(65, 'x')}));
+    h::router live({.dynamic = true});
+    const auto before = selection::stream_lengths(live);
+    live.get("/after-publish", stream);
+    CHECK(selection::may_stream(before, {.method = "GET", .target = "/after-publish"}));
+    exact.get("/items/:id", stream);
+    CHECK(selection::may_stream(selection::stream_lengths(exact), {.method = "GET", .target = "/items/123"}));
+
+    h::app app;
+    app.get("/plain", [] { return h::text("ok"); });
+    app.site({"one.example"}).get("/s", stream);
+    app.site({"two.example"}).get("/other", stream);
+    app.listen({"127.0.0.1", 0});
+    with_server(
+        app,
+        [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+        {
+            h1::connection client(co_await tcp::connect(bound[0]));
+            require((co_await client.request(get("one.example", "/s?hello"))).body == "yes", "first site");
+            require((co_await client.request(get("two.example", "/other"))).body == "yes", "second site");
+            require((co_await client.request(get("one.example", "/other"))).status == 404, "cross-site miss");
+#ifdef PACE_HAS_HTTP2
+            http2::connection h2c(co_await tcp::connect(bound[0]), "one.example");
+            require((co_await h2c.request({.method = "GET", .target = "/s?abc"})).body == "yes", "h2c stream");
+            co_await h2c.close_gracefully();
+#endif
+        }
+    );
+}
+
 TEST_CASE("http::app selects one authorized site per pipelined request")
 {
     h::app app;

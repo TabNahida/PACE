@@ -79,7 +79,7 @@ struct site_table
     std::vector<bool> has_certificate;
     std::map<std::string, std::size_t, std::less<>> exact;
     std::vector<host> wildcards;
-    bool streams = false;
+    std::uint64_t stream_lengths = 0;
 
     // The site for a normalized host name; the default site when none claims it.
     [[nodiscard]] std::size_t select(std::string_view name) const
@@ -229,7 +229,7 @@ public:
 #endif
         std::optional<std::string> alt_svc
     )
-        : handler_base(table->streams)
+        : handler_base(table->stream_lengths != 0)
         , table_(std::move(table))
         , secure_(secure)
 #ifdef PACE_HAS_TLS
@@ -297,6 +297,10 @@ public:
 
     [[nodiscard]] const detail::streaming_function* stream_for(const request& incoming) const override
     {
+        if (!detail::routing_handler::may_stream(table_->stream_lengths, incoming))
+        {
+            return nullptr;
+        }
         std::size_t site = 0;
         if (route(incoming, site))
         {
@@ -1254,7 +1258,7 @@ std::shared_ptr<app_instance> detail::app_state::start(
             auto& handle = table->handlers.back();
             handle = observe_handler(observer, index, std::move(handle));
         }
-        table->streams = table->streams || detail::handler_access::get(table->handlers.back())->streams();
+        table->stream_lengths |= detail::routing_handler::stream_lengths(current.routes_);
 #ifdef PACE_HAS_TLS
         table->has_certificate.push_back(current.identity_ || !current.chain_.empty());
 #else

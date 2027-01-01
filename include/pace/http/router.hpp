@@ -758,6 +758,12 @@ class router
     // Skip the pre-body lookup when no streaming path can have this length.
     // Collisions and removed routes only cost a lookup. Patterns and mounts
     // may match arbitrary lengths and therefore enable every bit.
+    static std::string_view stream_path(const request& incoming)
+    {
+        return incoming.method == "CONNECT" && incoming.connect_protocol.empty() ? std::string_view{"/"}
+                                                                                 : incoming.path();
+    }
+
     static constexpr std::uint64_t stream_bit(std::string_view path) noexcept
     {
         return std::uint64_t{1} << (path.size() % 64);
@@ -1157,8 +1163,7 @@ private:
         {
             return nullptr;
         }
-        const auto path =
-            incoming.method == "CONNECT" && incoming.connect_protocol.empty() ? std::string_view{"/"} : incoming.path();
+        const auto path = stream_path(incoming);
         if ((stream_lengths_ & stream_bit(path)) != 0)
         {
             if (const auto* selected = select(incoming, path))
@@ -1297,6 +1302,22 @@ public:
         : handler_base(routes.stream_lengths_ != 0 || routes.hosts_)
         , routes_(std::move(routes))
     {
+    }
+
+    // Site tables can rule out a streaming match before selecting a host.
+    // A dynamic table may gain a streaming path of any length after startup.
+    [[nodiscard]] static std::uint64_t stream_lengths(const router& routes) noexcept
+    {
+        return routes.dynamic_ || routes.hosts_ ? router::all_lengths : routes.stream_lengths_;
+    }
+
+    [[nodiscard]] static bool may_stream(std::uint64_t lengths, const request& incoming)
+    {
+        if (lengths == router::all_lengths)
+        {
+            return true;
+        }
+        return (lengths & router::stream_bit(router::stream_path(incoming))) != 0;
     }
 
     task<response> call(request& incoming, bool borrowed) const override
