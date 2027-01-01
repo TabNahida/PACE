@@ -1,6 +1,7 @@
 #include <pace/runtime/io_context.hpp>
 #include <pace/runtime/run.hpp>
 #include "http/field_compression.hpp"
+#include "http/header_storage.hpp"
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
@@ -1506,6 +1507,92 @@ TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch w
 
     codec.decode(data, {0, 0}, 256, 3, result);
     CHECK(result.count == 3);
+}
+
+TEST_CASE("HTTP/3 classifies complete pseudo-field names before expanding regular fields")
+{
+    decoded_request head;
+    head.add(":method", "CONNECT", false);
+    head.add(":authority", "example.org", true);
+    head.add(":protocol", "websocket", false);
+    head.add(":scheme", "https", false);
+    head.add(":path", "/chat", false);
+    head.add("x-role", "client", false);
+    head.add("x-role", "owner", true);
+    CHECK_FALSE(head.invalid);
+    CHECK(head.count == 7);
+    CHECK(head.seen == 31);
+    CHECK(head.pseudo[0] == "CONNECT");
+    CHECK(head.pseudo[1] == "https");
+    CHECK(head.pseudo[2] == "example.org");
+    CHECK(head.pseudo[3] == "/chat");
+    CHECK(head.pseudo[4] == "websocket");
+    CHECK(head.never_index_host);
+    REQUIRE(head.fields.size() == 2);
+    CHECK(head.fields.front().value == "client");
+    CHECK_FALSE(head.fields.front().never_index);
+    CHECK(head.fields.back().value == "owner");
+    CHECK(head.fields.back().never_index);
+
+    for (std::string_view name : {":", ":stat", ":status", ":scheme-", ":Path", ":authorization", ":proto", ":methods"})
+    {
+        decoded_request bad;
+        bad.add(name, "x", false);
+        CHECK(bad.invalid);
+        CHECK(bad.seen == 0);
+    }
+}
+
+TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path arrives before method")
+{
+    using field = std::pair<std::string_view, std::string_view>;
+    for (const auto& [name, value] : {
+             field{":method", "GE T"},
+             field{":protocol", "a/b"},
+             field{":scheme", "9http"},
+             field{":path", "/a%a"},
+             field{":path", "/bad path"},
+             field{":path", "/a#b"},
+             field{":authority", " invalid"},
+         })
+    {
+        decoded_request head;
+        head.add(name, value, false);
+        CHECK(head.invalid);
+    }
+    decoded_request options;
+    options.add(":path", "*", false);
+    options.add(":method", "OPTIONS", false);
+    CHECK_FALSE(options.invalid);
+    CHECK(options.pseudo[3] == "*");
+}
+
+TEST_CASE("HTTP/3 reuses only empty worker storage for regular request fields")
+{
+    auto& pool = pace::http::detail::idle_headers::local();
+    if (pool.count == pace::http::detail::idle_headers::slots)
+    {
+        pace::http::header_map old;
+        pool.take(old, 0);
+    }
+    pace::http::header_map previous{{"x-old", "old"}, {"host", "old.example"}};
+    const auto saved = previous;
+    const auto* data = previous.begin();
+    const auto before = pool.count;
+    pool.put(previous, pace::resource_profile::balanced);
+    REQUIRE(pool.count == before + 1);
+    decoded_request head;
+    head.add(":authority", "new.example", false);
+    CHECK(pool.count == before + 1);
+    head.add("x-new", "new", true);
+    CHECK(pool.count == before);
+    REQUIRE(head.fields.size() == 1);
+    CHECK(head.fields.begin() == data);
+    CHECK(head.fields.front().name == "x-new");
+    CHECK(head.fields.front().value == "new");
+    CHECK(head.fields.front().never_index);
+    CHECK(saved.front().value == "old");
+    CHECK(saved.back().value == "old.example");
 }
 
 TEST_CASE("HTTP/3 delivers decoded request fields only after validating the complete QPACK section")

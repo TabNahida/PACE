@@ -78,9 +78,17 @@ struct body_chunk
 inline constexpr std::array<std::string_view, 6>
     pseudo_names{":method", ":scheme", ":authority", ":path", ":protocol", ":status"};
 
-inline std::size_t pseudo_index(std::string_view name)
+constexpr std::size_t pseudo_index(std::string_view name) noexcept
 {
-    return static_cast<std::size_t>(std::ranges::find(pseudo_names, name) - pseudo_names.begin());
+    // Compare against a fixed set of literals so each comparison can use its known length.
+    for (std::size_t i = 0; i < pseudo_names.size(); ++i)
+    {
+        if (name == pseudo_names[i])
+        {
+            return i;
+        }
+    }
+    return pseudo_names.size();
 }
 
 // An initial request owns only regular fields in its header map. Keep pseudo-field presence separate
@@ -307,7 +315,10 @@ struct request_sink final : qpack::field_sink
 
     void field(std::string_view name, std::string_view value, bool never_index) override
     {
-        never_indexed |= never_index;
+        if constexpr (http::detail::cache_request_fields)
+        {
+            never_indexed |= never_index;
+        }
         head.add(name, value, never_index);
     }
 };

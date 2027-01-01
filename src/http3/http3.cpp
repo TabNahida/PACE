@@ -4,6 +4,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "http/date.hpp"
 #include "http/dispatch.hpp"
+#include "http/header_storage.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/serve_group.hpp"
 #include "http3/datagram.hpp"
@@ -826,14 +827,19 @@ struct session
             regular.check(field, true, false);
         }
         auto& [method, scheme, authority, path, protocol] = head.pseudo;
+        // decoded_request has checked each pseudo-field's own grammar.
+        // Presence and relationships between fields are known only here.
+        constexpr unsigned authority_bit = 1U << wire::pseudo_index(":authority");
+        constexpr unsigned protocol_bit = 1U << wire::pseudo_index(":protocol");
+        constexpr unsigned scheme_path = (1U << wire::pseudo_index(":scheme")) | (1U << wire::pseudo_index(":path"));
         const unsigned seen = head.seen;
-        const bool regular_connect = method == "CONNECT" && !(seen & 16);
-        if (!validation::valid_token(method) || ((seen & 4) && !validation::valid_authority(authority))
+        const bool regular_connect = method == "CONNECT" && !(seen & protocol_bit);
+        if (method.empty() || ((seen & authority_bit) && !validation::valid_authority(authority))
             || (!authority.empty() && !regular.host.empty() && !ascii::iequals(authority, regular.host))
-            || (regular_connect ? (authority.empty() || (seen & 10))
-                                : (!validation::valid_scheme(scheme) || !validation::valid_path(path, method)
+            || (regular_connect ? (authority.empty() || (seen & scheme_path))
+                                : (scheme.empty() || path.empty() || (path == "*" && method != "OPTIONS")
                                    || (authority.empty() && regular.host.empty())))
-            || ((seen & 16) && (method != "CONNECT" || !validation::valid_token(protocol) || authority.empty()))
+            || ((seen & protocol_bit) && (method != "CONNECT" || authority.empty()))
             || (method == "CONNECT" && regular.length))
         {
             throw wire::stream_error{wire::message_error};
@@ -2089,6 +2095,13 @@ struct session
             {
                 // QUIC copied or pinned the body. Drop the wire views before their backing storage.
                 engine.close(id, wire::no_error);
+                if (dispatch && owner->second.server().request.headers.size() > 1)
+                {
+                    http::detail::idle_headers::local().put(
+                        owner->second.server().request.headers,
+                        dispatch->io.profile()
+                    );
+                }
                 streams.erase(owner);
                 transport.request = request_phase::transport_only;
                 ++transport_only_requests;

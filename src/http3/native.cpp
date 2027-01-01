@@ -1,21 +1,58 @@
 #include "http3/native.hpp"
 
+#include "http/header_storage.hpp"
 #include "http/multiplex_fields.hpp"
 
 namespace pace::http3::wire
 {
+namespace
+{
+// Check each value once against its grammar. The path may precede the
+// method, so the caller still checks the asterisk against OPTIONS.
+bool valid_request_pseudo(std::size_t index, std::string_view value)
+{
+    namespace validation = http::multiplex_fields;
+    switch (index)
+    {
+        case pseudo_index(":method"):
+        case pseudo_index(":protocol"):
+            return validation::valid_token(value);
+        case pseudo_index(":scheme"):
+            return validation::valid_scheme(value);
+        case pseudo_index(":path"):
+            return value == "*" || validation::valid_path(value, {});
+        default:
+            return validation::valid_field_value(value);
+    }
+}
+} // namespace
+
 void decoded_request::add(std::string_view name, std::string_view value, bool never_index)
 {
+    constexpr auto authority = pseudo_index(":authority");
     ++count;
     bytes += name.size() + value.size() + 32;
     if (!name.starts_with(':'))
     {
+        // A nonempty :authority also becomes Host. Borrow only an empty
+        // vector when two fields are guaranteed. No decoded field survives.
+        if (fields.empty() && !pseudo[authority].empty() && name != "host")
+        {
+            auto& pool = http::detail::idle_headers::local();
+            if (pool.count)
+            {
+                pool.take(fields, 0);
+            }
+            else
+            {
+                fields.reserve(4);
+            }
+        }
         fields.push_back({std::string(name), std::string(value), never_index});
         return;
     }
     const auto index = pseudo_index(name);
-    if (!fields.empty() || index >= pseudo.size() || (seen & (1U << index))
-        || !http::multiplex_fields::valid_field_value(value))
+    if (!fields.empty() || index >= pseudo.size() || (seen & (1U << index)) || !valid_request_pseudo(index, value))
     {
         // Finish decompressing and acknowledging the section before reporting an HTTP message error.
         invalid = true;
@@ -23,7 +60,7 @@ void decoded_request::add(std::string_view name, std::string_view value, bool ne
     }
     seen |= 1U << index;
     pseudo[index] = value;
-    if (name == ":authority")
+    if (index == authority)
     {
         never_index_host = never_index;
     }
