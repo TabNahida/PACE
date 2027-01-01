@@ -434,16 +434,25 @@ bool connection_state::send_packet(
                 traced_body.assign(body.begin(), body.end());
             }
         }
-        if (ack_delay && level == kind::application && !content && !closing && !socket->transformed)
+        if (ack_delay && level == kind::application && !content && !closing && !socket->transformed
+            && ack_delay->offset != std::numeric_limits<std::size_t>::max()
+            && (socket->writing || !socket->packets.empty()))
         {
-            // Into an idle queue the packet leaves now; behind others endpoint::live() stamps and seals it. The
-            // largest acknowledged time is the frame's own space's: after path zero is abandoned, `s` is another.
-            const bool wide = ack_delay->offset != std::numeric_limits<std::size_t>::max();
-            restamp =
-                ack_stamp{ack_delay->largest_time, key_epoch, header_size, wide ? header_size + ack_delay->offset : 0};
-            restamp->sealed = !wide || (!socket->writing && socket->packets.empty());
+            // Only deferred two-byte fields need a timestamp. Both offsets
+            // lie inside this UDP datagram, never in the stream's address space.
+            if (packet.size() > std::numeric_limits<std::uint32_t>::max() || ack_delay->offset >= payload.size()
+                || payload.size() - ack_delay->offset < 2)
+            {
+                throw std::logic_error("invalid queued QUIC ACK delay field");
+            }
+            restamp.emplace(
+                ack_delay->largest_time,
+                key_epoch,
+                static_cast<std::uint32_t>(header_size),
+                static_cast<std::uint32_t>(header_size + ack_delay->offset)
+            );
         }
-        if (!restamp || restamp->sealed)
+        else
         {
             tx->seal(packet, header_size, pn, path_id);
         }
@@ -479,6 +488,7 @@ bool connection_state::send_packet(
     {
         metadata.emplace(
             level,
+            r.stalls,
             pn,
             send_generation,
             route_id,
@@ -488,11 +498,10 @@ bool connection_state::send_packet(
             paced,
             on_candidate,
             (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
-            restamp,
             purpose == packet_probe::validation && !payload.empty()
                 && payload.front() == std::byte{wire::path_response_frame::first},
             datagram,
-            r.stalls
+            restamp
         );
     }
     bool filtered = false;
@@ -695,7 +704,7 @@ bool connection_state::stamp_ack(outgoing_packet& packet)
     data[deferred.delay_field] = static_cast<std::byte>(0x40 | (units >> 8));
     data[deferred.delay_field + 1] = static_cast<std::byte>(units & 0xff);
     tx->seal(data, deferred.header_size, quic.number, packet.path_id);
-    deferred.sealed = true;
+    quic.restamp.reset();
     return true;
 }
 

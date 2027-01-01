@@ -96,7 +96,7 @@ inline packet_pacing pace_packet(
     return {std::max(next, now - credit) + charge, charge};
 }
 
-enum class packet_probe
+enum class packet_probe : std::uint8_t
 {
     none,
     mtu,
@@ -845,25 +845,23 @@ struct ack_stamp
     std::uint64_t keys{};
     // The packet's header size, and where its two-byte ACK Delay starts. The field holds at most 16383 units of
     // 8 microseconds, about 131 ms: a longer wait drops the packet, and its ACK is built anew.
-    std::size_t header_size{}, delay_field{};
-    bool sealed{};
+    std::uint32_t header_size{}, delay_field{};
 };
 
 struct queued_packet
 {
     kind level{};
+    // A stall makes an ACK sealed before it stale (path_recovery::stalls).
+    std::uint32_t stalls{};
     std::uint64_t number{}, generation{}, route_id{};
     std::size_t size{};
-    std::optional<std::uint32_t> ack_path;
+    std::optional<std::uint32_t> ack_path{};
     packet_probe purpose{};
     bool paced{}, candidate{}, congestion_limited{};
-    std::optional<ack_stamp> restamp{};
     // A path validation packet that answers a PATH_CHALLENGE: the only packet a retired port still sends.
     bool response{}, datagram{};
-    // The path's writer stalls counted when the packet was built (path_recovery::stalls). A packet sealed with an ACK
-    // before a stall reports an ACK Delay that ends before the wait: live() drops it, and its frames and ACK are sent
-    // anew.
-    std::uint32_t stalls{};
+    // Present only while a delayed ACK is waiting for its first seal.
+    std::optional<ack_stamp> restamp{};
 };
 
 enum class output_result

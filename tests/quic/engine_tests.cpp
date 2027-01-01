@@ -3036,6 +3036,45 @@ TEST_CASE("QUIC reads the clock for a piggyback ACK only while feedback is outst
     CHECK(samples == 3);
 }
 
+TEST_CASE("QUIC keeps the ACK delay timestamp only until first submission")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& space = c.application_space(0);
+    auto& port = *test.owner->port;
+    auto time = c.now();
+    REQUIRE(space.remember(0, time));
+    ack_delay_slot stamp_slot{.largest_time = time};
+    const auto frame = space.ack_frame(time, {}, 1200, &stamp_slot.offset);
+    REQUIRE(stamp_slot.offset < frame.size());
+    c.confirmed = true;
+    for (int i = 0; i < 2; ++i)
+    {
+        REQUIRE(
+            c.send_packet<false>(kind::application, frame, {}, nullptr, {}, packet_probe::none, never, 0, stamp_slot)
+        );
+    }
+    REQUIRE(port.packets.size() == 2);
+    auto& first = port.packets.front();
+    auto& deferred = port.packets.back();
+    if (!first.quic || !deferred.quic)
+    {
+        FAIL("missing queued ACK metadata");
+        return;
+    }
+    CHECK_FALSE(first.quic->restamp.has_value());
+    CHECK(deferred.quic->restamp.has_value());
+    REQUIRE(test.owner->live(deferred, port));
+    const auto sealed = deferred.data;
+    REQUIRE(test.owner->live(deferred, port));
+    CHECK(deferred.data == sealed);
+    ++c.stalls;
+    CHECK_FALSE(test.owner->live(first, port));
+    CHECK_FALSE(test.owner->live(deferred, port));
+}
+
 TEST_CASE("QUIC piggybacks the entire ACK only when the remaining packet space permits it")
 {
     using namespace quic::detail;
