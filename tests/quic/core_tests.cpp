@@ -509,6 +509,19 @@ TEST_CASE("QUIC charges the final transformed datagram to the port even after ne
         CHECK(port.jumbo_slots == limit);
         CHECK(port.finished == 1);
     }
+    SUBCASE("a reserved packet cannot claim more than an entire port in one transform")
+    {
+        encode = [](buffer& packet)
+        {
+            packet.resize(core::ethernet_payload * core::local_port::limit + 1);
+            return true;
+        };
+        CHECK_FALSE(send(true));
+        CHECK_FALSE(filtered);
+        CHECK(port.packets.empty());
+        CHECK(port.jumbo_slots == 0);
+        CHECK(sender.transmit_calls == 0);
+    }
     SUBCASE("a transform closes the endpoint")
     {
         encode = [&](buffer&)

@@ -527,23 +527,23 @@ bool connection_state::send_packet(
     std::optional<queued_packet> metadata;
     if (!closing)
     {
-        metadata.emplace(
-            level,
-            r.stalls,
-            pn,
-            send_generation,
-            route_id,
-            size,
-            includes_ack ? std::optional<std::uint32_t>(0) : ack_path,
-            purpose,
-            paced,
-            on_candidate,
-            (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
-            purpose == packet_probe::validation && !payload.empty()
-                && payload.front() == std::byte{wire::path_response_frame::first},
-            datagram,
-            restamp.has_value()
-        );
+        metadata = queued_packet{
+            .level = level,
+            .purpose = purpose,
+            .paced = paced,
+            .candidate = on_candidate,
+            .congestion_limited = (content && purpose != packet_probe::pto) || purpose == packet_probe::mtu,
+            .response = purpose == packet_probe::validation && !payload.empty()
+                        && payload.front() == std::byte{wire::path_response_frame::first},
+            .datagram = datagram,
+            .needs_stamp = restamp.has_value(),
+            .number = pn,
+            .generation = send_generation,
+            .route_id = route_id,
+            .stalls = r.stalls,
+            .size = static_cast<std::uint32_t>(size),
+            .ack_path = includes_ack ? std::optional<std::uint32_t>(0) : ack_path
+        };
     }
     bool filtered = false;
     const bool accepted = owner->enqueue_packet(

@@ -976,16 +976,16 @@ struct ack_stamp
 struct queued_packet
 {
     kind level{};
-    // A stall makes an ACK sealed before it stale (path_recovery::stalls).
-    std::uint32_t stalls{};
-    std::uint64_t number{}, generation{}, route_id{};
-    std::size_t size{};
-    std::optional<std::uint32_t> ack_path{};
     packet_probe purpose{};
     bool paced{}, candidate{}, congestion_limited{};
     // A path validation packet that answers a PATH_CHALLENGE: the only packet a retired port still sends.
     bool response{}, datagram{};
     bool needs_stamp{}; // Delayed ACK, not yet sealed by the writer.
+    std::uint64_t number{}, generation{}, route_id{};
+    // A stall makes an ACK sealed before it stale (path_recovery::stalls).
+    std::uint32_t stalls{};
+    decltype(sent_packet::size) size{}; // Original packet charge, independent of a UDP transform.
+    std::optional<std::uint32_t> ack_path{};
 };
 
 enum class output_result
@@ -1071,11 +1071,13 @@ struct outgoing_packet
 {
     std::shared_ptr<const packet_route> route;
     buffer data;
-    bool candidate_path{}, ect0{}, path_mtu_limited{};
+    bool candidate_path : 1 = false;
+    bool ect0 : 1 = false;
+    bool path_mtu_limited : 1 = false;
     std::uint8_t number_offset{}; // Nonzero until the short header has been protected.
+    std::uint16_t extra_slots{};
     std::uint32_t path_id{};
     std::optional<queued_packet> quic;
-    std::size_t extra_slots{};
     std::span<std::byte> region{};
 
     bytes payload() const

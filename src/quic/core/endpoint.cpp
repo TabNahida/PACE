@@ -7,6 +7,7 @@
 #include "tls/wire.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace pace::quic::detail
 {
@@ -888,6 +889,12 @@ bool endpoint::enqueue_packet(
         }
     }
     const auto extra = local_port::extra_slots(size);
+    static_assert(local_port::limit <= std::numeric_limits<decltype(outgoing_packet::extra_slots)>::max());
+    // Reserved output may bypass the free-space check, but its charge still has to fit.
+    if (extra >= local_port::limit)
+    {
+        return false;
+    }
     output.packets.emplace_back(
         std::move(route),
         std::move(data),
@@ -895,9 +902,9 @@ bool endpoint::enqueue_packet(
         ect0,
         path_mtu_limited,
         number_offset,
+        static_cast<std::uint16_t>(extra),
         path_id,
         quic,
-        extra,
         region
     );
     output.jumbo_slots += extra;
