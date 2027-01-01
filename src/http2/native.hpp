@@ -179,13 +179,14 @@ enum class body_status : std::uint8_t
     trailers
 };
 
-// What provide() wrote to the front of the engine's buffer, or a slice valid through synchronous DATA framing
-// and (when enabled by the TCP driver) the initial nonblocking write in the same turn.
+// The provider owns the bytes through synchronous framing. Only a provider
+// guaranteeing the longer lifetime through the initial nonblocking write
+// may let the TCP driver gather its view.
 struct body_chunk
 {
-    std::size_t size = 0;
+    std::string_view bytes{};
     body_status status = body_status::more;
-    const char* borrowed = nullptr;
+    bool borrow_through_write = false;
 };
 
 inline constexpr std::int32_t initial_window = 65535;
@@ -486,7 +487,6 @@ concept engine_handler = requires(
     http::header_map& fields,
     std::size_t size,
     std::string_view bytes,
-    std::span<std::uint8_t> buffer,
     bool flag,
     std::uint32_t code
 ) {
@@ -509,8 +509,8 @@ concept engine_handler = requires(
     handler.on_peer_reset(id);
     // The stream leaves the engine with this error code. The handler may move its stream_state part out.
     handler.on_close(id, state, code);
-    // Body bytes of a stream whose body_source is `provided`, written to the front of `buffer`.
-    { handler.provide(id, state, buffer) } -> std::same_as<body_chunk>;
+    // Up to `size` bytes from a stream whose body_source is `provided`.
+    { handler.provide(id, state, size) } -> std::same_as<body_chunk>;
 };
 
 // A handler that also takes borrowed request fields. The engine then decodes an initial request without copying its
@@ -733,7 +733,6 @@ struct engine_state
 
     std::string queued, input;
     std::size_t gathered_bytes = 0;
-    std::array<std::uint8_t, default_frame_size> body_buffer{};
 
     engine_state(bool is_server, const limits& value)
         : server(is_server)
@@ -2333,7 +2332,7 @@ private:
         else
         {
             body_chunk chunk;
-            if (!deliver([&] { chunk = events_.provide(id, item, std::span(body_buffer).first(capacity)); }))
+            if (!deliver([&] { chunk = events_.provide(id, item, capacity); }))
             {
                 return;
             }
@@ -2342,15 +2341,16 @@ private:
                 item.deferred = true;
                 return;
             }
-            if (chunk.size > capacity)
+            if (chunk.bytes.size() > capacity)
             {
                 fail(internal_error);
                 return;
             }
             status = chunk.status;
             // Keep small fragments inline to limit the number of scatter/gather entries.
-            borrow = chunk.borrowed && batch && batch->synchronous_write && chunk.size >= default_frame_size / 2;
-            payload = {chunk.borrowed ? chunk.borrowed : reinterpret_cast<const char*>(body_buffer.data()), chunk.size};
+            payload = chunk.bytes;
+            borrow = chunk.borrow_through_write && batch && batch->synchronous_write
+                     && payload.size() >= default_frame_size / 2;
         }
         const bool end = status == body_status::end;
         if (!payload.empty() || end)
@@ -2521,7 +2521,7 @@ private:
             {
                 break;
             }
-            auto limit = body_buffer.size();
+            std::size_t limit = default_frame_size;
             if (batch && batch->fit_data_to_write)
             {
                 // The wire budget includes control frames and gathered bodies. Flow control counts payload
@@ -2530,7 +2530,7 @@ private:
                 // Qualify a second buffered stream on available flow credit
                 // before a short batch tail clips its DATA below the threshold.
                 if (budget == batch_size && bulk_stream && it->first != bulk_stream
-                    && room < body_buffer.size() + frame_header_size
+                    && room < default_frame_size + frame_header_size
                     && it->second.body.buffered.size() >= default_frame_size / 2
                     && send_window >= default_frame_size / 2 && it->second.send_window >= default_frame_size / 2)
                 {

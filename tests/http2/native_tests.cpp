@@ -48,7 +48,7 @@ struct basic_events
     // Called when a request's field section ends.
     std::function<void(engine_type&, std::int32_t)> respond;
     // Supplies the body of a stream submitted with body_source::provided.
-    std::function<wire::body_chunk(std::int32_t, std::span<std::uint8_t>)> body;
+    std::function<wire::body_chunk(std::int32_t, std::size_t)> body;
 
     std::function<void(std::span<indexed_field>)> inspect_fields;
     bool ended_at_begin = false;
@@ -103,9 +103,9 @@ struct basic_events
     {
     }
 
-    wire::body_chunk provide(std::int32_t id, wire::stream&, std::span<std::uint8_t> buffer)
+    wire::body_chunk provide(std::int32_t id, wire::stream&, std::size_t capacity)
     {
-        return body(id, buffer);
+        return body(id, capacity);
     }
 };
 
@@ -758,13 +758,13 @@ TEST_CASE("HTTP/2 accounts for small bidirectional DATA when admitting bandwidth
     bool ready = false;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [&](std::int32_t, std::span<std::uint8_t>)
+    h2.events.body = [&](std::int32_t, std::size_t)
     {
         if (!std::exchange(ready, false))
         {
             return wire::body_chunk{.status = wire::body_status::deferred};
         }
-        return wire::body_chunk{.size = 4, .status = wire::body_status::more, .borrowed = "echo"};
+        return wire::body_chunk{.bytes = "echo", .borrow_through_write = true};
     };
     h2.receive(frame(wire::headers, 4, 1, get_block));
     REQUIRE(!h2.send().empty());
@@ -973,10 +973,10 @@ TEST_CASE("HTTP/2 applies RFC 9218 urgency and priority updates to DATA scheduli
     server h2;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [](std::int32_t, std::span<std::uint8_t> bytes)
+    h2.events.body = [](std::int32_t, std::size_t capacity)
     {
-        bytes[0] = 1;
-        return wire::body_chunk{1, wire::body_status::end};
+        CHECK(capacity != 0);
+        return wire::body_chunk{"\1", wire::body_status::end};
     };
     h2.receive(request(1, "u=5"));
     h2.receive(request(3, "u=2"));
@@ -1004,10 +1004,10 @@ TEST_CASE("HTTP/2 can finish empty DATA at a zero stream flow-control window")
         engine.submit_response(id, {{":status", "200"}}, {.provided = true});
         engine.open_streams().at(id).mark_data_finished();
     };
-    h2.events.body = [](std::int32_t, std::span<std::uint8_t> buffer)
+    h2.events.body = [](std::int32_t, std::size_t capacity)
     {
-        CHECK(buffer.empty());
-        return wire::body_chunk{0, wire::body_status::end};
+        CHECK(capacity == 0);
+        return wire::body_chunk{.status = wire::body_status::end};
     };
     h2.receive(frame(wire::settings, 0, 0, hex("000400000000")));
     h2.receive(frame(wire::headers, 5, 1, get_block));
@@ -1233,12 +1233,16 @@ TEST_CASE("HTTP/2 native services an incremental stream during a large nonincrem
         + frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, client.encode(request))
     );
     std::size_t large = 192 * 1024, small = 1;
-    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    const std::string payload(wire::default_frame_size, 'd');
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
         auto& remaining = id == 1 ? large : small;
-        const auto count = std::min(buffer.size(), remaining);
+        const auto count = std::min(capacity, remaining);
         remaining -= count;
-        return wire::body_chunk{count, remaining == 0 ? wire::body_status::end : wire::body_status::more};
+        return wire::body_chunk{
+            std::string_view(payload).substr(0, count),
+            remaining == 0 ? wire::body_status::end : wire::body_status::more
+        };
     };
     const pace::http::header_map response{{":status", "200"}};
     h2.engine.submit_response(1, response, {.provided = true});
@@ -1651,19 +1655,19 @@ TEST_CASE("HTTP/2 synchronous DATA owns the remaining frames before the producer
         std::string_view remaining;
         h2.events.respond = [](auto& engine, std::int32_t id)
         { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-        h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+        h2.events.body = [&](std::int32_t, std::size_t capacity)
         {
             if (remaining.empty())
             {
                 return wire::body_chunk{.status = wire::body_status::deferred};
             }
-            const auto chunk = remaining.substr(0, buffer.size());
+            const auto chunk = remaining.substr(0, capacity);
             remaining.remove_prefix(chunk.size());
             return wire::body_chunk{
-                .size = chunk.size(),
+                .bytes = chunk,
                 .status = !remaining.empty() ? wire::body_status::more
                                              : (pause ? wire::body_status::pause : wire::body_status::end),
-                .borrowed = chunk.data()
+                .borrow_through_write = true
             };
         };
         h2.receive(frame(wire::headers, 5, 1, get_block));
@@ -2299,7 +2303,7 @@ TEST_CASE("an HTTP/2 handler that throws fails the connection with INTERNAL_ERRO
     {
         h2.events.respond = [](auto& engine, std::int32_t id)
         { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-        h2.events.body = [](std::int32_t, std::span<std::uint8_t>) -> wire::body_chunk
+        h2.events.body = [](std::int32_t, std::size_t) -> wire::body_chunk
         { throw std::runtime_error("handler failed"); };
         h2.receive(frame(wire::headers, 5, 1, get_block));
         // The engine asks for the body as it produces output. The failure discards the queued HEADERS.
@@ -2322,18 +2326,18 @@ TEST_CASE("the preferred HTTP/2 payload fits one gathered TLS write including DA
     std::string_view remaining;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+    h2.events.body = [&](std::int32_t, std::size_t capacity)
     {
         if (remaining.empty())
         {
             return wire::body_chunk{.status = wire::body_status::deferred};
         }
-        const auto chunk = remaining.substr(0, buffer.size());
+        const auto chunk = remaining.substr(0, capacity);
         remaining.remove_prefix(chunk.size());
         return wire::body_chunk{
-            .size = chunk.size(),
+            .bytes = chunk,
             .status = remaining.empty() ? wire::body_status::end : wire::body_status::more,
-            .borrowed = chunk.data()
+            .borrow_through_write = true
         };
     };
     h2.receive(frame(wire::headers, 5, 1, get_block));
@@ -2684,15 +2688,15 @@ TEST_CASE("HTTP/2 TLS DATA shares a single wire budget across control, gathered 
     h2.engine.submit_response(3, {{":status", "200"}}, {.provided = true});
     std::string source(65000, 'b');
     std::string_view remaining(source);
-    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
         CHECK(id == 3);
-        const auto part = remaining.substr(0, buffer.size());
+        const auto part = remaining.substr(0, capacity);
         remaining.remove_prefix(part.size());
         return wire::body_chunk{
-            part.size(),
-            remaining.empty() ? wire::body_status::end : wire::body_status::more,
-            part.data()
+            .bytes = part,
+            .status = remaining.empty() ? wire::body_status::end : wire::body_status::more,
+            .borrow_through_write = true
         };
     };
     h2.engine.take_output(batch);
@@ -2769,10 +2773,10 @@ TEST_CASE("HTTP/2 TLS DATA handles short tails and empty END_STREAM without cred
             h2.engine.submit_response(3, {{":status", "200"}}, {.provided = true});
             h2.engine.open_streams().at(3).send_window = 0;
             h2.engine.open_streams().at(3).mark_data_finished();
-            h2.events.body = [](std::int32_t, std::span<std::uint8_t> buffer)
+            h2.events.body = [](std::int32_t, std::size_t capacity)
             {
-                CHECK(buffer.empty());
-                return wire::body_chunk{0, wire::body_status::end};
+                CHECK(capacity == 0);
+                return wire::body_chunk{.status = wire::body_status::end};
             };
             h2.engine.take_output(batch);
             CHECK(batch.size() <= wire::write_budget);
@@ -2793,15 +2797,14 @@ TEST_CASE("HTTP/2 sends a paused slice once and continues a ready sibling in the
     int calls = 0;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
+        CHECK(capacity != 0);
         if (id == 1 && ++calls == 1)
         {
-            buffer[0] = 'a';
-            return wire::body_chunk{1, wire::body_status::pause};
+            return wire::body_chunk{"a", wire::body_status::pause};
         }
-        buffer[0] = id == 1 ? 'b' : 'x';
-        return wire::body_chunk{1, wire::body_status::end};
+        return wire::body_chunk{id == 1 ? "b" : "x", wire::body_status::end};
     };
     h2.receive(frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, get_block));
     const auto batch = h2.send();
@@ -2905,14 +2908,18 @@ TEST_CASE("HTTP/2 a deferred provider leaves the fair turn to the next waiting s
     server h2;
     h2.receive(frame(wire::settings, 0, 0, hex("000400040000")) + frame(wire::window_update, 0, 0, hex("00040000")));
     std::vector<std::int32_t> order;
-    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    const std::string block(wire::default_frame_size, 'd');
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
         order.push_back(id);
         if (id == 3)
         {
             return wire::body_chunk{.status = wire::body_status::deferred};
         }
-        return wire::body_chunk{buffer.size(), id == 1 ? wire::body_status::more : wire::body_status::end};
+        return wire::body_chunk{
+            std::string_view(block).substr(0, capacity),
+            id == 1 ? wire::body_status::more : wire::body_status::end
+        };
     };
     for (int id : {1, 3, 5})
     {
@@ -2932,14 +2939,14 @@ TEST_CASE("an HTTP/2 body the handler defers waits for resume_data")
     bool ready = false;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [&](std::int32_t, std::span<std::uint8_t> buffer)
+    h2.events.body = [&](std::int32_t, std::size_t capacity)
     {
         if (!ready)
         {
             return wire::body_chunk{.status = wire::body_status::deferred};
         }
-        buffer[0] = 'x';
-        return wire::body_chunk{1, wire::body_status::end};
+        CHECK(capacity != 0);
+        return wire::body_chunk{"x", wire::body_status::end};
     };
     h2.receive(frame(wire::headers, 5, 1, get_block));
     const auto head = frames_of(h2.send());
@@ -2958,11 +2965,11 @@ TEST_CASE("an HTTP/2 body the handler ends with trailers sends them after its DA
     server h2;
     h2.events.respond = [](auto& engine, std::int32_t id)
     { engine.submit_response(id, {{":status", "200"}}, {.provided = true}); };
-    h2.events.body = [&](std::int32_t id, std::span<std::uint8_t> buffer)
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
-        buffer[0] = 'x';
+        CHECK(capacity != 0);
         h2.engine.open_streams().at(id).outgoing_trailers = {{"x-trailer", "end"}};
-        return wire::body_chunk{1, wire::body_status::trailers};
+        return wire::body_chunk{"x", wire::body_status::trailers};
     };
     h2.receive(frame(wire::headers, 5, 1, get_block));
     const auto output = h2.send();
@@ -2972,4 +2979,53 @@ TEST_CASE("an HTTP/2 body the handler ends with trailers sends them after its DA
     CHECK(sent[2] == std::array<std::uint32_t, 3>{wire::headers, wire::flag_end_headers | wire::flag_end_stream, 1});
     CHECK(output.find(frame(wire::data, wire::flag_none, 1, "x")) != std::string::npos);
     CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("HTTP/2 frames a provider's short-lived view before reuse or stream retirement")
+{
+    server h2;
+    for (auto id : {1, 3})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        h2.engine.submit_response(id, {{":status", "200"}}, {.provided = true});
+    }
+    wire::output_batch batch;
+    batch.synchronous_write = true;
+    batch.fit_data_to_write = true;
+    // Each slice is large enough for a gathered write. The provider only
+    // promises framing lifetime, and reuses the storage for the next call.
+    std::string storage(wire::default_frame_size, 'x');
+    h2.events.body = [&](std::int32_t id, std::size_t capacity)
+    {
+        CHECK(capacity >= storage.size());
+        std::ranges::fill(storage, id == 1 ? 'a' : 'b');
+        return wire::body_chunk{storage, wire::body_status::end};
+    };
+    h2.engine.take_output(batch);
+    std::ranges::fill(storage, 'c');
+    CHECK(h2.engine.open_streams().empty());
+    CHECK(batch.bodies.empty());
+    CHECK(batch.bytes.ends_with(
+        frame(wire::data, wire::flag_end_stream, 1, std::string(storage.size(), 'a'))
+        + frame(wire::data, wire::flag_end_stream, 3, std::string(storage.size(), 'b'))
+    ));
+    CHECK(h2.engine.connection_send_window() == wire::initial_window - static_cast<std::int32_t>(2 * storage.size()));
+}
+
+TEST_CASE("HTTP/2 checks a provider view against the stream window before writing it")
+{
+    server h2;
+    h2.receive(frame(wire::headers, 5, 1, get_block));
+    h2.engine.open_streams().at(1).send_window = 2;
+    h2.engine.submit_response(1, {{":status", "200"}}, {.provided = true});
+    h2.events.body = [](std::int32_t, std::size_t capacity)
+    {
+        CHECK(capacity == 2);
+        return wire::body_chunk{"abc", wire::body_status::end};
+    };
+    const auto bytes = h2.send();
+    CHECK(h2.engine.connection_error() == wire::internal_error);
+    const auto header = wire::read_frame_header(bytes);
+    CHECK((header && header->type == wire::goaway));
+    CHECK(h2.engine.connection_send_window() == wire::initial_window);
 }

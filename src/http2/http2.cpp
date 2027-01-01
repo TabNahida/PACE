@@ -28,7 +28,6 @@
 #include <cerrno>
 #include <charconv>
 #include <climits>
-#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -1493,7 +1492,7 @@ struct session
         return engine.connection_send_window() <= 0 && engine.credit_starved();
     }
 
-    wire::body_chunk provide(int32_t, wire::stream& state, std::span<uint8_t> buffer)
+    wire::body_chunk provide(int32_t, wire::stream& state, std::size_t capacity)
     {
         if (state.flow && state.flow->started)
         {
@@ -1507,14 +1506,10 @@ struct session
                 }
                 return {.status = end_body(state)};
             }
-            const auto count = std::min(buffer.size(), flow.output.size() - flow.offset);
-            const auto* source = flow.output.data() + flow.offset;
-            if (!flow.borrow_output)
-            {
-                // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload
-                std::memcpy(buffer.data(), source, count);
-            }
-            flow.offset += count;
+            // release_output schedules the writer on this owner. The slice
+            // remains valid through framing, before the pump can yield.
+            const auto bytes = flow.output.substr(flow.offset, capacity);
+            flow.offset += bytes.size();
             if (flow.offset == flow.output.size())
             {
                 flow.release_output();
@@ -1525,28 +1520,23 @@ struct session
                         // The producer cannot publish its next slice until the pump yields.
                         // Park now, without choosing the same empty stream again.
                         flow.deferred = true;
-                        return {.size = count, .status = wire::body_status::pause, .borrowed = source};
+                        return {.bytes = bytes, .status = wire::body_status::pause, .borrow_through_write = true};
                     }
                     // The gateway supplied the complete body. End on the last
                     // credited DATA fragment, including across a window stall.
-                    return {.size = count, .status = end_body(state), .borrowed = source};
+                    return {.bytes = bytes, .status = end_body(state), .borrow_through_write = true};
                 }
             }
-            // release_output schedules the writer on this owner. Its slice stays valid until the pump yields.
-            return {.size = count, .borrowed = flow.borrow_output ? source : nullptr};
+            return {.bytes = bytes, .borrow_through_write = flow.borrow_output};
         }
-        const auto count = std::min(buffer.size(), state.outgoing.size() - state.offset);
-        if (count)
-        {
-            // NOLINTNEXTLINE(bugprone-not-null-terminated-result): binary DATA payload, not a C string
-            std::memcpy(buffer.data(), state.outgoing.data() + state.offset, count);
-        }
-        state.offset += count;
-        if (state.offset == state.outgoing.size())
-        {
-            return {.size = count, .status = end_body(state)};
-        }
-        return {.size = count};
+        // A buffered client upload can retire in finish_data. Frame its
+        // bytes immediately and never lend them to a pending write.
+        const auto bytes = std::string_view(state.outgoing).substr(state.offset, capacity);
+        state.offset += bytes.size();
+        return {
+            .bytes = bytes,
+            .status = state.offset == state.outgoing.size() ? end_body(state) : wire::body_status::more
+        };
     }
 
     // The body has ended: the stream ends with it or with the trailers.
