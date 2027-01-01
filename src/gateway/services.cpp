@@ -1329,7 +1329,17 @@ struct static_files::implementation
         // path to fstatat: AT_SYMLINK_NOFOLLOW only applies to the last component.
         const auto until = next_validation();
         struct stat info{};
-        if (::fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(info.st_mode))
+        if (::fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) < 0)
+        {
+            // A missing leaf is a complete lookup, including for an optional
+            // representation or index. Do not open it again or cache the miss.
+            if (errno == ENOENT)
+            {
+                return text("Not Found\n", 404);
+            }
+            return {};
+        }
+        if (S_ISREG(info.st_mode))
         {
             const auto version = version_of(info);
             return find_file(path, {&version, until});

@@ -1675,6 +1675,29 @@ TEST_CASE("static file validation windows are fixed, bounded by TTL and bypassed
 #endif
 }
 
+TEST_CASE("revalidated file misses never hide a newly created representation or directory index")
+{
+    directory dir;
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
+    options.revalidate = true;
+    options.share_cached_body = true;
+    options.revalidate_interval = 30s;
+    const g::static_files files("/s", dir.path, options);
+    const auto asset = request("/s/style.css.br?revision=2");
+    const auto index = request("/s/sub/");
+    CHECK(files.serve(asset).status == 404);
+    CHECK(files.serve(index).status == 404);
+    dir.write("style.css.br", "new");
+    dir.write("sub/index.html", "index");
+    const auto first = files.serve(asset);
+    const auto second = files.serve(index);
+    CHECK(first.status == 200);
+    CHECK(first.body_view() == "new");
+    CHECK(second.status == 200);
+    CHECK(second.body_view() == "index");
+}
+
 TEST_CASE("static file cache revalidation follows edits, replacement, directory indexes and removal")
 {
     directory dir;
