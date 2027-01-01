@@ -478,36 +478,34 @@ void run(const pace::tls::config& tls)
 }
 ```
 
-内核按地址对 UDP 数据报做哈希，而客户端的 NAT 重新绑定、客户端迁移以及多路径的每条路径都会改变地址，所以监听器组
-改为按连接 ID 路由。每个工作线程签发的连接 ID 以它的序号结尾：即连接 ID 策略给出的 ID 再追加一个八位组，因此策略的
-ID 最多 19 个八位组。目标连接 ID 以某个工作线程序号结尾的数据报都会到达该工作线程。客户端的第一个 Initial 包和 0-RTT
-包带的是客户端自选的连接 ID。在内核按地址把一个端口的数据报分散到其各套接字上的系统（Linux、FreeBSD）上，它们留在
-收到它们的套接字所属的工作线程，该地址之后的每个包也都到达这里，即使客户端选的 ID 恰好以另一个工作线程的序号结尾。
-在由一个套接字接收所有数据报的系统上，它们交给该八位组所指的工作线程或该连接 ID 的哈希所选的工作线程，使每次重传都
-到达同一个工作线程。
+监听器组按目标连接 ID（CID）路由。即使 NAT 重新绑定、客户端迁移或使用多路径使地址发生变化，连接也留在原工作线程。
+每个工作线程在签发器生成的 CID 末尾追加一个字节的线程编号。自定义签发器在所有线程上都要使用同一固定长度，
+取值为 1 到 19 字节。
+
+客户端的首个 Initial 和 0-RTT 包携带客户端自选的 CID。默认情况下，在内核按地址分配数据报的系统（Linux 和 FreeBSD）
+上，由收到它们的工作线程处理。在一个套接字接收所有流量的系统上，监听器组按线程编号或 CID 的哈希值选择线程。
+新握手的负载均衡见[监听器组选项](#listener_group_options-与-worker_routing)。
 
 服务器的连接 ID 投入使用之后，数据报按下面的方式到达它的工作线程：
 
 ```mermaid
 flowchart TD
-    dgram["目标连接 ID 以工作线程 k<br/>的八位组结尾的数据报"] --> ebpf{"Linux 且已加载<br/>eBPF 程序？"}
-    ebpf -->|是| own["内核把它交给<br/>工作线程 k 的套接字"]
-    ebpf -->|否| arrive["它到达某个工作线程的套接字：<br/>按地址哈希，或唯一的那个套接字"]
-    arrive --> same{"那是工作线程 k 吗？"}
+    dgram["发往工作线程 k 的数据报"] --> arrive["内核按 BPF 或地址哈希选择套接字，<br/>或交给唯一的套接字"]
+    arrive --> same{"收到数据报的是工作线程 k 吗？"}
     same -->|是| handle["由工作线程 k 处理"]
     same -->|否| forward["经队列交给工作线程 k，<br/>并唤醒它的上下文"]
-    own --> handle
     forward --> handle
 ```
 
-- **Linux。** 每个工作线程以 `SO_REUSEPORT` 把自己的套接字绑定到该端口并从它发送，所以回复保持客户端所用的地址。
-  挂在这些套接字上的 eBPF 程序（`SO_ATTACH_REUSEPORT_EBPF`）从 `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY` 中选出拥有者的
-  套接字；其他数据报仍由内核哈希分配。PACE 自行汇编该程序，用 `bpf()` 系统调用加载，不依赖 libbpf。加载需要
-  CAP_BPF（Linux 5.8 起）或 CAP_SYS_ADMIN；非特权 BPF 不包括这类程序和映射。加载失败时，`routing()` 报告
-  `worker_routing::forwarding`，`routing_diagnostic()` 给出失败的调用及错误。
-- **转交。** 没有 eBPF 程序时，收到其他工作线程连接的数据报的工作线程在进程内通过队列转交，并唤醒对方的 context。
-  `forwarded_datagrams()` 统计这些数据报。FreeBSD 用 `SO_REUSEPORT_LB` 绑定。macOS 上端口的所有数据报都由同一个
-  套接字收到，其他工作线程经由它接收。
+- **Linux。** 每个工作线程各有一个 `SO_REUSEPORT` 套接字且 `kernel_routing = true` 时，PACE 优先尝试 eBPF
+  （`SO_ATTACH_REUSEPORT_EBPF`），按工作线程编号从 `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY` 中选择套接字。
+  PACE 直接调用 `bpf()`，不依赖 libbpf。若系统拒绝该调用或因其他原因无法使用 eBPF，
+  且 `balance_initial = true`，PACE 还会尝试经典 BPF（`SO_ATTACH_REUSEPORT_CBPF`）。
+  它用工作线程编号选择按绑定顺序排列的套接字。关闭套接字后，最后一个套接字可能移到空出的位置。
+  PACE 收到数据报后仍会核对目标 CID，必要时转交给负责该连接的线程。
+- **转交。** 工作线程通过队列把数据报转交给其他线程并唤醒对方的上下文。即使内核程序已生效，
+  `forwarded_datagrams()` 也会统计这些转交。FreeBSD 用 `SO_REUSEPORT_LB` 绑定。macOS 上一个套接字
+  收到该端口的全部数据报，其他线程通过它接收。
 - **单套接字。** 没有 `SO_REUSEPORT` 的系统（Windows）上，以及设置了 `listener_group_options::single_socket` 时，
   只有第一个工作线程绑定套接字。它接收所有数据报，并替所有工作线程发送数据包，对它们都应用自己的包变换。它会告诉
   各工作线程其数据包的结果，因此对路径来说过大的数据报会计入该工作线程的路径 MTU 探测；一个工作线程有 1,024 个
@@ -521,7 +519,7 @@ flowchart TD
 因此在这类流量下，客户端的重置可能得不到核对，其连接改由空闲超时结束。`dropped_datagrams()` 统计在工作线程之间
 丢失的数据报。
 
-工作线程序号所在的最后一个八位组在线上可见：观察者能看出连接由哪个工作线程服务，并能凭这几个比特关联迁移前后的
+工作线程编号所在的最后一个八位组在线上可见：观察者能看出连接由哪个工作线程服务，并能凭这几个比特关联迁移前后的
 连接 ID。使用 `cid::quic_lb` 签发器时，这个八位组作为服务端自用八位组跟在 QUIC-LB 连接 ID 之后，并计入编码的长度，
 所以外部负载均衡器仍能解出服务器 ID；照常调用 `rotate` 即可。签发器的各副本在工作线程之间共享状态。
 
@@ -529,7 +527,7 @@ flowchart TD
 
 在各工作线程共用端口之前，监听器组先不带 `SO_REUSEPORT` 绑定一次该端口，因此已被其他套接字占用的端口会以
 `address_in_use` 失败，而不会被共用。之后同一用户的进程仍可带 `SO_REUSEPORT` 绑定该端口：它会收到部分数据报，
-并可能替换 eBPF 程序。端口不能与他人共用的服务器应使用自己专属的用户运行，与使用 `reuse_port` 的 TCP 监听器相同。
+并可能替换套接字选择程序。端口不能与他人共用的服务器应使用自己专属的用户运行，与使用 `reuse_port` 的 TCP 监听器相同。
 
 ### qlog
 
@@ -1152,17 +1150,16 @@ struct listener_group_options
 
 | 字段 | 默认值 | 含义 |
 |:--|:--|:--|
-| `kernel_routing` | `true` | Linux：加载把数据报引到其工作线程套接字的 eBPF 程序。为 false 时在进程内转交 |
+| `kernel_routing` | `true` | 在 Linux 上尝试 eBPF。设为 `false` 时同时禁用 eBPF 和经典 BPF |
 | `single_socket` | `false` | 只在第一个工作线程上绑定一个套接字，由它替所有工作线程收发。没有 `SO_REUSEPORT` 时（Windows）总是如此 |
-| `balance_initial` | `false` | Linux 内核路由生效时，按连接数分配客户端发起的新握手 |
+| `balance_initial` | `false` | 优先把符合条件的 Initial 分配给连接较少的线程。允许在 eBPF 不可用时回退到经典 BPF |
 
-启用后，如果客户端的目标连接 ID 没有指定工作线程，监听器组优先选择分配到的连接较少的线程。
-负载相同时保留收到首包的线程。排队中的握手也计入负载，同一个初始 ID 的重传和后续 0-RTT 数据
-交给同一个线程。首批数据报可能经过进程内转交，已建立的连接不会迁移。该策略按连接数计量，
-不考虑流量和 CPU 占用。使用单套接字或内核路由不可用时，保留原有分配方式。
+开启 `balance_initial` 且任一内核程序生效时，若新 Initial 的目标 CID 未指定工作线程，PACE 优先选择
+已分配连接数最少的线程，计数包括排队中的握手。负载相同时保留收到首包的线程。同一初始 CID 的重传和后续
+0-RTT 包沿用该分配。若 CID 长度与监听器组一致且末字节为有效线程编号，就已指定线程。Retry 后使用的 CID 也遵循该规则。
+首批数据报可能经过进程内转交，已建立的连接留在原线程。使用单套接字或内核路由未生效时，沿用原有分配方式。
 
-`worker_routing::kernel`：由 eBPF 程序引导数据报（它无法定位的数据报仍会转交）。
-`worker_routing::forwarding`：由收到数据报的工作线程转交给拥有者。
+`worker_routing::kernel` 表示 eBPF 或经典 BPF 已生效。`worker_routing::forwarding` 表示工作线程在进程内转交数据报。
 
 ### `listener_group_base`
 
@@ -1187,9 +1184,8 @@ public:
 
 - `size()` 是工作线程数，每个工作线程一个监听器。
 - `local_endpoint()` 返回绑定的地址；端口为 0 时返回系统选定的端口。
-- `routing()` 报告数据报如何到达其工作线程；`routing_diagnostic()` 说明内核为何不做路由（例如
-  `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE): Operation not
-  permitted`），由内核路由时为空字符串。
+- `routing()` 报告路由模式。任一内核程序生效时，`routing_diagnostic()` 返回空字符串。
+  其他情况下，它会说明为何使用进程内转交。
 - `forwarded_datagrams()` 统计一个工作线程收到后转交给另一个工作线程的数据报，`dropped_datagrams()` 统计在工作
   线程之间丢失的数据报：某工作线程的转交队列已满，或中继工作线程的数据包遇到单套接字已关闭。
 

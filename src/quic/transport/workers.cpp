@@ -15,6 +15,10 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#if defined(SO_ATTACH_REUSEPORT_CBPF) && __has_include(<linux/filter.h>)
+#include <linux/filter.h>
+#define PACE_QUIC_REUSEPORT_CBPF 1
+#endif
 #endif
 
 #if defined(__linux__) && defined(SYS_bpf) && defined(SO_ATTACH_REUSEPORT_EBPF)
@@ -373,6 +377,43 @@ std::vector<bpf_instruction> steering_program(int map, std::size_t cid_length, s
     return code.finish();
 }
 
+#if defined(__linux__)
+int attach_index_steering(int socket, std::size_t cid_length) noexcept
+{
+#if defined(PACE_QUIC_REUSEPORT_CBPF)
+    if (cid_length == 0 || cid_length > 20)
+    {
+        return EINVAL;
+    }
+    // Classic UDP reuseport filters see the payload starting at byte zero.
+    // Return the worker octet, or an invalid index for normal address hashing.
+    // Check lengths before every access: an out-of-bounds load would select socket zero.
+    const auto length = static_cast<unsigned>(cid_length);
+    std::array<sock_filter, 13> filter{{
+        BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, length + 1, 0, 10),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0),
+        BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x80, 2, 0),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, length),
+        BPF_STMT(BPF_RET | BPF_A, 0),
+        BPF_STMT(BPF_LD | BPF_W | BPF_LEN, 0),
+        BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, length + 6, 0, 4),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 5),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, length, 0, 2),
+        BPF_STMT(BPF_LD | BPF_B | BPF_ABS, length + 5),
+        BPF_STMT(BPF_RET | BPF_A, 0),
+        BPF_STMT(BPF_RET | BPF_K, 0xffffffffU),
+    }};
+    const sock_fprog program{static_cast<unsigned short>(filter.size()), filter.data()};
+    return ::setsockopt(socket, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &program, sizeof(program)) == 0 ? 0 : errno;
+#else
+    (void)socket;
+    (void)cid_length;
+    return ENOPROTOOPT;
+#endif
+}
+#endif
+
 udp::socket open_group_socket(
     io_context& io,
     const udp::endpoint& local,
@@ -518,7 +559,7 @@ void worker_group::start()
         set_diagnostic("kernel routing disabled: datagrams are forwarded in the process");
         return;
     }
-#if defined(PACE_QUIC_REUSEPORT_EBPF)
+#if defined(PACE_QUIC_REUSEPORT_EBPF) || defined(PACE_QUIC_REUSEPORT_CBPF)
     std::vector<int> sockets;
     for (const auto& entry : members)
     {
@@ -531,9 +572,29 @@ void worker_group::start()
         }
         sockets.push_back(native->native_handle());
     }
-    if (auto error = attach_steering(sockets, cid_length); !error.empty())
+#if defined(PACE_QUIC_REUSEPORT_EBPF)
+    auto error = attach_steering(sockets, cid_length);
+#else
+    std::string error = "bpf() unavailable";
+#endif
+#if defined(PACE_QUIC_REUSEPORT_CBPF)
+    // An opt-in balanced group binds its UDP sockets in worker order. Unlike a
+    // socket map these indices can change after close; route() checks the CID.
+    if (!error.empty() && initial)
     {
-        set_diagnostic("eBPF socket selection unavailable, datagrams are forwarded in the process: " + error);
+        if (const auto code = attach_index_steering(sockets.front(), cid_length); code == 0)
+        {
+            error.clear();
+        }
+        else
+        {
+            error += "; SO_ATTACH_REUSEPORT_CBPF: " + std::system_category().message(code);
+        }
+    }
+#endif
+    if (!error.empty())
+    {
+        set_diagnostic("BPF socket selection unavailable, datagrams are forwarded in the process: " + error);
         return;
     }
     routing.store(worker_routing::kernel, std::memory_order_release);
@@ -701,10 +762,15 @@ bool worker_group::route(std::size_t self, bytes datagram, const udp::endpoint& 
     // an ID that names another worker. Where one socket receives everything, spread
     // the first packets by the hash of that ID instead.
     const bool first_packet = client_chosen(datagram);
-    // On kernel-steered sockets only the first flight needs help. A server-issued
-    // CID, including one returned in a Retry, already selects the right socket.
-    if (first_packet && initial && routing.load(std::memory_order_acquire) == worker_routing::kernel
-        && !owner_of(datagram))
+    // After a reuseport member closes, Linux may move the last socket into
+    // its slot. Honour the worker in a Retry CID even if the socket changed.
+    const bool balance = first_packet && initial && routing.load(std::memory_order_acquire) == worker_routing::kernel;
+    std::optional<std::size_t> target;
+    if (!first_packet || spread || balance)
+    {
+        target = owner_of(datagram);
+    }
+    if (balance && !target)
     {
         if (auto assignment = assign(self, datagram))
         {
@@ -722,11 +788,6 @@ bool worker_group::route(std::size_t self, bytes datagram, const udp::endpoint& 
                 }
             }
         }
-    }
-    std::optional<std::size_t> target;
-    if (!first_packet || spread)
-    {
-        target = owner_of(datagram);
     }
     if (!target && first_packet && spread)
     {

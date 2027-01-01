@@ -15,8 +15,8 @@
 
 // One UDP port served by the workers of a runtime. Each worker issues connection IDs that end with its index, so the
 // worker that owns a connection can be read from the destination connection ID of every datagram but a client's first
-// Initial and 0-RTT packets. Where the kernel cannot steer a datagram to the owning worker's socket (an eBPF program
-// does on Linux), the worker that receives it hands it over.
+// Initial and 0-RTT packets. Where the kernel cannot steer a datagram to the owning worker's socket (as Linux socket
+// selection can), the worker that receives it hands it over.
 namespace pace::quic::detail
 {
 // One eBPF instruction, laid out as struct bpf_insn (linux/bpf.h).
@@ -38,6 +38,11 @@ static_assert(sizeof(bpf_instruction) == 8);
 // datagram it cannot place, such as a client's first Initial, keeps the kernel's hash of its addresses. Linux loads
 // it; it is built everywhere so that tests can run it.
 std::vector<bpf_instruction> steering_program(int map, std::size_t cid_length, std::size_t workers);
+
+#if defined(__linux__)
+// Attach a selector for sockets bound in worker order. Returns zero on success, errno otherwise.
+int attach_index_steering(int socket, std::size_t cid_length) noexcept;
+#endif
 
 // Only client-chosen IDs need a table. A datagram in transit holds its entry until
 // the receiving engine can transfer it to the connection. Retry, rejection and

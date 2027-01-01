@@ -306,7 +306,7 @@ enum class http3_workers { automatic, first, every };
 | `transport` | 监听器的 QUIC 设置（[QUIC](../quic/README.zh.md)） |
 | `alt_svc_max_age` | TCP 监听器在其 HTTP/1 与 HTTP/2 响应上添加 `Alt-Svc: h3=":<port>"; ma=<seconds>`（处理器自己设置了 `Alt-Svc` 时除外），让客户端发现 HTTP/3。为空：不添加 `Alt-Svc`。不能为负 |
 | `workers` | `run` 的哪些工作线程提供 HTTP/3：`every` 经 QUIC 监听器组由每个工作线程提供；`first` 与 PACE 1.0 一样只在第一个工作线程上用一个 UDP 套接字提供；`automatic`（默认）在每个工作线程都能绑定自己套接字的系统（`SO_REUSEPORT`：Linux、macOS、各 BSD）上为 `every`，其他系统（Windows）上为 `first`。见[工作线程与 HTTP/3](#工作线程与-http3) |
-| `balance_initial` | 仅在 Linux 多工作线程和内核路由生效时，按连接数分配新握手。默认关闭。已建立的连接留在原线程。详见 [QUIC 监听器组](../quic/README.zh.md) |
+| `balance_initial` | Linux 内核路由生效时，优先把新握手分配给连接较少的线程。开启后也允许回退到经典 BPF。默认关闭。见[工作线程与 HTTP/3](#工作线程与-http3) |
 
 HTTP/3 响应不带 `Alt-Svc`。端口为 0 时，应用选一个空闲 TCP 端口，并在相同端口号上绑定 UDP。
 
@@ -412,10 +412,10 @@ POSIX 上，多个工作线程通过 `SO_REUSEPORT`（FreeBSD 上为 `SO_REUSEPO
 HTTP/3 保持原有的工作线程分配方式。
 
 `http3_listen_options::workers` 单独控制 HTTP/3。设为 `every` 时，每个 HTTP/3
-端口使用跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。内核按地址对 UDP 做哈希，而客户端的 NAT
-重新绑定或迁移时地址会变，所以监听器组改为按连接 ID 路由：每个工作线程签发的连接 ID 标明它自己，每个数据报都会到达
-拥有其连接的工作线程。在 Linux 上，进程有权限加载 eBPF 程序（CAP_BPF 或 CAP_SYS_ADMIN）时由内核完成这一步；否则由
-收到数据报的工作线程转交给拥有者。新连接分散到各工作线程。
+端口使用跨工作线程的 [`quic::listener_group`](../quic/README.zh.md#监听器组)。即使客户端地址发生变化，监听器组
+也能根据目标连接 ID 找到负责该连接的工作线程。Linux 上优先尝试 eBPF。设置 `balance_initial = true` 后，
+如果 eBPF 不可用，还会尝试经典 BPF。开启此选项且任一程序生效时，PACE 按连接数分配未指定工作线程的新 Initial。
+两者均未生效时沿用原有分配方式。工作线程仍会按需转交数据报，已建立的连接留在原线程。
 
 macOS 和 FreeBSD 以外的 BSD 上，一个 UDP 端口的所有数据报都由一个套接字接收，由它所属的工作线程转交给拥有者；
 如下面的测量所示，分散到各工作线程仍然更快。没有 `SO_REUSEPORT` 的系统（Windows）上，监听器组只能共用一个套接字，

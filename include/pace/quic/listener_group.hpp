@@ -14,8 +14,8 @@ namespace pace::quic
 /// How a listener group brings each datagram to the worker whose connection it belongs to.
 enum class worker_routing
 {
-    /// Linux: an eBPF program attached to the group's SO_REUSEPORT sockets picks the owning worker's socket from the
-    /// destination connection ID. A datagram it cannot place is still forwarded in the process.
+    /// Linux selects a socket by destination connection ID using eBPF or classic BPF.
+    /// The receiving worker still forwards datagrams that belong to another worker.
     kernel,
     /// The worker that receives a datagram hands it to the owning worker in the process.
     forwarding
@@ -24,16 +24,15 @@ enum class worker_routing
 /// Options of a listener group. Set the fields with designated initializers.
 struct listener_group_options
 {
-    /// Linux: load the eBPF program that steers datagrams to their worker's socket in the kernel. Loading needs
-    /// CAP_BPF (Linux 5.8 and later) or CAP_SYS_ADMIN; when it fails, or with false, datagrams are forwarded in the
-    /// process and routing_diagnostic() says why.
+    /// Try eBPF on Linux with one SO_REUSEPORT socket per worker. With balance_initial enabled,
+    /// also try classic BPF if eBPF is unavailable. Set false to disable both programs.
     bool kernel_routing = true;
     /// Bind one UDP socket, on the first worker, that receives the datagrams of every worker and sends theirs. Always
     /// the case where SO_REUSEPORT does not exist (Windows). When the first worker's listener closes before the
     /// others, the socket stays open for them until the last one closes.
     bool single_socket = false;
-    /// On Linux with kernel routing, prefer a worker with fewer connections for new client Initials.
-    /// The first flight may be forwarded in the process. Established connections never move.
+    /// With Linux kernel routing, direct new Initials without a worker ID to workers with fewer connections.
+    /// Also enable the classic BPF fallback for multi-worker groups. Established connections stay on their workers.
     bool balance_initial = false;
 };
 
@@ -52,8 +51,7 @@ public:
     [[nodiscard]] udp::endpoint local_endpoint() const;
     /// How datagrams reach their worker. Thread-safe.
     [[nodiscard]] worker_routing routing() const noexcept;
-    /// Why the kernel does not route the datagrams (the eBPF program could not be loaded, it was not requested, the
-    /// platform has none), or empty when it does. Thread-safe.
+    /// Empty with either kernel program. Otherwise explains why the group uses forwarding. Thread-safe.
     [[nodiscard]] std::string routing_diagnostic() const;
     /// The datagrams one worker received and handed to another since construction. Thread-safe.
     [[nodiscard]] std::uint64_t forwarded_datagrams() const noexcept;

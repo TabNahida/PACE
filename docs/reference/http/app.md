@@ -315,7 +315,7 @@ HTTP/3 builds only.
 | `transport` | QUIC settings of the listener ([QUIC](../quic/README.md)) |
 | `alt_svc_max_age` | The TCP listener adds `Alt-Svc: h3=":<port>"; ma=<seconds>` to its HTTP/1 and HTTP/2 responses, unless the handler set `Alt-Svc` itself, so clients find HTTP/3. Empty: no `Alt-Svc`. Must not be negative |
 | `workers` | Which workers of `run` serve HTTP/3: `every`, through a QUIC listener group; `first`, from one UDP socket, as PACE 1.0 did; `automatic` (the default), `every` where each worker can bind its own socket (`SO_REUSEPORT`: Linux, macOS, the BSDs) and `first` elsewhere (Windows). See [Workers and HTTP/3](#workers-and-http3) |
-| `balance_initial` | With multiple workers and Linux kernel routing, distribute new handshakes by connection count. Off by default. Existing connections stay on their workers. See [QUIC listener groups](../quic/README.md) |
+| `balance_initial` | With Linux kernel routing, distribute new handshakes by assigned connection count. Also enables the classic BPF fallback. Off by default. See [Workers and HTTP/3](#workers-and-http3) |
 
 HTTP/3 responses carry no `Alt-Svc`. With port 0, the app picks a free TCP port and binds UDP on the same number.
 
@@ -441,11 +441,11 @@ This option applies to multi-worker `run` on POSIX. HTTP/1 admission callbacks, 
 TLS, HTTP/2 and HTTP/3 keep their existing worker assignment.
 
 `http3_listen_options::workers` controls HTTP/3 independently. With `every`, each HTTP/3 port uses a
-[`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The kernel hashes UDP by addresses, which change when a client's NAT rebinds or the client migrates, so the group routes by
-connection ID instead: each worker issues connection IDs that name it, and every datagram reaches the worker that
-owns its connection. On Linux an eBPF program does this in the kernel when the process may load it (CAP_BPF or
-CAP_SYS_ADMIN); otherwise the worker that receives a datagram hands it to the owner. New connections spread across
-the workers.
+[`quic::listener_group`](../quic/README.md#listener-groups) across the workers. The destination connection ID
+identifies the owning worker even if the client's address changes. On Linux the group tries eBPF first. With
+`balance_initial = true` it also tries classic BPF if eBPF is unavailable. With this option and either program active,
+PACE assigns new Initials without a worker ID by connection count. Otherwise the usual distribution applies.
+Workers forward datagrams as needed. Established connections stay on their original workers.
 
 On macOS and the BSDs other than FreeBSD one socket of a UDP port receives every datagram, and its worker forwards
 each to its owner; spreading still pays, as the measurements below show. Where `SO_REUSEPORT` does not exist

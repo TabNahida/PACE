@@ -568,40 +568,35 @@ void run(const pace::tls::config& tls)
 }
 ```
 
-The kernel hashes UDP datagrams by their addresses, and a client's addresses change when its NAT rebinds, when it
-migrates and on each multipath path, so a group routes by connection ID instead. Each worker issues connection IDs
-that end with its index: the connection ID policy's ID with one octet appended, so IDs of a policy may have at most
-19 octets. Every datagram whose destination connection ID ends with a worker's index reaches that worker. A client's
-first Initial and 0-RTT packets carry a connection ID the client chose. Where the kernel spreads a port's datagrams across its sockets by address (Linux,
-FreeBSD), they stay with the worker whose socket receives them, as every later packet from that address does, even
-when the client's choice happens to end with another worker's index. Where one socket receives every datagram, they
-go to the worker that octet names or a hash of the connection ID picks, so every retransmission reaches the same
-worker.
+The group routes by destination connection ID (CID), so a change of client address during NAT rebinding,
+migration or multipath use preserves worker affinity. Each worker appends its one-byte index to the issuer's CID.
+A custom issuer must use a fixed length of 1 to 19 bytes across all workers.
+
+A client's first Initial and 0-RTT packets carry a client-chosen CID. By default, where the kernel distributes
+datagrams by address (Linux and FreeBSD), the receiving worker handles those packets. Where one socket receives
+all traffic, the group uses the worker index or a hash of the CID. The
+[listener group options](#listener_group_options-and-worker_routing) describe how to balance new handshakes.
 
 Once the server's connection IDs are in use, a datagram reaches its worker like this:
 
 ```mermaid
 flowchart TD
-    dgram["datagram whose destination connection ID<br/>ends with worker k's octet"] --> ebpf{"Linux, with the<br/>eBPF program loaded?"}
-    ebpf -->|yes| own["the kernel delivers it<br/>to worker k's socket"]
-    ebpf -->|no| arrive["it arrives at some worker's socket:<br/>by address hash, or the one socket"]
-    arrive --> same{"is that worker k?"}
+    dgram["datagram for worker k"] --> arrive["kernel selects a socket by BPF,<br/>address hash or single-socket delivery"]
+    arrive --> same{"did worker k receive it?"}
     same -->|yes| handle["worker k handles it"]
     same -->|no| forward["handed to worker k through a queue<br/>and a wake-up of its context"]
-    own --> handle
     forward --> handle
 ```
 
-- **Linux.** Every worker binds its own socket to the port with `SO_REUSEPORT`, and sends from it, so replies keep
-  the address the client used. An eBPF program attached to the sockets (`SO_ATTACH_REUSEPORT_EBPF`) selects the
-  owning worker's socket from a `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY`; other datagrams keep the kernel's hash. PACE
-  assembles the program and loads it with the `bpf()` system call, without libbpf. Loading needs CAP_BPF (Linux 5.8
-  and later) or CAP_SYS_ADMIN; unprivileged BPF does not cover these program and map types. When it fails,
-  `routing()` reports `worker_routing::forwarding` and `routing_diagnostic()` the failed call and its error.
-- **Forwarding.** Without the eBPF program the worker that receives a datagram of another worker's connection hands
-  it over in the process, through a queue and a wake-up of that worker's context. `forwarded_datagrams()` counts
-  them. FreeBSD binds with `SO_REUSEPORT_LB`. On macOS one socket of the port receives every datagram, so the other
-  workers receive through it.
+- **Linux.** With a separate `SO_REUSEPORT` socket per worker and `kernel_routing = true`, PACE tries eBPF
+  (`SO_ATTACH_REUSEPORT_EBPF`) first. It selects the socket by worker ID from a `BPF_MAP_TYPE_REUSEPORT_SOCKARRAY`.
+  PACE calls `bpf()` directly without libbpf. If the system denies the call or eBPF is otherwise unavailable,
+  PACE also tries classic BPF (`SO_ATTACH_REUSEPORT_CBPF`) when `balance_initial = true`.
+  It uses the worker index as the socket's position in bind order. Closing a socket can move the last socket
+  into its slot. PACE checks the destination CID on receipt and forwards to the owning worker when needed.
+- **Forwarding.** A worker passes a datagram for another worker through a queue and wakes that worker's context.
+  `forwarded_datagrams()` counts these transfers even when a kernel program is active. FreeBSD binds with
+  `SO_REUSEPORT_LB`. On macOS one socket of the port receives every datagram, so the other workers receive through it.
 - **One socket.** Where `SO_REUSEPORT` does not exist (Windows), and with `listener_group_options::single_socket`,
   only the first worker binds a socket. It receives every datagram and sends the packets of every worker, applying
   its packet transform to all of them. It tells each worker what became of its packets, so a datagram too large for
@@ -627,7 +622,7 @@ worker.
 
 Before the workers share the port, the group binds it once without `SO_REUSEPORT`, so a port another socket already
 holds fails with `address_in_use` instead of being shared. A process of the same user can still bind the port
-with `SO_REUSEPORT` afterwards: it then receives part of the datagrams and may replace the eBPF program. Run
+with `SO_REUSEPORT` afterwards: it then receives part of the datagrams and may replace the socket selection program. Run
 servers that must not share their ports under users of their own, as for TCP listeners with `reuse_port`.
 
 ### qlog
@@ -1311,18 +1306,19 @@ struct listener_group_options
 
 | Field | Default | Meaning |
 |:--|:--|:--|
-| `kernel_routing` | `true` | Linux: load the eBPF program that steers datagrams to their worker's socket. False: forward in the process |
+| `kernel_routing` | `true` | Try eBPF on Linux. Setting this to `false` disables both eBPF and classic BPF |
 | `single_socket` | `false` | Bind one socket, on the first worker, which receives and sends for every worker. Always the case without `SO_REUSEPORT` (Windows) |
-| `balance_initial` | `false` | Prefer a less busy worker for new client Initials when Linux kernel routing is active |
+| `balance_initial` | `false` | Balance eligible Initials by assigned connection count. Also allow classic BPF if eBPF is unavailable |
 
-With this option enabled, a client destination ID that names no worker goes to the worker with the fewest
-assigned connections. The receiving worker wins ties. Counts include queued handshakes. Retransmissions and
-subsequent 0-RTT packets for the same initial ID go to the same worker. The first flight may need in-process
-forwarding. Established connections stay on their workers. Counts do not measure traffic volume or CPU time.
-Single-socket groups and groups without kernel routing keep their usual distribution.
+With `balance_initial` enabled and either kernel program active, PACE assigns a new client Initial whose CID
+names no worker to a worker with the fewest assigned connections, including queued handshakes. The receiving
+worker wins ties for the lowest count. Retransmissions and subsequent 0-RTT packets for that initial CID keep their assignment.
+A CID of the group's length ending in a valid worker index already names a worker. This includes Retry CIDs.
+The first flight may cross workers. Established connections stay on their workers. Single-socket groups and
+groups without kernel routing keep their usual distribution.
 
-`worker_routing::kernel`: the eBPF program steers datagrams (a datagram it cannot place is still forwarded).
-`worker_routing::forwarding`: the receiving worker hands datagrams to their owner.
+`worker_routing::kernel` indicates that either BPF program is active. With `worker_routing::forwarding`,
+workers route datagrams in the process.
 
 ### `listener_group_base`
 
@@ -1347,9 +1343,8 @@ The policy-independent part of a listener group. Not copyable or movable. Every 
 
 - `size()` is the number of workers, one listener each.
 - `local_endpoint()` returns the bound address, with the port the system chose for port 0.
-- `routing()` reports how datagrams reach their worker; `routing_diagnostic()` why the kernel does not route them
-  (for example `eBPF socket selection unavailable, datagrams are forwarded in the process: bpf(BPF_MAP_CREATE):
-  Operation not permitted`), or an empty string when it does.
+- `routing()` reports the routing mode. `routing_diagnostic()` is empty with either kernel program.
+  Otherwise it explains why the group uses forwarding.
 - `forwarded_datagrams()` counts the datagrams one worker received and handed to another, and
   `dropped_datagrams()` those lost between workers: a worker's forwarding queue was full, or a relay worker's packet
   found the single socket closed.

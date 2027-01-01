@@ -26,6 +26,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#if defined(__linux__)
+#include <cerrno>
+
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#endif
 
 namespace
 {
@@ -436,7 +443,7 @@ TEST_CASE("a connection that moves to a new client port stays with its worker")
 
 TEST_CASE("a listener group forwards datagrams in the process when the kernel does not route them")
 {
-    group_server server(4, make_group({}, {.kernel_routing = false}));
+    group_server server(4, make_group({}, {.kernel_routing = false, .balance_initial = true}));
     CHECK(server.group().routing() == quic::worker_routing::forwarding);
     // The diagnostic names the first reason: without SO_REUSEPORT (Windows) the group always has one socket.
     const auto diagnostic = server.group().routing_diagnostic();
@@ -454,7 +461,7 @@ TEST_CASE("a single-socket listener group receives and sends for every worker fr
 {
     // The mode of platforms without SO_REUSEPORT (Windows).
     constexpr std::size_t workers = 3;
-    group_server server(workers, make_group({}, {.single_socket = true}));
+    group_server server(workers, make_group({}, {.single_socket = true, .balance_initial = true}));
     CHECK(server.group().routing() == quic::worker_routing::forwarding);
     CHECK(server.group().routing_diagnostic().find("one socket") != std::string::npos);
     CHECK(migrate_clients(server, 8).size() >= 2);
@@ -779,6 +786,112 @@ TEST_CASE("where the kernel spreads by address, a client's first packets stay wi
     {
         engine->close();
     }
+}
+
+#if defined(__linux__)
+TEST_CASE("classic Linux reuseport steering selects a socket from the QUIC payload")
+{
+    namespace detail = quic::detail;
+    pace::io_context io;
+    pace::udp::endpoint local{"127.0.0.1", 0};
+    std::vector<pace::udp::socket> receivers;
+    std::array<pollfd, 3> slots{};
+    for (auto& slot : slots)
+    {
+        auto& socket =
+            receivers.emplace_back(detail::open_group_socket(io, local, {}, detail::group_socket::reuse_port));
+        local = socket.local_endpoint();
+        slot = {socket.native_handle(), POLLIN, 0};
+    }
+    const pace::udp::socket sender(io, pace::udp::endpoint{"127.0.0.1", 0});
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(local.port);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const auto receive = [&](std::span<const std::byte> packet) -> std::size_t
+    {
+        const auto sent = ::sendto(
+            sender.native_handle(),
+            packet.data(),
+            packet.size(),
+            0,
+            reinterpret_cast<const sockaddr*>(&address),
+            sizeof(address)
+        );
+        require(sent == static_cast<ssize_t>(packet.size()), "send loopback datagram");
+        require(::poll(slots.data(), slots.size(), 1000) == 1, "one listener received the datagram");
+        for (std::size_t i = 0; i < slots.size(); ++i)
+        {
+            if ((slots[i].revents & POLLIN) != 0)
+            {
+                std::array<std::byte, 1200> buffer{};
+                require(::recv(slots[i].fd, buffer.data(), buffer.size(), MSG_DONTWAIT) == sent, "consume datagram");
+                return i;
+            }
+        }
+        return slots.size();
+    };
+    const auto fallback = receive(long_packet(1, 0, 12, std::byte{}));
+    REQUIRE(fallback < slots.size());
+    std::vector<std::byte> short_header;
+    for (const auto length : {2U, 13U, 20U})
+    {
+        CAPTURE(length);
+        const auto code = detail::attach_index_steering(slots[0].fd, length);
+        if (code == ENOPROTOOPT || code == EPERM || code == EACCES || code == EOPNOTSUPP)
+        {
+            MESSAGE("classic socket selection unavailable on this host, errno " << code);
+            return;
+        }
+        REQUIRE(code == 0);
+        short_header.assign(1 + length, std::byte{});
+        short_header.front() = std::byte{0x40};
+        for (std::size_t i = 0; i < slots.size(); ++i)
+        {
+            short_header.back() = static_cast<std::byte>(i);
+            CHECK(receive(short_header) == i);
+            CHECK(receive(long_packet(1, 0, length, short_header.back())) == i);
+        }
+        CHECK(receive(std::span(short_header).first(length)) == fallback);
+        CHECK(receive(long_packet(1, 0, 12, std::byte{1})) == fallback);
+        CHECK(receive(long_packet(1, 0, length, std::byte{255})) == fallback);
+        const auto packet = long_packet(1, 0, length, std::byte{2});
+        CHECK(receive(std::span(packet).first(5 + length)) == fallback);
+    }
+    // Linux fills the vacant index with the last bound socket.
+    receivers[1].close();
+    slots[1].fd = -1;
+    short_header.back() = std::byte{1};
+    CHECK(receive(short_header) == 2);
+}
+#endif
+
+TEST_CASE("a balanced group rechecks a Retry ID when reuseport delivers it to another worker")
+{
+    namespace detail = quic::detail;
+    pace::io_context io;
+    auto group =
+        std::make_shared<detail::worker_group>(2, quic::listener_group_options{.kernel_routing = false}, false);
+    const auto workers = group_engines(io, group);
+    group->spread = false;
+    group->initial = std::make_shared<detail::initial_table>();
+    group->initial->load.resize(2);
+    group->routing = quic::worker_routing::kernel;
+    const pace::udp::endpoint peer{"127.0.0.1", 9};
+    for (const auto version : {1U, 0x6b3343cfU})
+    {
+        for (const auto type : {0U, 1U})
+        {
+            const auto packet = long_packet(version, type + (version == 1 ? 0U : 1U), group->cid_length, std::byte{1});
+            CHECK_FALSE(group->route(1, packet, peer, {}));
+            CHECK(group->route(0, packet, peer, {}));
+        }
+    }
+    CHECK(group->members[1]->inbox.size() == 4);
+    CHECK(group->initial->routes.empty());
+    workers[1]->close();
+    CHECK_FALSE(group->route(0, long_packet(1, 0, group->cid_length, std::byte{1}), peer, {}));
+    workers[0]->close();
 }
 
 TEST_CASE("client Initial reservations follow the full ID and release on rejection and queue drop")
