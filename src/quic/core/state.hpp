@@ -1208,6 +1208,52 @@ public:
         }
     }
 
+    // Dispose of a fully accepted page with its contained packets. A prefix
+    // ending in the middle of a page releases only the accepted slots.
+    template <class Accept>
+    void consume_front(std::size_t limit, Accept&& accept) noexcept
+    {
+        static_assert(std::is_nothrow_invocable_r_v<bool, Accept&, outgoing_packet&>);
+        limit = std::min(limit, count_);
+        while (limit)
+        {
+            auto& slots = pages_.front()->slots;
+            const auto end = std::min(width, first_ + limit);
+            auto i = first_;
+            for (; i < end; ++i)
+            {
+                auto& slot = slots[i];
+                if (!slot)
+                {
+                    std::terminate();
+                }
+                if (!accept(*slot))
+                {
+                    break;
+                }
+            }
+            const auto taken = i - first_;
+            count_ -= taken;
+            limit -= taken;
+            if (i == width || !count_)
+            {
+                pages_.pop_front();
+                first_ = 0;
+            }
+            else
+            {
+                while (first_ != i)
+                {
+                    slots[first_++].reset();
+                }
+            }
+            if (i != end)
+            {
+                return;
+            }
+        }
+    }
+
     void clear() noexcept
     {
         pages_.clear();

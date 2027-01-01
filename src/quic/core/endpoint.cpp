@@ -675,17 +675,28 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
         space.loss_at = std::min(space.loss_at, c->now());
         wake = true;
     }
-    // Release each accepted slot while its metadata is hot. Nothing below
+    // Release the accepted prefix while its metadata is hot. Nothing below
     // calls the connection until the whole prefix has been accounted for.
     std::size_t n = 0;
-    do
+    const auto consume = [&](outgoing_packet& packet) noexcept
     {
-        auto& packet = packets.front();
+        if (n >= 2 && !accept(packet, n))
+        {
+            return false;
+        }
         jumbo_slots -= packet.extra_slots;
         recycle(packet.data);
-        packets.pop_front();
         ++n;
-    } while (n == 1 || (n < available && accept(packets.front(), n)));
+        return true;
+    };
+#if defined(_LIBCPP_VERSION)
+    while (n < available && consume(packets.front()))
+    {
+        packets.pop_front();
+    }
+#else
+    packets.consume_front(available, consume);
+#endif
     space.awaiting_send.erase(
         space.awaiting_send.begin(),
         space.awaiting_send.begin() + static_cast<std::ptrdiff_t>(n)

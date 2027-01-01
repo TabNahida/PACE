@@ -2371,6 +2371,48 @@ TEST_CASE("native QUIC grouped packet slots survive partial drains and release e
     CHECK(queue.empty());
 }
 
+TEST_CASE("a QUIC port releases complete and partial pages only through the accepted prefix")
+{
+    using namespace quic::detail;
+    packet_queue queue;
+    std::array<std::weak_ptr<const packet_route>, 27> owners;
+    for (std::size_t i = 0; i < owners.size(); ++i)
+    {
+        auto& packet = queue.emplace_back();
+        packet.path_id = static_cast<std::uint32_t>(i);
+        attach_slice(packet, {});
+        owners[i] = packet.route;
+    }
+    queue.pop_front();
+    auto* next = &queue[18];
+    std::size_t index = 1;
+    queue.consume_front(
+        24,
+        [&](outgoing_packet& packet) noexcept
+        {
+            if (packet.path_id != index || index == 19)
+            {
+                return false;
+            }
+            ++index;
+            return true;
+        }
+    );
+    REQUIRE(queue.size() == 8);
+    CHECK(&queue.front() == next);
+    for (std::size_t i = 0; i < owners.size(); ++i)
+    {
+        CHECK(owners[i].expired() == (i < 19));
+    }
+    queue.consume_front(5, [](outgoing_packet&) noexcept { return true; });
+    REQUIRE(queue.size() == 3);
+    CHECK(queue.front().path_id == 24);
+    queue.consume_front(8, [](outgoing_packet&) noexcept { return true; });
+    CHECK(queue.empty());
+    CHECK(owners.back().expired());
+    CHECK(queue.emplace_back().path_id == 0);
+}
+
 TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet")
 {
     using namespace quic::detail;
