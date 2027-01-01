@@ -6638,6 +6638,44 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     CHECK(stream.position == 0);
 }
 
+TEST_CASE("QUIC copies packet views into bounded unread chunks and adopts reassembled storage")
+{
+    using namespace quic::detail;
+    stream_buffer stream;
+    buffer packet(2048, std::byte{1});
+    stream.push_ready(bytes{packet});
+    stream.position = 100;
+    std::ranges::fill(packet, std::byte{2});
+    stream.push_ready(bytes{packet});
+    CHECK_FALSE(stream.later());
+    CHECK(stream.position == 100);
+    std::ranges::fill(packet, std::byte{3});
+    stream.push_ready(bytes{packet}.first(1));
+    stream.push_ready(bytes{packet}.subspan(1));
+    std::ranges::fill(packet, std::byte{4});
+    stream.push_ready(std::move(packet));
+    buffer next(4096, std::byte{5});
+    const auto* data = next.data();
+    stream.push_ready(std::move(next));
+    REQUIRE(stream.later());
+    REQUIRE(stream.later()->size() == 2);
+    const auto check = [&](std::byte first, std::byte second)
+    {
+        REQUIRE(stream.ready.size() == 4096);
+        CHECK(std::ranges::equal(bytes{stream.ready}.first(2048), buffer(2048, first)));
+        CHECK(std::ranges::equal(bytes{stream.ready}.subspan(2048), buffer(2048, second)));
+    };
+    check(std::byte{1}, std::byte{2});
+    stream.position = 0;
+    stream.pop_ready();
+    check(std::byte{3}, std::byte{4});
+    stream.pop_ready();
+    CHECK(stream.ready.data() == data);
+    check(std::byte{5}, std::byte{5});
+    stream.pop_ready();
+    CHECK(stream.ready.empty());
+}
+
 TEST_CASE("QUIC reads a complete small stream once and honors a later reliable reset")
 {
     using namespace quic::detail;

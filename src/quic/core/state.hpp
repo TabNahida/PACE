@@ -470,6 +470,7 @@ struct stream_buffer : stream_end_flags
         return std::get_if<chunks>(&extra);
     }
 
+    void push_ready(bytes part);
     void push_ready(buffer part);
     void pop_ready();
     void clear_receive();
@@ -528,6 +529,7 @@ struct stream_buffer : stream_end_flags
     }
 
 private:
+    void store_ready(bytes part, buffer* owner);
     stream_reference sender_;
 };
 

@@ -82,11 +82,24 @@ void assembler::clear()
     parts.clear();
 }
 
+void stream_buffer::push_ready(bytes part)
+{
+    store_ready(part, nullptr);
+}
+
 void stream_buffer::push_ready(buffer part)
 {
+    store_ready(part, &part);
+}
+
+void stream_buffer::store_ready(bytes part, buffer* owner)
+{
+    // In-order input borrows the packet only until this call returns.
+    // Copy directly into a mergeable tail, or adopt a reassembled chunk.
+    const auto take = [&] { return owner ? std::move(*owner) : buffer(part.begin(), part.end()); };
     if (ready.empty())
     {
-        ready = std::move(part);
+        ready = take();
         return;
     }
     // Keep the first fragment allocation, then pack adjacent unread bytes into bounded chunks.
@@ -108,7 +121,7 @@ void stream_buffer::push_ready(buffer part)
     {
         queued = &extra.emplace<chunks>();
     }
-    queued->push_back(std::move(part));
+    queued->push_back(take());
 }
 
 void stream_buffer::pop_ready()
@@ -379,7 +392,7 @@ bool connection_state::receive_stream(
         }
         else
         {
-            s->push_ready(buffer(data.begin(), data.end()));
+            s->push_ready(data);
         }
         fragments.next = end;
         return complete;
