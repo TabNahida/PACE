@@ -164,6 +164,11 @@ void socket_completion_access::close(io_context& io, native_socket_type fd) noex
 
 bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
 {
+    return arm(static_cast<readiness_operation&>(operation), handle);
+}
+
+bool io_context::arm(readiness_operation& operation, std::coroutine_handle<> handle)
+{
     profiling::scope timing(profiling::stage::io_arm);
     check_affinity(this);
     if (stopped())

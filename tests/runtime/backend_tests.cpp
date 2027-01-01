@@ -345,6 +345,42 @@ TEST_CASE("a full protocol output batch resumes overflow immediately and observe
     CHECK(immediate + cancelled == count);
 }
 
+TEST_CASE("a protocol-owned read watch retires exactly once on cancellation and close")
+{
+    pace::io_context io;
+    pace::udp::socket sender(io, {"127.0.0.1", 0});
+    pace::udp::socket target(io, {"127.0.0.1", 0});
+    const auto fd = target.native_handle();
+    unsigned interrupted = 0;
+    const auto reader = [&]() -> pace::task<void>
+    {
+        const auto error = co_await pace::socket_completion_access::watched_read{io, fd};
+        require(error.code() == std::errc::operation_canceled, "watch did not observe cancellation");
+        ++interrupted;
+    };
+    const auto exercise = [&]() -> pace::task<void>
+    {
+        pace::scheduler_access::start_inline(io, reader());
+        io.cancel(fd);
+        io.cancel(fd);
+        co_await io.yield();
+        require(interrupted == 1, "duplicate completion after cancellation");
+
+        notify(sender.native_handle(), target);
+        const auto error = co_await pace::socket_completion_access::watched_read{io, fd};
+        require(!error, "re-armed watch lost incoming bytes");
+        drain(fd);
+
+        pace::scheduler_access::start_inline(io, reader());
+        target.close();
+        co_await io.yield();
+        require(interrupted == 2, "close left a registered reader");
+        io.stop();
+    };
+    io.spawn(exercise());
+    io.run();
+}
+
 TEST_CASE("backend selection reports the backend actually in use")
 {
     pace::io_context io;

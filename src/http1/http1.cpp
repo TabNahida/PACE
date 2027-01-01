@@ -646,6 +646,12 @@ struct request_window
         return {bytes.get(), size};
     }
 
+    // Keep the storage descriptor used only by try_read out of the idle coroutine frame.
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
     std::optional<std::size_t> read_ready(tcp::stream& stream, std::size_t max_bytes)
     {
         const auto limit = preferred == wide ? wide : head_window;
@@ -2867,9 +2873,9 @@ public:
     }
 
     template <class Transport>
-    void start(Transport& stream, std::optional<std::chrono::milliseconds> limit, cancellation_source* stop = nullptr)
+    void start(Transport& stream, std::optional<std::chrono::milliseconds> limit)
     {
-        start(stream, limit, stop, limit ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
+        start(stream, limit, limit ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{});
     }
 
     /// Starts a phase that began at `now`, which the caller read from steady_clock. A server reads the clock once
@@ -2878,7 +2884,6 @@ public:
     void start(
         Transport& stream,
         std::optional<std::chrono::milliseconds> limit,
-        cancellation_source* stop,
         std::chrono::steady_clock::time_point now
     )
     {
@@ -2892,7 +2897,6 @@ public:
         const auto duration = *limit;
         close_ = [](void* target) { static_cast<Transport*>(target)->close(); };
         target_ = &stream;
-        stop_ = stop;
         const auto room = std::chrono::steady_clock::time_point::max() - now;
         end_ = duration >= std::chrono::duration_cast<std::chrono::milliseconds>(room)
                    ? std::chrono::steady_clock::time_point::max()
@@ -3088,15 +3092,10 @@ private:
     void close() const
     {
         close_(target_);
-        if (stop_)
-        {
-            stop_->request_timeout();
-        }
     }
 
     void (*close_)(void*) = nullptr;
     void* target_ = nullptr;
-    cancellation_source* stop_ = nullptr;
     time_point end_{};
     bool active_ = false, expired_ = false;
     std::shared_ptr<queue> timers_;
@@ -4965,7 +4964,7 @@ struct server_session
         if (reading)
         {
             const auto waited = std::chrono::steady_clock::now() - before;
-            deadline.start(stream, settings.options.request_timeout, nullptr, request_start + waited);
+            deadline.start(stream, settings.options.request_timeout, request_start + waited);
         }
         // MSVC needs a coroutine keyword even when the TCP-only awaits are discarded.
         co_return;
@@ -5048,7 +5047,7 @@ struct server_session
                         || incoming.frame.length.value_or(0)))
                 {
                     // Admission and body reads inherit the original request budget.
-                    deadline.start(stream, settings.options.request_timeout, nullptr, now);
+                    deadline.start(stream, settings.options.request_timeout, now);
                 }
                 auto& message = incoming.message;
                 if (!connection)
@@ -5458,7 +5457,6 @@ struct server_session
                         deadline.start(
                             stream,
                             settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
-                            nullptr,
                             now
                         );
                         settings.cancellation.throw_if_cancelled();
@@ -5780,7 +5778,6 @@ task<void> run_session(
                 session.deadline.start(
                     stream,
                     settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
-                    nullptr,
                     now
                 );
                 // Time queued at the destination counts against both request budgets.
@@ -5846,7 +5843,10 @@ task<void> run_session(
                                 {
                                     if (wait_first)
                                     {
-                                        net::socket_wait readable(stream.context(), stream.native_handle(), false);
+                                        socket_completion_access::watched_read readable(
+                                            stream.context(),
+                                            stream.native_handle()
+                                        );
                                         if (auto error = co_await socket_deadline::posted(*wait, stream, readable))
                                         {
                                             throw std::system_error(error.code(), "TCP read_some");

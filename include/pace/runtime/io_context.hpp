@@ -243,15 +243,14 @@ public:
     /// error if it is already cancelled.
     [[nodiscard]] cancellation_handle on_cancel(cancellation_token, unique_function<void(std::error_code)>);
 
-    /// A readiness wait: create with wait_*, await once, immediately, on the owning context; do not move or modify
-    /// it while suspended. Fails with the task token's error, operation_canceled on stop or cancel(fd), or
-    /// bad_file_descriptor for invalid_socket. Opaque: only co_await on it is supported; its members are not part
-    /// of the API.
-    struct [[nodiscard]] io_awaiter
+private:
+    // Keep the descriptor wait separate from the optional task cancellation registration.
+    // A protocol which already watches its socket can use just the wait.
+    struct [[nodiscard]] readiness_operation
     {
         // A constructor rather than aggregate initialization: GCC clears a braced aggregate of this size with
         // `rep stos`, which costs more than the rest of a socket wait.
-        io_awaiter(
+        readiness_operation(
             io_context& owner,
             native_socket_type descriptor,
             bool for_writing,
@@ -280,8 +279,6 @@ public:
         /// for the descriptor. A wait from wait_* leaves it false and registers with the backend every time, so a
         /// descriptor that was closed and whose number was reused is picked up again.
         bool owned = false;
-        cancellation_token token{};
-        cancellation_handle registration{};
 
         bool await_ready() noexcept
         {
@@ -292,6 +289,27 @@ public:
             }
             return false;
         }
+
+        detail::error_slot result() const noexcept
+        {
+            if (!error && context.stopped())
+            {
+                return std::make_error_code(std::errc::operation_canceled);
+            }
+            return error;
+        }
+    };
+
+public:
+    /// A readiness wait: create with wait_*, await once, immediately, on the owning context; do not move or modify
+    /// it while suspended. Fails with the task token's error, operation_canceled on stop or cancel(fd), or
+    /// bad_file_descriptor for invalid_socket. Opaque: only co_await on it is supported; its members are not part
+    /// of the API.
+    struct [[nodiscard]] io_awaiter : readiness_operation
+    {
+        using readiness_operation::readiness_operation;
+        cancellation_token token{};
+        cancellation_handle registration{};
 
         template <class P>
         bool await_suspend(std::coroutine_handle<P> handle)
@@ -326,11 +344,7 @@ public:
                     return reason;
                 }
             }
-            if (!error && context.stopped())
-            {
-                return std::make_error_code(std::errc::operation_canceled);
-            }
-            return error;
+            return result();
         }
 
         void await_resume()
@@ -529,6 +543,7 @@ private:
     struct implementation;
     std::unique_ptr<implementation> impl_;
     bool arm(io_awaiter&, std::coroutine_handle<>);
+    bool arm(readiness_operation&, std::coroutine_handle<>);
     bool arm(timer_awaiter&, std::coroutine_handle<>);
 #ifdef _WIN32
     void cancel_wait(handle_awaiter&, std::error_code);

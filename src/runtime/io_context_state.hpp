@@ -512,8 +512,8 @@ struct io_context::implementation
 
     struct fd_state
     {
-        io_awaiter* reader = nullptr;
-        io_awaiter* writer = nullptr;
+        readiness_operation* reader = nullptr;
+        readiness_operation* writer = nullptr;
         native_socket_type fd = invalid_socket;
         unsigned interests = 0;
         std::uint64_t token = 0;
@@ -603,7 +603,7 @@ struct io_context::implementation
         }
     }
 
-    void finish(fd_state& state, io_awaiter* operation, std::error_code error = {})
+    void finish(fd_state& state, readiness_operation* operation, std::error_code error = {})
     {
         if (!operation)
         {

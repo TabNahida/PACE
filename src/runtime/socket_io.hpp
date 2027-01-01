@@ -115,6 +115,25 @@ struct socket_io
 
 struct socket_completion_access
 {
+    // Use only behind a cancellation watch that closes the owned socket.
+    struct watched_read : io_context::readiness_operation
+    {
+        watched_read(io_context& io, native_socket_type descriptor) noexcept
+            : readiness_operation(io, descriptor, false, {}, {}, false, true)
+        {
+        }
+
+        bool await_suspend(std::coroutine_handle<> waiting)
+        {
+            return context.arm(*this, waiting);
+        }
+
+        detail::error_slot await_resume() const noexcept
+        {
+            return result();
+        }
+    };
+
     // Whether socket operations on `io` go through its completion backend (io_uring or IOCP) from this thread.
     static bool enabled(const io_context& io, [[maybe_unused]] bool adopted) noexcept
     {
