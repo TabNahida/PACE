@@ -1982,7 +1982,7 @@ TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path
     CHECK(options.pseudo[3] == "*");
 }
 
-TEST_CASE("HTTP/3 reuses only empty worker storage for regular request fields")
+TEST_CASE("HTTP/3 overwrites every member of a recycled first request field")
 {
     auto& pool = pace::http::detail::idle_headers::local();
     if (pool.count == pace::http::detail::idle_headers::slots)
@@ -1990,7 +1990,8 @@ TEST_CASE("HTTP/3 reuses only empty worker storage for regular request fields")
         pace::http::header_map old;
         pool.take(old, 0);
     }
-    pace::http::header_map previous{{"x-old", "old"}, {"host", "old.example"}};
+    const std::string old_value(140, 'a');
+    pace::http::header_map previous{{"x-old", old_value}, {"host", "old.example"}};
     const auto saved = previous;
     const auto* data = previous.begin();
     const auto before = pool.count;
@@ -1999,14 +2000,19 @@ TEST_CASE("HTTP/3 reuses only empty worker storage for regular request fields")
     decoded_request head;
     head.add(":authority", "new.example", false);
     CHECK(pool.count == before + 1);
-    head.add("x-new", "new", true);
+    const std::string new_value(68, 'b');
+    head.add("x-new", new_value, true);
     CHECK(pool.count == before);
     REQUIRE(head.fields.size() == 1);
     CHECK(head.fields.begin() == data);
     CHECK(head.fields.front().name == "x-new");
-    CHECK(head.fields.front().value == "new");
+    CHECK(head.fields.front().value == new_value);
     CHECK(head.fields.front().never_index);
-    CHECK(saved.front().value == "old");
+    head.add("x-second", "short", false);
+    REQUIRE(head.fields.size() == 2);
+    CHECK(head.fields.back().name == "x-second");
+    CHECK_FALSE(head.fields.back().never_index);
+    CHECK(saved.front().value == old_value);
     CHECK(saved.back().value == "old.example");
 }
 

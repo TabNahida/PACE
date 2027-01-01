@@ -34,19 +34,22 @@ void decoded_request::add(std::string_view name, std::string_view value, bool ne
     bytes += name.size() + value.size() + 32;
     if (!name.starts_with(':'))
     {
-        // A nonempty :authority also becomes Host. Borrow only an empty
-        // vector when two fields are guaranteed. No decoded field survives.
+        // A nonempty :authority also becomes Host. When two fields are
+        // certain, reuse the first pair of string buffers. Overwrite every
+        // field member before publishing it, even on repeated input.
         if (fields.empty() && !pseudo[authority].empty() && name != "host")
         {
             auto& pool = http::detail::idle_headers::local();
             if (pool.count)
             {
-                pool.take(fields, 0);
+                pool.take(fields, 1);
+                auto& field = fields.front();
+                field.name = name;
+                field.value = value;
+                field.never_index = never_index;
+                return;
             }
-            else
-            {
-                fields.reserve(4);
-            }
+            fields.reserve(4);
         }
         fields.push_back({std::string(name), std::string(value), never_index});
         return;
