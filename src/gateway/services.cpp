@@ -31,6 +31,7 @@
 #include <iomanip>
 #include <limits>
 #include <mutex>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <type_traits>
@@ -1058,13 +1059,53 @@ file_version version_of(const struct stat& info)
 }
 
 #endif
-void condition_file(response& result, const request& req)
+struct file_conditions
+{
+    std::string_view none, since, range, if_range;
+    bool cache_control{}, pragma{};
+
+    explicit file_conditions(const header_map& headers)
+    {
+        // A static response needs up to six fields. Keep the same first
+        // occurrence as request::header(), including an empty first value.
+        for (const auto& field : std::views::reverse(headers))
+        {
+            const std::string_view name = field.name;
+            if (ascii::iequals(name, "Range"))
+            {
+                range = field.value;
+            }
+            else if (ascii::iequals(name, "If-Range"))
+            {
+                if_range = field.value;
+            }
+            else if (ascii::iequals(name, "If-None-Match"))
+            {
+                none = field.value;
+            }
+            else if (ascii::iequals(name, "If-Modified-Since"))
+            {
+                since = field.value;
+            }
+            else if (ascii::iequals(name, "Cache-Control"))
+            {
+                cache_control = !field.value.empty();
+            }
+            else if (ascii::iequals(name, "Pragma"))
+            {
+                pragma = !field.value.empty();
+            }
+        }
+    }
+};
+
+void condition_file(response& result, const request& req, const file_conditions& fields)
 {
     if (result.status != 200)
     {
         return;
     }
-    const auto none = req.header("If-None-Match");
+    const auto none = fields.none;
     bool unchanged = false;
     if (!none.empty())
     {
@@ -1089,7 +1130,7 @@ void condition_file(response& result, const request& req)
             remaining.remove_prefix(comma + 1);
         }
     }
-    else if (const auto since = req.header("If-Modified-Since"); !since.empty())
+    else if (const auto since = fields.since; !since.empty())
     {
         unchanged = since == result.header("Last-Modified");
     }
@@ -1105,13 +1146,13 @@ void condition_file(response& result, const request& req)
     {
         return;
     }
-    auto range = req.header("Range");
+    auto range = fields.range;
     // Ignore unsupported units/multiple ranges; never build a multipart body.
     if (!range.starts_with("bytes=") || range.find(',') != std::string_view::npos)
     {
         return;
     }
-    const auto if_range = req.header("If-Range");
+    const auto if_range = fields.if_range;
     if (!if_range.empty() && if_range != result.header("ETag") && if_range != result.header("Last-Modified"))
     {
         return;
@@ -1584,8 +1625,8 @@ struct static_files::implementation
         {
             return text("Invalid path\n", 400);
         }
-        const bool use_cache =
-            options.cache.max_bytes && req.header("Cache-Control").empty() && req.header("Pragma").empty();
+        const file_conditions fields(req.headers);
+        const bool use_cache = options.cache.max_bytes && !fields.cache_control && !fields.pragma;
         const bool ttl_cache = use_cache && !options.revalidate;
 #ifdef _WIN32
         constexpr bool probe = false;
@@ -1596,7 +1637,7 @@ struct static_files::implementation
         {
             if (auto cached = find_file(decoded, {.probe = probe}))
             {
-                condition_file(*cached, req);
+                condition_file(*cached, req, fields);
                 return std::move(*cached);
             }
         }
@@ -1606,7 +1647,7 @@ struct static_files::implementation
         {
             cache.impl_->put(decoded, result, options.cache.ttl, ticket);
         }
-        condition_file(result, req);
+        condition_file(result, req, fields);
         return result;
     }
 

@@ -1675,6 +1675,43 @@ TEST_CASE("static file validation windows are fixed, bounded by TTL and bypassed
 #endif
 }
 
+TEST_CASE("static response controls use the first field even with mixed case and empty duplicates")
+{
+    directory dir;
+    dir.write("asset", "original");
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = 8, .ttl = 30s, .shards = 1};
+    options.share_cached_body = true;
+    const g::static_files files("/s", dir.path, options);
+    auto incoming = request("/s/asset");
+    const auto original = files.serve(incoming);
+    REQUIRE(original.status == 200);
+    const std::string tag(original.header("etag"));
+    REQUIRE_FALSE(tag.empty());
+    dir.write("asset", "changed");
+
+    incoming.headers = {{"cAche-CoNtrol", ""}, {"Cache-Control", "no-store"}, {"Pragma", ""}, {"pragma", "no-cache"}};
+    CHECK(files.serve(incoming).body_view() == "original");
+    incoming.headers.front().value = "no-cache";
+    CHECK(files.serve(incoming).body_view() == "changed");
+    incoming.headers = {{"PrAgMa", "no-cache"}, {"pragma", ""}};
+    CHECK(files.serve(incoming).body_view() == "changed");
+
+    incoming.headers = {{"iF-nOnE-mAtCh", ""}, {"If-None-Match", "*"}, {"rAnGe", "bytes=1-3"}, {"Range", "bytes=5-"}};
+    incoming.headers.push_back({"if-range", tag});
+    incoming.headers.push_back({"If-Range", "ignored"});
+    const auto part = files.serve(incoming);
+    CHECK(part.status == 206);
+    CHECK(part.body_view() == "rig");
+    incoming.headers.front().value = tag;
+    CHECK(files.serve(incoming).status == 304);
+
+    const std::string modified(original.header("last-modified"));
+    REQUIRE_FALSE(modified.empty());
+    incoming.headers = {{"If-Modified-Since", modified}, {"if-modified-since", "ignored"}};
+    CHECK(files.serve(incoming).status == 304);
+}
+
 TEST_CASE("revalidated file misses never hide a newly created representation or directory index")
 {
     directory dir;
