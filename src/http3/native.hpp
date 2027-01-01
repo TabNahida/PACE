@@ -2,6 +2,7 @@
 
 #include <pace/http3/protocol.hpp>
 #include "http/priority.hpp"
+#include "http/request_cache.hpp"
 #include "http/response_head_cache.hpp"
 #include "http3/frame.hpp"
 #include "http3/qpack.hpp"
@@ -335,7 +336,8 @@ struct engine_state
 
     void read_request(std::string_view block, qpack::prefix prefix, decoded_request& head)
     {
-        if (previous_request && previous_request->reference.required == prefix.required
+        if (http::detail::cache_request_fields && previous_request
+            && previous_request->reference.required == prefix.required
             && previous_request->reference.base == prefix.base
             && (!prefix.required || previous_request->evicted == compression.eviction_count())
             && previous_request->block == block && previous_request->fields.count <= bounds.max_header_fields
@@ -346,7 +348,8 @@ struct engine_state
         }
         request_sink sink(head);
         compression.decode(block, prefix, bounds.max_header_bytes, bounds.max_header_fields, sink);
-        if (head.invalid || sink.never_indexed || block.size() > 512 || head.bytes > 1024 || head.count > 16)
+        if (!http::detail::cache_request_fields || head.invalid || sink.never_indexed || block.size() > 512
+            || head.bytes > 1024 || head.count > 16)
         {
             return;
         }

@@ -108,6 +108,7 @@ third-party library; each optional module adds only its own packages.
 | Option | Default | Effect |
 |:--|:--|:--|
 | `--http_client=y/n` | `y` | Build the unified HTTP client |
+| `--http_request_cache=y/n` | `y` | Allow reuse of decoded request fields on a connection. Set to `n` to decode each HTTP/2 and HTTP/3 field section separately. HPACK and QPACK tables, scratch storage and static file caching are independent. |
 | `--http1=y/n` | `y` | HTTP/1.0 and HTTP/1.1 module, including [`http::app` and the gateway services](../tutorial/19-gateway.md) (`pace_http1`) |
 | `--websocket=y/n` | `y` | WebSocket module (`pace_websocket`) |
 | `--p2p=y/n` | `n` | [Standalone P2P](p2p/README.md) with UDP ICE, TURN/UDP and direct TCP. Checks use crypto. Application traffic can be plaintext. |

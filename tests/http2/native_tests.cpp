@@ -48,6 +48,7 @@ struct basic_events
     // Supplies the body of a stream submitted with body_source::provided.
     std::function<wire::body_chunk(std::int32_t, std::span<std::uint8_t>)> body;
 
+    std::function<void(std::span<indexed_field>)> inspect_fields;
     bool ended_at_begin = false;
 
     void on_headers_begin(std::int32_t, wire::stream&, wire::block_kind, bool end_stream)
@@ -59,9 +60,13 @@ struct basic_events
     {
     }
 
-    void on_fields(std::int32_t, wire::stream&, std::span<indexed_field>&, std::size_t)
+    void on_fields(std::int32_t, wire::stream&, std::span<indexed_field>& fields, std::size_t)
     requires replay
     {
+        if (inspect_fields)
+        {
+            inspect_fields(fields);
+        }
     }
 
     void on_headers_end(std::int32_t id, wire::stream&, wire::block_kind, bool)
@@ -1801,6 +1806,29 @@ TEST_CASE("repeated request fields respect stream flags, priority overrides and 
     send(9, 4, std::string(get_block) + hex("5c0132"));
     send(11, 4, replay);
     CHECK(streams.at(11).content_length == 2);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 decodes identical field sections afresh when request caching is disabled")
+{
+    replaying_server h2;
+    unsigned heads = 0;
+    h2.events.inspect_fields = [&](std::span<indexed_field> fields)
+    {
+        ++heads;
+        REQUIRE(fields.size() == 4);
+        CHECK(fields.back().value == "x");
+        if constexpr (!pace::http::detail::cache_request_fields)
+        {
+            // Overwrite only the scratch view. A new decode must repopulate it.
+            fields.back().value = {};
+        }
+    };
+    for (int id : {1, 3, 5})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+    }
+    CHECK(heads == 3);
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 

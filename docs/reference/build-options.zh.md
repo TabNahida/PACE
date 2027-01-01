@@ -103,6 +103,7 @@ xmake test -v
 | 选项 | 默认值 | 作用 |
 |:--|:--|:--|
 | `--http_client=y/n` | `y` | 构建统一 HTTP 客户端 |
+| `--http_request_cache=y/n` | `y` | 允许同一连接复用已解析的请求字段。设为 `n` 时，HTTP/2 和 HTTP/3 按请求分别解码。HPACK、QPACK 表、临时缓冲区和静态文件缓存不受影响。 |
 | `--http1=y/n` | `y` | HTTP/1.0 与 HTTP/1.1 模块，包括 [`http::app` 和网关服务](../tutorial/19-gateway.zh.md)（`pace_http1`） |
 | `--websocket=y/n` | `y` | WebSocket 模块（`pace_websocket`） |
 | `--p2p=y/n` | `n` | [独立 P2P](p2p/README.zh.md) 提供 UDP ICE、TURN/UDP 和 TCP 直连。检查使用密码学模块，业务数据可用明文 |

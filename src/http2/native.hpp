@@ -5,6 +5,7 @@
 #include "http/delivery.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/priority.hpp"
+#include "http/request_cache.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
 #include "runtime/reactor_allocator.hpp"
@@ -1703,9 +1704,9 @@ private:
     bool finish_borrowed(detail::field_section& pending, std::string_view block, stream& state)
     {
         const bool ended = detail::has_flag(pending.head, flag_end_stream);
-        const bool request = pending.kind == block_kind::request;
+        const bool cacheable = http::detail::cache_request_fields && pending.kind == block_kind::request;
         auto& views = previous.fields;
-        if (request && !previous.block.empty() && ended == previous.end_stream && previous.block == block)
+        if (cacheable && !previous.block.empty() && ended == previous.end_stream && previous.block == block)
         {
             state.received_head = true;
             state.head_request = previous.head_request;
@@ -1736,7 +1737,7 @@ private:
             reset(pending.head.stream_id, protocol_error);
             return true;
         }
-        if (request && !state.priority_overridden)
+        if (cacheable && !state.priority_overridden)
         {
             previous.block.assign(block);
             previous.end_stream = ended;

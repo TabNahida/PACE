@@ -1537,7 +1537,7 @@ TEST_CASE("HTTP/3 request reuse compares absolute QPACK references and applies c
     };
     CHECK(read({1, 1}).pseudo[2] == "one");
     CHECK(read({1, 1}).pseudo[2] == "one");
-    REQUIRE(state.previous_request != nullptr);
+    CHECK(static_cast<bool>(state.previous_request) == pace::http::detail::cache_request_fields);
     CHECK_THROWS_AS(read({1, 0}), const qpack::error&);
     CHECK_THROWS_AS(read({2, 1}), const qpack::error&);
     CHECK(read({2, 2}).pseudo[2] == "two");
@@ -1586,7 +1586,7 @@ TEST_CASE("HTTP/3 request reuse excludes never-indexed, sensitive and oversized 
         return state.previous_request != nullptr;
     };
     const auto normal = hex("d1 d7 c1 50 03") + "one";
-    CHECK(retained(normal));
+    CHECK(retained(normal) == pace::http::detail::cache_request_fields);
     CHECK_FALSE(retained(hex("d1 d7 c1 70 03") + "one")); // Never-indexed :authority.
     CHECK_FALSE(retained(normal + hex("75 01 61")));      // Never-indexed cookie.
     CHECK_FALSE(retained(normal + hex("55 01 61")));      // Cookie even without N.

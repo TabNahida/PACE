@@ -83,7 +83,8 @@ end
 module("net", {files = "src/net/*.cpp", deps = {"runtime"}})
 module("http", {files = "src/http/*.cpp", deps = {"net"},
                 packages = when(has_config("http_regex"), "re2"),
-                defines = when(has_config("http_regex"), "PACE_HAS_HTTP_REGEX")})
+                defines = join(when(has_config("http_regex"), "PACE_HAS_HTTP_REGEX"),
+                               when(not has_config("http_request_cache"), "PACE_NO_HTTP_REQUEST_CACHE"))})
 if tls_enabled or p2p then
     local aws = get_config("crypto") == "aws-lc"
     local provider = aws and "aws-lc" or get_config("crypto") == "openssl4" and "openssl4" or "openssl3"
