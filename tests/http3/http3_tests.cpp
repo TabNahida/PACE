@@ -2162,6 +2162,75 @@ TEST_CASE("HTTP/3 returns the single request slot while retiring completed strea
     CHECK(replies == requests);
 }
 
+TEST_CASE("HTTP/3 retires acknowledged batches while a slow response and a reset leave gaps")
+{
+    fixture test(certificates());
+    const auto large = std::make_shared<const std::string>(payload());
+    auto handler = [&](const pace::http::request& request)
+    {
+        return request.target == "/slow" ? pace::http::response{.shared_body = large}
+                                         : pace::http::response{.body = "ok"};
+    };
+    bool complete = false;
+    auto exchange = [&]() -> pace::task<void>
+    {
+        using namespace pace::http3::wire;
+        auto connection = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        auto controls = co_await raw_controls(connection);
+        auto slow = co_await connection.open_stream();
+        std::string held;
+        append_frame(held, 1, bytes({0, 0, 0xd1, 0xd7, 0x51, 5}) + "/slow" + bytes({0x50, 9}) + "localhost");
+        co_await slow.write_all(pace::as_bytes(held));
+        slow.finish_write();
+        // Keep the first response beyond its stream window while siblings
+        // retire and QUIC must grant additional stream credit.
+        const auto request = bytes({1, 16, 0, 0, 0xd1, 0xd7, 0xc1, 0x50, 9}) + "localhost";
+        for (unsigned round = 0; round < 12; ++round)
+        {
+            std::vector<pace::quic::stream> group;
+            for (unsigned index = 0; index < 12; ++index)
+            {
+                auto stream = co_await connection.open_stream();
+                co_await stream.write_all(pace::as_bytes(request));
+                stream.finish_write();
+                if (index == round)
+                {
+                    stream.reset(request_cancelled);
+                }
+                else
+                {
+                    group.push_back(std::move(stream));
+                }
+            }
+            for (auto& stream : group)
+            {
+                const auto reply = co_await read_all(stream);
+                require(reply.ends_with("ok"), "retired the wrong HTTP/3 response");
+            }
+        }
+        const auto reply = co_await read_all(slow);
+        std::string_view rest(reply);
+        std::string received;
+        while (!rest.empty())
+        {
+            frame_header frame{};
+            require(read_frame_header(rest, frame) && frame.length <= rest.size(), "incomplete HTTP/3 response");
+            if (frame.type == 0)
+            {
+                received.append(rest.substr(0, frame.length));
+            }
+            rest.remove_prefix(frame.length);
+        }
+        require(received == *large, "lost a blocked HTTP/3 response");
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, handler));
+    test.io.spawn(exchange());
+    test.io.run();
+    CHECK(complete);
+}
+
 TEST_CASE("HTTP/3 request reset frees a buffered handler slot")
 {
     fixture test(certificates());

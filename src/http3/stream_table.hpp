@@ -204,6 +204,31 @@ public:
         }
     }
 
+    // Rows are distinct live iterators. A contiguous batch needs one
+    // index shift. Gaps and tree promotion retain the ordinary erase path.
+    void erase_batch(std::span<const iterator> batch)
+    {
+        if (!tree_ && !batch.empty())
+        {
+            const auto offset = position(batch.front()->first);
+            const auto tail = std::span(slots_).subspan(offset);
+            if (batch.size() <= tail.size() && std::ranges::equal(tail.first(batch.size()), batch, {}, &slot::row))
+            {
+                const auto first = slots_.begin() + static_cast<std::ptrdiff_t>(offset);
+                slots_.erase(first, first + static_cast<std::ptrdiff_t>(batch.size()));
+                for (auto row : batch)
+                {
+                    rows_.erase(row);
+                }
+                return;
+            }
+        }
+        for (auto row : batch)
+        {
+            erase(row);
+        }
+    }
+
     void erase(iterator pos)
     {
         if (!tree_)

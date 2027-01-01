@@ -2378,6 +2378,24 @@ struct session
 
     bool retire_streams()
     {
+        // Buffered replies have already released their request and engine
+        // rows. Keep a batch of complete acknowledgements in receive order:
+        // QUIC can extend its closed range instead of rebuilding it in reverse.
+        const auto settled = [](transport_map::iterator it)
+        {
+            const auto& transport = it->second;
+            return transport.request == request_phase::transport_only && !transport.blocked()
+                   && quic::detail::driver::send_complete(transport.stream)
+                   && !quic::detail::driver::pending_write_bytes(transport.stream);
+        };
+        if (retiring.size() > 1 && transport_only_requests >= retiring.size() && std::ranges::all_of(retiring, settled))
+        {
+            transport_only_requests -= retiring.size();
+            peer_request_transports -= retiring.size();
+            transports.erase_batch(retiring);
+            retiring.clear();
+            return true;
+        }
         bool retired = false;
         for (std::size_t slot = 0; slot < retiring.size();)
         {

@@ -644,6 +644,42 @@ TEST_CASE("HTTP/3 retires ordered requests without shifting the whole signal ind
     }
 }
 
+TEST_CASE("HTTP/3 batch retirement preserves signal watches, gaps and rows across tree demotion")
+{
+    using table = pace::http3::stream_table<unsigned, stream_id>;
+    pace::http3::stream_nodes nodes(8);
+    table streams{nodes};
+    streams.erase_batch({});
+    for (stream_id id = 0; id < 64; id += 4)
+    {
+        const auto row = streams.try_emplace(id).first;
+        streams.set_hint(row, streams.size() - 1, id);
+    }
+    streams.erase(0);
+    const auto survivor = streams.find(28);
+    streams.erase_batch(std::array{streams.find(8), streams.find(12), streams.find(16)});
+    streams.erase_batch(std::array{streams.find(32), streams.find(24)});
+    REQUIRE(streams.size() == 10);
+    CHECK(streams.find(28) == survivor);
+    CHECK_FALSE(streams.contains(8));
+    CHECK_FALSE(streams.contains(32));
+    std::size_t offset = 0;
+    const std::array<stream_id, 10> expected{4, 20, 28, 36, 40, 44, 48, 52, 56, 60};
+    const auto end = streams.skip_while(streams.begin(), offset, [&](stream_id id) { return id == expected[offset]; });
+    CHECK(end == streams.end());
+    CHECK(offset == expected.size());
+    std::vector<table::iterator> more;
+    for (stream_id id = 64; id < 900; id += 4)
+    {
+        more.push_back(streams.try_emplace(id).first);
+    }
+    streams.erase_batch(more);
+    REQUIRE(streams.size() == expected.size());
+    CHECK(streams.find(28) == survivor);
+    CHECK(streams.try_emplace(64).second);
+    CHECK(streams.find(64) != streams.end());
+}
+
 TEST_CASE("HTTP/3 stream scan preserves order across erases, late arrivals and tree fallback")
 {
     using table = pace::http3::stream_table<unsigned, bool>;
