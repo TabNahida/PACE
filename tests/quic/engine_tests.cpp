@@ -2919,6 +2919,44 @@ TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
     CHECK(c.batch_deadline(space) == c.next_send);
 }
 
+TEST_CASE("QUIC copies both spans of short STREAM writes across length and offset boundaries")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.remote.max_bidi = 1;
+    auto stream = c.new_stream(quic::stream_type::bidirectional);
+    REQUIRE(stream);
+    auto& space = c.space(kind::application);
+    std::size_t offset = 0;
+    for (const auto size : {63U, 1U, 64U, 127U, 128U, 129U, 0U})
+    {
+        CAPTURE(size);
+        const auto split = size == 1 ? 0U : size == 63 ? size : size / 2;
+        buffer input(size, std::byte{0x35});
+        std::ranges::fill(std::span(input).subspan(split), std::byte{0xa7});
+        const auto original = input;
+        const auto data = std::span(input);
+        c.send_stream(stream, data.first(split), size == 0, kind::application, data.subspan(split));
+        std::ranges::fill(input, std::byte{});
+        REQUIRE(space.pending.size() == 1);
+        auto sent = space.pop_pending();
+        quic::wire::reader reader{sent->data};
+        const auto frame = std::get<quic::wire::stream_frame>(quic::wire::read_frame(reader, kind::application));
+        CHECK(reader.rest.empty());
+        CHECK(frame.stream_id == stream->id);
+        CHECK(frame.offset == offset);
+        CHECK(frame.fin == (size == 0));
+        CHECK(std::ranges::equal(frame.data, original));
+        c.settle(sent);
+        offset += size;
+        CHECK(stream->acknowledged == offset);
+        CHECK(stream->unsettled == 0);
+    }
+    CHECK(stream->fin_acked);
+}
+
 TEST_CASE("QUIC reuses only settled STREAM storage with a single owner")
 {
     using namespace quic::detail;

@@ -716,11 +716,20 @@ buffer stream_payload(
 )
 {
     const auto size = (previous ? previous->bytes : 0) + data.size() + tail.size();
+    const auto header = wire::stream_frame::header_size(id, offset, size);
     auto payload = take_stream_buffer(stream_frame_budget + size);
-    // Write all header varints directly into the space preceding the data.
-    // Only the header needs to be value-initialized before appending.
-    payload.resize(wire::stream_frame::header_size(id, offset, size));
-    wire::stream_frame::write_header(std::span(payload), id, offset, size, fin);
+    // Reserve the complete output for short writes. Larger bodies and
+    // ranges rebuilt after a split only initialize the header before append.
+    const bool direct = !previous && size <= 128;
+    payload.resize(direct ? header + size : header);
+    wire::stream_frame::write_header(std::span(payload).first(header), id, offset, size, fin);
+    if (direct)
+    {
+        auto body = std::span(payload).subspan(header);
+        std::ranges::copy(data, body.begin());
+        std::ranges::copy(tail, body.subspan(data.size()).begin());
+        return payload;
+    }
     if (previous)
     {
         previous->append_stream_data(payload);
