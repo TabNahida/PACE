@@ -1,5 +1,6 @@
 #include "http/field_compression.hpp"
 #include "http/header_storage.hpp"
+#include "http/request_cache.hpp"
 #include "http/response_head_cache.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
@@ -248,6 +249,16 @@ TEST_CASE("multiplexed header slots age while live maps and saved copies stay in
     pool.put(first, profile);
     CHECK(first.empty());
     REQUIRE(pool.count == 1);
+    if constexpr (!pace::http::detail::cache_request_fields)
+    {
+        REQUIRE(pool.buffers[0].size() == 2);
+        for (const auto& field : pool.buffers[0])
+        {
+            CHECK(field.name.empty());
+            CHECK(field.value.empty());
+        }
+        CHECK(pool.buffers[0][1].value.capacity() >= 90);
+    }
     pace::http::header_map next;
     pool.take(next, 2);
     REQUIRE(next.begin() == original);
@@ -265,6 +276,7 @@ TEST_CASE("multiplexed header slots age while live maps and saved copies stay in
     next[1].never_index = true;
     pool.put(next, profile);
     CHECK(pool.count == 0);
+    CHECK(next.get("other") == "value");
     next[1] = {"big", std::string(4096, 'x')};
     pool.put(next, profile);
     CHECK(pool.count == 0);

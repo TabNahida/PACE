@@ -1,6 +1,7 @@
 #pragma once
 #include <pace/http/header_map.hpp>
 #include <pace/runtime/resource_profile.hpp>
+#include "http/request_cache.hpp"
 #include "runtime/idle_cache.hpp"
 
 #include <algorithm>
@@ -39,6 +40,17 @@ struct header_storage
     static void resize(header_map& fields, std::size_t size)
     {
         fields.storage_.emplace<header_map::overflow>(size);
+    }
+
+    // Preserve the descriptor array and each string allocation. Recycling
+    // rejects never-indexed fields before any strings are cleared.
+    static void clear_fields(std::vector<header_field>& fields) noexcept
+    {
+        for (auto& field : fields)
+        {
+            field.name.clear();
+            field.value.clear();
+        }
     }
 
     static bool recycle(
@@ -103,11 +115,7 @@ struct idle_file_headers final : pace::detail::idle_cache
     {
         if (!spare.capacity() && header_storage::recycle(fields, spare, bytes))
         {
-            for (auto& field : spare)
-            {
-                field.name.clear();
-                field.value.clear();
-            }
+            header_storage::clear_fields(spare);
             watch();
         }
     }
@@ -181,6 +189,10 @@ struct idle_headers final : idle_slots<std::vector<header_field>, 64>
     {
         if (!full(profile) && header_storage::recycle(headers, buffers[count], bytes))
         {
+            if constexpr (!cache_request_fields)
+            {
+                header_storage::clear_fields(buffers[count]);
+            }
             stored();
         }
     }
