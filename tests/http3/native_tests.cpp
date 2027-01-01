@@ -2146,6 +2146,82 @@ TEST_CASE("QPACK name references and literal lengths require continuations at th
     CHECK_THROWS_AS(codec.decode(hex("51 7f 00") + std::string(126, 'v'), {}, 8192, 2), const qpack::error&);
 }
 
+TEST_CASE("QPACK checks both short literal ranges against decoded bytes")
+{
+    // The ten-bit Huffman code for '!' with six EOS padding bits. Each
+    // literal uses two encoded bytes but costs only one decoded byte.
+    qpack codec(0);
+    const auto section = hex("2a fe3f 82 fe3f");
+    const auto fields = codec.decode(section, {}, 34, 1);
+    REQUIRE(fields.size() == 1);
+    CHECK(fields.front().name == "!");
+    CHECK(fields.front().value == "!");
+    try
+    {
+        (void)codec.decode(section, {}, 33, 1);
+        FAIL("accepted an oversized value");
+    }
+    catch (const qpack::error& error)
+    {
+        CHECK(error.code == qpack::error_code::field_limit);
+    }
+}
+
+TEST_CASE("QPACK consumes one complete encoder instruction and owns each inserted value")
+{
+    qpack codec(512);
+    insert(codec, hex("3f e1 03")); // Capacity 512.
+    const std::string name(31, 'a');
+    const std::string value(127, 'b');
+    const auto first = hex("5f 00") + name + hex("7f 00") + value;
+    const auto second = hex("80 82 fe3f"); // Dynamic name reference, Huffman '!'.
+    for (const auto& instruction : {first, second})
+    {
+        const auto before = codec.insert_count();
+        for (std::size_t i = 0; i < instruction.size(); ++i)
+        {
+            auto part = std::string_view(instruction).substr(0, i);
+            CHECK_FALSE(codec.read_encoder(part));
+            CHECK(part.size() == i);
+            CHECK(codec.insert_count() == before);
+        }
+        auto bytes = instruction + hex("00");
+        auto input = std::string_view(bytes);
+        REQUIRE(codec.read_encoder(input));
+        CHECK(input == hex("00"));
+        CHECK(codec.insert_count() == before + 1);
+        bytes.assign(bytes.size(), 'x');
+    }
+    const auto fields = codec.decode(hex("81 80"), {2, 2}, 512, 2);
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0].name == name);
+    CHECK(fields[0].value == value);
+    CHECK(fields[1].name == name);
+    CHECK(fields[1].value == "!");
+}
+
+TEST_CASE("QPACK waits for the complete value before resolving a name reference")
+{
+    qpack codec(512);
+    insert(codec, hex("3f e1 03"));
+    const auto instruction = hex("80 02 61 62"); // No dynamic names have been inserted.
+    auto input = std::string_view(instruction).substr(0, 3);
+    CHECK_FALSE(codec.read_encoder(input));
+    CHECK(input.size() == 3);
+    input = instruction;
+    try
+    {
+        (void)codec.read_encoder(input);
+        FAIL("accepted an unknown dynamic name");
+    }
+    catch (const qpack::error& error)
+    {
+        CHECK(error.code == qpack::error_code::encoder_stream);
+    }
+    CHECK(input == instruction);
+    CHECK(codec.insert_count() == 0);
+}
+
 TEST_CASE("QPACK keeps Huffman names and values distinct across short and long literals")
 {
     // Five bits per character give 32/33 encoded name bytes and 64/65 encoded value bytes.

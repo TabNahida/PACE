@@ -234,29 +234,54 @@ bool read_integer(std::string_view& input, unsigned prefix, index_type& value, e
     return result == parse_result::complete;
 }
 
-// Reads a string literal's length and takes its bytes, still Huffman-coded if `coded`; false when they have not all
-// arrived. Throws when the length cannot fit `limit` decoded bytes.
-bool read_literal(
+// A field section is complete when passed to the decoder. The encoder stream
+// can stop between literals, so retain their views until both are present.
+struct literal_view
+{
+    std::string_view encoded;
+    bool coded{};
+
+    std::string_view decode(std::string& spill, std::size_t limit, error_code code, std::span<char> scratch = {}) const
+    {
+        if (!coded)
+        {
+            return encoded;
+        }
+        std::string_view output;
+        switch (http::compression::decode_huffman_view(encoded, scratch, spill, output, limit))
+        {
+            case http::compression::string_error::none:
+                return output;
+            case http::compression::string_error::header_limit:
+                throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
+            default:
+                throw qpack::error(code);
+        }
+    }
+
+    void assign(std::string& output, std::size_t limit) const
+    {
+        const auto view = decode(output, limit, error_code::encoder_stream);
+        if (view.data() != output.data())
+        {
+            output.assign(view);
+        }
+    }
+};
+
+bool read_literal_slow(
     std::string_view& input,
     unsigned prefix,
-    std::size_t limit,
+    std::uint64_t wire_limit,
     error_code code,
-    bool& coded,
-    std::string_view& bytes
+    literal_view& literal
 )
 {
-    if (input.empty())
-    {
-        return false;
-    }
-    coded = (static_cast<unsigned char>(input.front()) & (1U << prefix)) != 0;
     index_type size = 0;
     if (!read_integer(input, prefix, size, code))
     {
         return false;
     }
-    // Huffman symbols are at most 30 bits long. Longer encodings cannot fit the decoded limit.
-    const auto wire_limit = coded ? limit * std::uint64_t{4} : limit;
     if (size > wire_limit)
     {
         throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
@@ -265,55 +290,44 @@ bool read_literal(
     {
         return false;
     }
-    bytes = input.substr(0, static_cast<std::size_t>(size));
-    input.remove_prefix(bytes.size());
+    literal.encoded = input.substr(0, static_cast<std::size_t>(size));
+    input.remove_prefix(literal.encoded.size());
     return true;
 }
 
-bool read_string(
-    std::string_view& input,
-    unsigned prefix,
-    std::string& spill,
-    std::string_view& output,
-    std::size_t limit,
-    error_code code,
-    std::span<char> scratch = {}
-)
+template <unsigned prefix>
+bool read_literal(std::string_view& input, std::size_t limit, error_code code, literal_view& literal)
 {
-    bool coded = false;
-    std::string_view bytes;
-    if (!read_literal(input, prefix, limit, code, coded, bytes))
+    if (input.empty())
     {
         return false;
     }
-    if (!coded)
+    const auto flags = static_cast<unsigned char>(input.front());
+    constexpr auto mask = (1U << prefix) - 1;
+    literal.coded = (flags & (1U << prefix)) != 0;
+    // A symbol takes at most 30 bits. Limit the encoded length before
+    // waiting for its payload, and check decoded bytes separately.
+    const auto wire_limit = literal.coded ? limit * std::uint64_t{4} : limit;
+    const auto size = flags & mask;
+    if (size == mask || size > wire_limit || size >= input.size())
     {
-        output = bytes;
-        return true;
+        return read_literal_slow(input, prefix, wire_limit, code, literal);
     }
-    switch (http::compression::decode_huffman_view(bytes, scratch, spill, output, limit))
-    {
-        case http::compression::string_error::none:
-            return true;
-        case http::compression::string_error::header_limit:
-            throw qpack::error(code == error_code::decompression ? error_code::field_limit : code);
-        default:
-            throw qpack::error(code);
-    }
+    literal.encoded = input.substr(1, size);
+    input.remove_prefix(1 + size);
+    return true;
 }
 
-bool read_string(std::string_view& input, unsigned prefix, std::string& output, std::size_t limit, error_code code)
+template <unsigned prefix>
+std::string_view read_field(std::string_view& input, std::size_t limit, std::string& spill, std::span<char> scratch)
 {
-    std::string_view view;
-    if (!read_string(input, prefix, output, view, limit, code))
+    constexpr auto code = error_code::decompression;
+    literal_view literal;
+    if (!read_literal<prefix>(input, limit, code, literal))
     {
-        return false;
+        throw qpack::error(code);
     }
-    if (view.data() != output.data())
-    {
-        output.assign(view);
-    }
-    return true;
+    return literal.decode(spill, limit, code, scratch);
 }
 
 std::size_t field_size(const auto& field)
@@ -415,36 +429,29 @@ bool qpack::read_encoder(std::string_view& input)
     const bool literal = (flags & 0xc0) == 0x40;
     const bool update = (flags & 0xe0) == 0x20;
     index_type value = 0;
-    if (literal || with_reference)
+    literal_view name;
+    literal_view field_value;
+    const bool parsed = literal ? read_literal<5>(rest, decoder_.capacity, code, name)
+                                : read_integer(rest, with_reference ? 6 : 5, value, code);
+    if (!parsed)
     {
-        // The stream delivers an instruction in pieces, and each piece parses it again from its start: decode nothing
-        // until all of it has arrived, so a long one costs one decoding rather than one per piece.
-        auto scan = rest;
-        bool coded = false;
-        std::string_view bytes;
-        if ((literal ? !read_literal(scan, 5, decoder_.capacity, code, coded, bytes)
-                     : !read_integer(scan, 6, value, code))
-            || !read_literal(scan, 7, decoder_.capacity, code, coded, bytes))
-        {
-            return false;
-        }
+        return false;
+    }
+    // An incomplete instruction is retried from its start. Decode nothing
+    // until the entire value is available, then reuse both literal views.
+    if ((literal || with_reference) && !read_literal<7>(rest, decoder_.capacity, code, field_value))
+    {
+        return false;
     }
     http::header_field field;
     bool ordinary = false;
     if (literal)
     {
-        if (!read_string(rest, 5, field.name, decoder_.capacity, code))
-        {
-            return false;
-        }
+        name.assign(field.name, decoder_.capacity);
         ordinary = !needs_request_context(field.name) && http::multiplex_fields::valid_regular_field(field.name, {});
     }
     else
     {
-        if (!read_integer(rest, with_reference ? 6 : 5, value, code))
-        {
-            return false;
-        }
         if (update)
         {
             if (value > capacity_)
@@ -481,9 +488,9 @@ bool qpack::read_encoder(std::string_view& input)
             }
         }
     }
-    if ((literal || with_reference) && !read_string(rest, 7, field.value, decoder_.capacity, code))
+    if (literal || with_reference)
     {
-        return false;
+        field_value.assign(field.value, decoder_.capacity);
     }
     if (field_size(field) > decoder_.capacity || decoder_.count == max_wire_integer)
     {
@@ -756,16 +763,18 @@ void qpack::decode(
         if (literal)
         {
             never_index = (flags & 0x10) != 0;
-            if (!read_string(input, 3, name_storage, name, bytes, code, name_scratch))
-            {
-                throw error(code);
-            }
+            name = read_field<3>(input, bytes, name_storage, name_scratch);
         }
         else
         {
-            index_type index = 0;
             const unsigned bits = indexed ? 6 : name_reference || post_indexed ? 4 : 3;
-            if (!read_integer(input, bits, index, code))
+            const auto mask = (1U << bits) - 1;
+            index_type index = flags & mask;
+            if (index != mask)
+            {
+                input.remove_prefix(1);
+            }
+            else if (!read_integer(input, bits, index, code))
             {
                 throw error(code);
             }
@@ -803,9 +812,9 @@ void qpack::decode(
             }
         }
         bytes -= name.size();
-        if (!indexed && !post_indexed && !read_string(input, 7, value_storage, value, bytes, code, value_scratch))
+        if (!indexed && !post_indexed)
         {
-            throw error(code);
+            value = read_field<7>(input, bytes, value_storage, value_scratch);
         }
         if (value.size() > bytes)
         {
