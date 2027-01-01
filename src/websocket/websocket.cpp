@@ -1333,7 +1333,23 @@ struct basic_stream<Transport>::implementation
         for (const auto& value : messages.first(count))
         {
             const auto opcode = value.type() == message_type::text ? 1U : 2U;
-            used += encode_frame(opcode, payload_view(value), true, false, output.get() + used).head.size();
+            const auto data = payload_view(value);
+            auto* const bytes = output.get() + used;
+            // This batch already owns the storage for each complete frame.
+            if (mode == role::server && data.size() < 126)
+            {
+                bytes[0] = static_cast<char>(0x80 | opcode);
+                bytes[1] = static_cast<char>(data.size());
+                if (!data.empty())
+                {
+                    std::memcpy(bytes + 2, data.data(), data.size());
+                }
+                used += 2 + data.size();
+            }
+            else
+            {
+                used += encode_frame(opcode, data, true, false, bytes).head.size();
+            }
         }
         messages = messages.subspan(count);
         return as_bytes(std::span<const char>(output.get(), used));
@@ -1840,6 +1856,63 @@ struct basic_stream<Transport>::implementation
         }
     }
 
+    static constexpr std::size_t short_header = 6; // Two bytes plus the masking key.
+
+    // Once a batch has started, drain complete, masked short messages directly
+    // into reusable slots. Leave all other headers to the full parser, including
+    // any frame that might need a read, a control reply or reassembly.
+    std::size_t receive_short(std::span<message> slots)
+    {
+        if (mode != role::server || input_wanted != initial_input || input.size() != initial_input)
+        {
+            return 0;
+        }
+        // Each frame is a whole message. The constructor guarantees a positive
+        // fragment limit and max_frame_bytes <= max_message_bytes.
+        const auto limit = std::min<std::size_t>(125, bounds.max_frame_bytes);
+        std::size_t count = 0;
+        while (count < slots.size() && remaining && buffered() >= short_header)
+        {
+            check();
+            const auto* bytes = input_data() + input_begin;
+            const auto tag = static_cast<unsigned char>(bytes[0]);
+            const auto length = static_cast<unsigned char>(bytes[1]);
+            const auto size = static_cast<std::size_t>(length & 0x7f);
+            if ((tag != 0x81 && tag != 0x82) || !(length & 0x80) || size > limit || size > buffered() - short_header)
+            {
+                break;
+            }
+            const auto decode = [&](auto* data)
+            {
+                if (!data || data->capacity() > initial_input)
+                {
+                    return false;
+                }
+                if (data->size() != size)
+                {
+                    data->resize(size);
+                }
+                mask_move(reinterpret_cast<char*>(data->data()), bytes + short_header, size, bytes + 2);
+                return true;
+            };
+            auto& slot = slots[count].payload;
+            auto* text = std::get_if<std::string>(&slot);
+            const bool ready = tag == 0x81 ? decode(text) : decode(std::get_if<std::vector<std::byte>>(&slot));
+            if (!ready)
+            {
+                break;
+            }
+            input_begin += short_header + size;
+            account_traffic(size);
+            if (text && !pace::detail::valid_utf8(*text))
+            {
+                invalid("invalid WebSocket text UTF-8", 1007);
+            }
+            ++count;
+        }
+        return count;
+    }
+
     // The whole receive path in one coroutine frame; header checks and payload bookkeeping run in plain functions.
     // `claim_reader` takes the read direction. With `report`, a protocol violation is answered with
     // its close frame (best effort) and every failure closes the transport; without it, failures propagate
@@ -2052,6 +2125,10 @@ struct basic_stream<Transport>::implementation
                             destination[filled] = std::exchange(assembled, {});
                         }
                         ++filled;
+                        if (buffered() >= short_header && filled < destination.size() && remaining)
+                        {
+                            filled += receive_short(destination.subspan(filled));
+                        }
                         if (filled == destination.size() || !buffered() || !remaining)
                         {
                             co_return filled;

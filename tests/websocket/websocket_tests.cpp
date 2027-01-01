@@ -1287,6 +1287,23 @@ TEST_CASE("WebSocket batches stop before control, fragmented and incomplete fram
             const auto expected = frame(opcode, body, true, false);
             require(co_await take(socket, pending, expected.size()) == expected, "reused slot changed frame bytes");
         }
+        // Alternate lengths across reused text and binary slots, varying the
+        // mask on each text payload. A control frame terminates each run.
+        for (const auto size : {0U, 1U, 3U, 4U, 5U, 7U, 8U, 15U, 16U, 31U, 32U, 63U, 64U, 124U, 125U})
+        {
+            const std::string text(size, 'x');
+            const std::string binary(size, '\xff');
+            auto masked = frame(1, text);
+            for (std::size_t i = 2; i < masked.size(); ++i)
+            {
+                masked[i] = static_cast<char>(masked[i] ^ static_cast<char>(size));
+            }
+            const auto run = frame(1, "first") + masked + frame(2, binary) + frame(9, "end");
+            co_await socket.write_all(pace::as_bytes(run));
+            const auto expected = frame(1, "first", true, false) + frame(1, text, true, false)
+                                  + frame(2, binary, true, false) + frame(10, "end", true, false);
+            require(co_await take(socket, pending, expected.size()) == expected, "short frame batch changed bytes");
+        }
         // Cross the contiguous/gathered write boundary in both directions.
         // Each lone send is followed by two frames ready for a single write.
         for (const auto size : {1023u, 1024u, 1025u})
@@ -2066,6 +2083,7 @@ TEST_CASE("invalid frames fail with the expected close code")
         // Nonminimal length; no allocation/body read.
         {"nonminimal 16-bit length", std::string("\x81\xFE\0\1", 4)},
         {"64-bit length with the high bit set", std::string("\x81\xFF\x80\0\0\0\0\0\0\0", 10)},
+        {"short text over max_frame_bytes", frame(1, "12345"), 1009, {.max_frame_bytes = 4}},
         {"frame over max_frame_bytes",
          frame(2, std::string(129, 'x')),
          1009,
