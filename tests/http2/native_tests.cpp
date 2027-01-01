@@ -2161,6 +2161,101 @@ TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from dis
     CHECK(batch.size() <= batch.write_limit);
 }
 
+TEST_CASE("HTTP/2 groups complete short shared responses within the TLS handoff credit")
+{
+    std::size_t length = 4096;
+    constexpr int streams = 24;
+    wire::output_batch batch;
+    batch.fit_data_to_write = batch.synchronous_write = true;
+    batch.inline_limit = 2 * wire::write_budget;
+    bool grow = false;
+    bool owned = false;
+    bool priority = false;
+    bool blocked = false;
+    limits bounds;
+    SUBCASE("several shared files in one handoff")
+    {
+        grow = true;
+    }
+    SUBCASE("a stream waiting for credit stays pending")
+    {
+        grow = blocked = true;
+    }
+    SUBCASE("no inline TLS worker")
+    {
+        batch.synchronous_write = false;
+    }
+    SUBCASE("smaller TLS limit")
+    {
+        batch.inline_limit = wire::write_budget;
+    }
+    SUBCASE("bounded queue")
+    {
+        bounds.max_queued_output_bytes = wire::write_budget;
+    }
+    SUBCASE("explicit priorities")
+    {
+        priority = true;
+    }
+    SUBCASE("unshared replies")
+    {
+        owned = true;
+    }
+    SUBCASE("inline files stay within the ordinary budget")
+    {
+        length = 1024;
+    }
+    server h2(bounds);
+    h2.receive(frame(wire::window_update, 0, 0, hex("00080000")));
+    for (int id = 1; id < 2 * streams; id += 2)
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& item = h2.engine.open_streams().at(id);
+        if (blocked && id == 1)
+        {
+            item.send_window = 0;
+        }
+        const auto fill = static_cast<char>(id);
+        if (owned)
+        {
+            item.outgoing.assign(length, fill);
+        }
+        else
+        {
+            item.split_body = std::make_shared<const std::string>(length, fill);
+        }
+        const auto& body = owned ? item.outgoing : *item.split_body;
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = body});
+    }
+    if (priority)
+    {
+        h2.receive(frame(wire::priority_update, 0, 0, hex("00000003") + "u=0"));
+    }
+    const auto credit = h2.engine.connection_send_window();
+    h2.engine.take_output(batch);
+    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.size() <= batch.write_limit);
+    CHECK((batch.size() > wire::write_budget) == grow);
+    if (grow)
+    {
+        REQUIRE(h2.engine.open_streams().size() == (blocked ? 1U : 0U));
+        CHECK(credit - h2.engine.connection_send_window() == (blocked ? streams - 1 : streams) * length);
+        if (blocked)
+        {
+            REQUIRE(h2.engine.open_streams().contains(1));
+            h2.receive(frame(wire::window_update, 0, 1, hex("00001000")));
+        }
+    }
+    if (!h2.engine.open_streams().empty())
+    {
+        batch.finish_borrow(batch.size());
+        h2.engine.take_output(batch);
+    }
+    CHECK(h2.engine.open_streams().empty());
+    CHECK(credit - h2.engine.connection_send_window() == streams * length);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 checks bulk DATA credit before splitting a buffered frame at the first TLS budget")
 {
     constexpr auto first = 60U * 1024;

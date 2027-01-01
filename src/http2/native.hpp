@@ -2425,6 +2425,10 @@ private:
             batch->write_limit = budget;
         }
         std::int32_t bulk_stream = 0;
+        std::size_t completed_short = 0;
+        const bool can_extend = batch && batch->fit_data_to_write && batch->synchronous_write
+                                && batch->inline_limit >= 2 * batch_size
+                                && bounds.max_queued_output_bytes >= 2 * batch_size;
         while (!failed && queued.size() + gathered_bytes < budget)
         {
             const auto it = choose_data();
@@ -2457,10 +2461,30 @@ private:
             }
             const auto id = it->first;
             const auto before = data_bytes;
+            // Only complete, gatherable shared bodies can count together
+            // toward a bulk turn. Exclude inline fragments and split tails.
+            constexpr auto threshold = default_frame_size / 2;
+            const auto length = it->second.body.buffered.size();
+            const bool shared = can_extend && budget == batch_size && !prioritized && length >= default_frame_size / 8
+                                && length < threshold && it->second.split_body
+                                && length == it->second.split_body->size();
             produce_data(it, batch, limit);
-            if (batch && batch->fit_data_to_write && batch->synchronous_write && batch->inline_limit >= 2 * batch_size
-                && data_bytes - before >= default_frame_size / 2 && bounds.max_queued_output_bytes >= 2 * batch_size)
+            if (can_extend && budget == batch_size)
             {
+                const auto sent = data_bytes - before;
+                if (sent < threshold)
+                {
+                    if (!shared || sent != length)
+                    {
+                        continue;
+                    }
+                    completed_short += length;
+                    if (completed_short < threshold)
+                    {
+                        continue;
+                    }
+                    completed_short = 0;
+                }
                 if (bulk_stream && id != bulk_stream)
                 {
                     budget = 2 * batch_size;
