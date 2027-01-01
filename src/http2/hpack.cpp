@@ -16,16 +16,17 @@ namespace
 {
 constexpr std::size_t minimum_date_table = 512;
 
-// The static table is specified in RFC 7541, Appendix A.
+// RFC 7541 Appendix A. Only complete indexed fields can supply a
+// checked value. Checked methods here are GET and POST, never HEAD or CONNECT.
 constexpr std::array<hpack_entry<std::string_view>, 62> static_table{{
     {},
     {":authority", ""},
-    {":method", "GET"},
-    {":method", "POST"},
-    {":path", "/"},
-    {":path", "/index.html"},
-    {":scheme", "http"},
-    {":scheme", "https"},
+    {":method", "GET", hpack_name::method | hpack_name::checked},
+    {":method", "POST", hpack_name::method | hpack_name::checked},
+    {":path", "/", hpack_name::path | hpack_name::checked},
+    {":path", "/index.html", hpack_name::path | hpack_name::checked},
+    {":scheme", "http", hpack_name::scheme | hpack_name::checked},
+    {":scheme", "https", hpack_name::scheme | hpack_name::checked},
     {":status", "200"},
     {":status", "204"},
     {":status", "206"},
@@ -34,7 +35,7 @@ constexpr std::array<hpack_entry<std::string_view>, 62> static_table{{
     {":status", "404"},
     {":status", "500"},
     {"accept-charset", ""},
-    {"accept-encoding", "gzip, deflate"},
+    {"accept-encoding", "gzip, deflate", hpack_name::regular | hpack_name::checked},
     {"accept-language", ""},
     {"accept-ranges", ""},
     {"accept", ""},
@@ -49,7 +50,7 @@ constexpr std::array<hpack_entry<std::string_view>, 62> static_table{{
     {"content-length", ""},
     {"content-location", ""},
     {"content-range", ""},
-    {"content-type", ""},
+    {"content-type", "", hpack_name::regular | hpack_name::checked},
     {"cookie", ""},
     {"date", ""},
     {"etag", ""},
@@ -76,7 +77,7 @@ constexpr std::array<hpack_entry<std::string_view>, 62> static_table{{
     {"set-cookie", ""},
     {"strict-transport-security", ""},
     {"transfer-encoding", ""},
-    {"user-agent", ""},
+    {"user-agent", "", hpack_name::regular | hpack_name::checked},
     {"vary", ""},
     {"via", ""},
     {"www-authenticate", ""},

@@ -1819,6 +1819,49 @@ private:
         }
     }
 
+    // In an initial request, four distinct pseudo-fields in any order
+    // plus checked ordinary fields require no other stream state. Only
+    // the static table marks methods (GET and POST) and schemes checked.
+    static bool basic_request(const hpack_field_block& views)
+    {
+        if (views.count < 4)
+        {
+            return false;
+        }
+        using names = hpack_name;
+        const auto& kinds = views.kinds;
+        static constexpr auto roles = []
+        {
+            std::array<std::uint8_t, 256> flags{};
+            flags[names::method | names::checked] = 1;
+            flags[names::scheme | names::checked] = 2;
+            flags[names::path | names::checked] = 4;
+            flags[names::path] = 4;
+            flags[names::authority | names::checked] = 8;
+            return flags;
+        }();
+        const auto mask = static_cast<unsigned>(roles[kinds[0]]) | roles[kinds[1]] | roles[kinds[2]] | roles[kinds[3]];
+        if (mask != 15U)
+        {
+            return false;
+        }
+        for (std::size_t i = 4; i < views.count; ++i)
+        {
+            if (kinds[i] != (names::regular | names::checked))
+            {
+                return false;
+            }
+        }
+        for (std::size_t i = 0; i < 4; ++i)
+        {
+            if (kinds[i] == names::path)
+            {
+                return http::multiplex_fields::valid_path(views.entries[i].value, {});
+            }
+        }
+        return true;
+    }
+
     // Replays or decodes a field section into borrowed views. False leaves the section to a full decode.
     bool finish_borrowed(detail::field_section& pending, std::string_view block, stream& state)
     {
@@ -1852,7 +1895,11 @@ private:
             return false;
         }
         auto fields = std::span(views.entries).first(views.count);
-        if (!validate_fields(fields, state, ended, views.kinds))
+        if (pending.kind == block_kind::request && basic_request(views))
+        {
+            state.received_head = true;
+        }
+        else if (!validate_fields(fields, state, ended, views.kinds))
         {
             reset(pending.head.stream_id, protocol_error);
             return true;

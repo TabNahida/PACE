@@ -1369,6 +1369,61 @@ TEST_CASE("borrowed HPACK names follow eviction and new literal values retain th
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
+TEST_CASE("HTTP/2 validates complete indexed pseudo-fields in any order and rechecks every literal")
+{
+    replaying_server h2;
+    std::int32_t id = 1;
+    std::int32_t delivered = 0;
+    h2.events.respond = [&](auto&, std::int32_t stream_id) { delivered = stream_id; };
+    const auto send = [&](std::string_view bytes, bool valid)
+    {
+        CAPTURE(bytes);
+        delivered = 0;
+        h2.receive(frame(wire::headers, 5, id, hex(bytes)));
+        CHECK(delivered == (valid ? id : 0));
+        CHECK(h2.send() == (valid ? std::string{} : frame(wire::rst_stream, 0, id, hex("00000001"))));
+        id += 2;
+    };
+
+    // The two dynamic entries are :authority x (63) and user-agent y (62).
+    send("8287844101787a0179", true);
+    const std::array<std::string_view, 4> parts{"82", "87", "04022f71", "bf"};
+    std::array order{0U, 1U, 2U, 3U};
+    do
+    {
+        std::string block;
+        for (const auto position : order)
+        {
+            block += parts[position];
+        }
+        send(block + "be90", true);
+    } while (std::next_permutation(order.begin(), order.end()));
+
+    send("838685bfbe", true);        // POST, http, /index.html
+    send("828784bf", true);          // No regular fields.
+    send("828784bfbe84", false);     // Late :path.
+    send("828784bf82", false);       // Duplicate :method.
+    send("828782bfbe", false);       // Duplicate in the prefix, missing :path.
+    send("8287be84bf", false);       // Regular field before :path.
+    send("888784bfbe", false);       // :status in a request.
+    send("828784bf0f170179", false); // Host y disagrees with :authority.
+    send("828784bf0f0d0131", false); // Nonzero Content-Length with END_STREAM.
+
+    // Each literal uses a name whose complete static or dynamic entry was valid.
+    send("02034720548784bfbe", false);            // Method containing a space.
+    send("8206013984bfbe", false);                // Scheme beginning with a digit.
+    send("828704012abfbe", false);                // Asterisk with GET.
+    send("828705042f257a7abfbe", false);          // Invalid escape.
+    send("8287840f3003613a78be", false);          // Non-numeric port.
+    send("828784bf0f01010d", false);              // Accept-Encoding.
+    send("828784bf0f10010a", false);              // Content-Type.
+    send("828784bf0f2b0120", false);              // User-Agent.
+    send("828784bf0f2f0120", false);              // Dynamic User-Agent.
+    send("02074f5054494f4e538704012abfbe", true); // OPTIONS *.
+    send("828784bfbe", true);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 validates semantic and ordinary fields on both literal and indexed requests")
 {
     replaying_server h2;
