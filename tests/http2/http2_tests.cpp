@@ -4397,6 +4397,9 @@ TEST_CASE("HTTP/2 resets unlink queued streams and preserve request completion o
                 [](pace::http::request, pace::http::body_reader&, pace::http::body_writer& writer) -> pace::task<void>
                 { co_await writer.start({.status = 204}); }
             );
+            routes.get("/one", [](const pace::http::request& req) { return pace::http::text("A" + req.target); });
+            routes.get("/two", [](const pace::http::request& req) { return pace::http::text("B" + req.target); });
+            routes.post("/two", [](const pace::http::request&) { return pace::http::text("post"); });
             pace::http2::limits bounds;
             bounds.max_concurrent_streams = 6;
             bounds.max_concurrent_handlers = 1;
@@ -4423,12 +4426,18 @@ TEST_CASE("HTTP/2 resets unlink queued streams and preserve request completion o
                     // upload, while 5 waits for END_STREAM before dispatch.
                     const auto post = std::string("\x83", 1) + basic_request.substr(1);
                     const auto cancel = std::string("\0\0\0\x08", 4);
-                    const auto bytes = frame(1, 4, 3, post) + frame(1, 4, 5, basic_request)
-                                       + frame(1, 5, 7, basic_request) + frame(1, 5, 9, basic_request)
-                                       + frame(1, 5, 11, basic_request) + frame(3, 0, 3, std::string(4, '\0'))
-                                       + frame(3, 0, 9, cancel) + frame(3, 0, 11, cancel) + frame(0, 1, 5)
-                                       + frame(1, 5, 13, basic_request) + frame(1, 5, 15, basic_request)
-                                       + frame(1, 5, 17, basic_request) + frame(6, 0, 0, "abcdefgh");
+                    // The same HPACK index (62) names different paths on
+                    // streams 7 and 15 before either gets to run.
+                    const auto get = std::string("\x82\x86", 2) + literal(":authority", "localhost");
+                    const auto indexed = get + '\xbe';
+                    const auto one = get + literal(":path", "/one?a", 0x40);
+                    const auto two = get + literal(":path", "/two?b", 0x40);
+                    const auto bytes = frame(1, 4, 3, post) + frame(1, 4, 5, one) + frame(1, 5, 7, indexed)
+                                       + frame(1, 5, 9, basic_request) + frame(1, 5, 11, basic_request)
+                                       + frame(3, 0, 3, std::string(4, '\0')) + frame(3, 0, 9, cancel)
+                                       + frame(3, 0, 11, cancel) + frame(0, 1, 5) + frame(1, 5, 13, two)
+                                       + frame(1, 5, 15, indexed) + frame(1, 5, 17, "\x83" + indexed.substr(1))
+                                       + frame(6, 0, 0, "abcdefgh");
                     co_await peer.write_all(pace::as_bytes(bytes));
                     // Wait until all three freed slots have been reused, even
                     // the one reset with NO_ERROR before its handler started.
@@ -4440,10 +4449,12 @@ TEST_CASE("HTTP/2 resets unlink queued streams and preserve request completion o
                     }
                     require(reply.flags == 1 && reply.payload == "abcdefgh", "missing PING acknowledgement");
                     release.close();
-                    for (auto id : {1U, 7U, 5U, 13U, 15U, 17U})
-                    {
-                        co_await expect_body(peer, id, "ok");
-                    }
+                    co_await expect_body(peer, 1, "ok");
+                    co_await expect_body(peer, 7, "A/one?a");
+                    co_await expect_body(peer, 5, "A/one?a");
+                    co_await expect_body(peer, 13, "B/two?b");
+                    co_await expect_body(peer, 15, "B/two?b");
+                    co_await expect_body(peer, 17, "post");
                     co_await peer.close_gracefully();
                     co_await std::move(server);
                 }

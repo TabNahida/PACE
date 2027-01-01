@@ -46,12 +46,23 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
-    // Valid only for an identical request head while the server owns the
-    // same static router. Never retain a dynamic selection or a capture.
+    // HTTP/1 supplies an identical head. Multiplexed requests instead
+    // compare the decoded method and path against the immutable table.
+    struct route_key
+    {
+        std::string_view method, path;
+
+        [[nodiscard]] bool matches(const request& incoming) const noexcept
+        {
+            return !incoming.matched_path && method == incoming.method && path == incoming.path();
+        }
+    };
+
     struct route_hint
     {
         const handler_base* router{};
         const handler_base* direct{};
+        route_key* exact{};
     };
 
     // A server can follow static wrappers once while it owns the root handler.
@@ -188,7 +199,7 @@ struct handler_access
         {
             return impl;
         }
-        if (hint && hint->router == impl)
+        if (hint && hint->router == impl && (!hint->exact || hint->exact->matches(incoming)))
         {
             return hint->direct;
         }
@@ -1162,10 +1173,12 @@ private:
         const request& incoming,
         std::string_view path,
         std::span<const route_entry>* other_methods = nullptr,
-        request* bind = nullptr
+        request* bind = nullptr,
+        detail::handler_base::route_key* exact = nullptr
     ) const
     {
         std::span<const route_entry> methods;
+        std::string_view literal;
         if (routes_)
         {
             if (routes_->size() == 1)
@@ -1174,11 +1187,13 @@ private:
                 if (only.first == path)
                 {
                     methods = only.second;
+                    literal = only.first;
                 }
             }
             else if (const auto it = routes_->find(path); it != routes_->end())
             {
                 methods = it->second;
+                literal = it->first;
             }
         }
         if (methods.empty() && patterns_)
@@ -1190,6 +1205,10 @@ private:
         {
             if (entry.method == incoming.method)
             {
+                if (exact && !literal.empty())
+                {
+                    *exact = {entry.method, literal};
+                }
                 return &entry.handle;
             }
             if (entry.method == "GET")
@@ -1290,15 +1309,24 @@ public:
         if (!routes_.dynamic_ && !routes_.hosts_)
         {
             std::span<const router::route_entry> methods;
-            if (const auto* selected = routes_.select(incoming, incoming.path(), &methods, &incoming))
+            route_key key;
+            auto* exact = hint && hint->exact ? &key : nullptr;
+            if (const auto* selected = routes_.select(incoming, incoming.path(), &methods, &incoming, exact))
             {
                 // Only remember a direct, synchronous callback of this
                 // immutable table. Wrappers still run for every request.
-                if (hint && !incoming.matched_path)
+                if (hint && !incoming.matched_path && (!hint->exact || !key.method.empty()))
                 {
                     if (const auto* leaf = handler_access::get(*selected); leaf && leaf->reads_request_sync)
                     {
-                        *hint = {this, leaf};
+                        // Publish the key and callback together. A miss or an
+                        // asynchronous route must not re-key the old callback.
+                        if (hint->exact)
+                        {
+                            *hint->exact = key;
+                        }
+                        hint->router = this;
+                        hint->direct = leaf;
                         return leaf;
                     }
                 }

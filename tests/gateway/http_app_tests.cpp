@@ -4,6 +4,9 @@
 #include "http/drain.hpp"
 #include "http/host_pattern.hpp"
 #include "http/url.hpp"
+#if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
+#include "http2/pool.hpp"
+#endif
 #include "support/pace_test.hpp"
 
 #include <algorithm>
@@ -600,12 +603,13 @@ TEST_CASE("Only direct synchronous handlers borrowing the request can retain a p
     CHECK_FALSE(borrows(h::make_handler(std::move(routes))));
 }
 
-TEST_CASE("An HTTP/1 pipeline can remember only direct calls from its immutable router")
+TEST_CASE("HTTP route hints remember only direct calls from an immutable router")
 {
     using access = h::detail::handler_access;
     using hint = h::detail::handler_base::route_hint;
     h::router first;
     first.post("/v", [](const h::request& req) { return h::text("a" + req.body); });
+    first.get("/v", [](const h::request& req) { return h::text(req.target); });
     first.get("/capture/:id", [](const h::request& req) { return h::text(std::string(req.path_param("id"))); });
     first.get("/take", [](h::request req) { return h::text(std::move(req.target)); });
     first.get("/later", [](const h::request&) -> task<h::response> { co_return h::text("async"); });
@@ -641,6 +645,29 @@ TEST_CASE("An HTTP/1 pipeline can remember only direct calls from its immutable 
     h::request req{.method = "POST", .target = "/v"};
     CHECK(access::resolve(dynamic, req, scratch, &fresh) == access::get(dynamic));
     CHECK_FALSE(fresh.direct);
+
+    // Unlike a repeated HTTP/1 head, another stream may name any route or site.
+    h::detail::handler_base::route_key key;
+    slot = {.exact = &key};
+    CHECK(invoke(a, "4") == "a4");
+    CHECK(invoke(b, "5") == "b5");
+    CHECK(invoke(a, "6") == "a6");
+    auto read = get("", "/v?query");
+    const auto* chosen = access::resolve(a, read, scratch, &slot);
+    REQUIRE(chosen);
+    REQUIRE(chosen->call_sync);
+    CHECK(chosen->call_sync(*chosen, read).body == "/v?query");
+    CHECK(key.method == "GET");
+    CHECK(key.path == "/v");
+    for (const auto* path : {"/later", "/later", "/take", "/capture/42", "/missing"})
+    {
+        auto next = get("", path);
+        CHECK(access::resolve(a, next, scratch, &slot) != chosen);
+        CHECK(key.path == "/v");
+    }
+    (void)h::detail::select_stream(dynamic, req);
+    REQUIRE(req.route_snapshot);
+    CHECK(access::resolve(dynamic, req, scratch, &slot) == access::get(dynamic));
 }
 
 TEST_CASE("Synchronous buffered patterns preserve borrowed and saved request parameters")
@@ -2776,15 +2803,15 @@ TEST_CASE("http::app selects certificates by SNI, negotiates ALPN and answers 42
     app.site({"a.example"})
         .certificate(root / "a.example.pem", root / "a.example-key.pem")
         .get("/", [] { return h::text("a"); });
-    app.site({"b.example"})
-        .certificate(root / "b.example.pem", root / "b.example-key.pem")
-        .get("/", [] { return h::text("b"); });
+    auto& site_b = app.site({"b.example"}, {.dynamic = true});
+    site_b.certificate(root / "b.example.pem", root / "b.example-key.pem")
+        .get("/", [](const h::request&) { return h::text("b"); });
     // Served with the default certificate.
-    app.site({"localhost"}).get("/", [] { return h::text("localhost"); });
+    app.site({"localhost"}).get("/", [](const h::request&) { return h::text("localhost"); });
     // Its own certificate does not cover the address, but the default certificate does: connection reuse.
     app.site({"127.0.0.1"})
         .certificate(root / "b.example.pem", root / "b.example-key.pem")
-        .get("/", [] { return h::text("address"); });
+        .get("/", [](const h::request&) { return h::text("address"); });
     app.listen_tls({"127.0.0.1", 0});
     with_server(
         app,
@@ -2817,7 +2844,52 @@ TEST_CASE("http::app selects certificates by SNI, negotiates ALPN and answers 42
             http2::connection b(std::move(second), "b.example");
             const auto reply = co_await b.request({.method = "GET", .target = "/"});
             require(reply.body == "b" && reply.version == "HTTP/2", "HTTP/2 over TLS");
+
+            h::router next;
+            next.use({.head = [](unsigned, h::header_map& fields) { fields.set("X-Site", "b"); }});
+            next.get("/", [](const h::request&) { return h::text("updated"); });
+            site_b.routes().publish(std::move(next));
+            const auto updated = co_await b.request({.method = "GET", .target = "/"});
+            require(
+                updated.body == "updated" && updated.header("x-site") == "b",
+                "HTTP/2 lost a published route or its middleware"
+            );
             co_await b.close_gracefully();
+
+            // The pooled driver can vary :authority on one negotiated TLS connection.
+            // All streams have the same method and path. A 421 must not poison later streams.
+            auto shared = co_await tls::connect(io, client_config({"h2"}), bound[0], "localhost");
+            struct probe
+            {
+                const char* authority;
+                const char* body;
+                std::shared_ptr<h::pool_request> job{};
+            };
+            probe checks[] = {
+                {"localhost", "localhost"},
+                {"127.0.0.1", "address"},
+                {"a.example", nullptr},
+                {"127.0.0.1:443", "address"},
+                {"LOCALHOST.:443", "localhost"}
+            };
+            h::pool_connection pool(io);
+            for (auto& check : checks)
+            {
+                check.job =
+                    std::make_shared<h::pool_request>(io, h::request{.method = "GET", .target = "/"}, check.authority);
+                pool.jobs.push_back(check.job);
+            }
+            pool.drain_requested = true;
+            co_await http2::drive_pool(pool, std::move(shared), {});
+            for (const auto& check : checks)
+            {
+                const auto result = check.job->reply.try_receive();
+                require(
+                    result
+                        && (check.body ? result->status == 200 && result->body == check.body : result->status == 421),
+                    "HTTP/2 stream used a different site's route or certificate"
+                );
+            }
 #endif
 
             auto third = co_await tls::connect(io, client_config({"http/1.1"}), bound[0], "127.0.0.1");

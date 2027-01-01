@@ -379,7 +379,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         std::size_t buffered_body,
         bool start_inline = false,
         InlineReply inline_reply = nullptr,
-        const http::handler* routed = nullptr
+        const http::handler* routed = nullptr,
+        detail::handler_base::route_hint* hint = nullptr
     )
     {
         const detail::handler_base* selected = nullptr;
@@ -394,7 +395,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             try
             {
                 parent.throw_if_cancelled();
-                selected = detail::handler_access::resolve(routed ? *routed : handle, request, finished.response);
+                selected = detail::handler_access::resolve(routed ? *routed : handle, request, finished.response, hint);
                 if (!selected)
                 {
                     ready = true;

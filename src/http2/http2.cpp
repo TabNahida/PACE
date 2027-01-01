@@ -2444,6 +2444,10 @@ task<void> drive_server(
 )
 {
     pump pending{state, driver, dispatch.io};
+    // dispatch owns the static routes for the lifetime of this connection.
+    // Match at dispatch, even if other heads arrived while the stream waited.
+    http::detail::handler_base::route_key key;
+    http::detail::handler_base::route_hint hint{.exact = &key};
     bool wake = false;
     bool waiting = false;
     // A graceful stop sends GOAWAY once and lets the open streams finish.
@@ -2755,7 +2759,8 @@ task<void> drive_server(
                     state.respond(id, item, reply);
                     return true;
                 },
-                routed
+                routed,
+                dispatch.reports ? nullptr : &hint
             );
         }
         state.finish_handlers();

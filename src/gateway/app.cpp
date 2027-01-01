@@ -267,12 +267,14 @@ public:
         };
     }
 
-    const handler_base* resolve_buffered(request& incoming, response& immediate, route_hint*) const override
+    const handler_base* resolve_buffered(request& incoming, response& immediate, route_hint* hint) const override
     {
         std::size_t site = 0;
         if (!alt_svc_ && !route(incoming, site))
         {
-            return detail::handler_access::resolve(table_->handlers[site], incoming, immediate);
+            // Check authority and certificate coverage before consulting the selected router's key.
+            auto* keyed = hint && hint->exact ? hint : nullptr;
+            return detail::handler_access::resolve(table_->handlers[site], incoming, immediate, keyed);
         }
         return this;
     }
