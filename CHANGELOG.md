@@ -20,6 +20,8 @@ See the [migration guide](docs/migration/1.4-to-1.5.md) and its
 - Read complete HTTP/1 pipelines from the TCP receive window and send ready replies in order
   from the connection task. Allocate auxiliary deadlines and relay storage on demand.
   Report stalled batch writes as timeouts on both readiness and early flush paths.
+- Return HTTP/1 head-limit and partial-EOF errors to the session without unwinding the
+  reader coroutine. Keep 431 and 400 responses distinct from an idle connection closing.
 - Check fresh methods and paths before reusing an exact route. Await eligible asynchronous
   handlers directly while keeping path parameters valid across suspension.
 - Dispatch ready HTTP/2 streams in order and unlink cancelled requests. Group eligible small

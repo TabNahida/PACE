@@ -4073,6 +4073,68 @@ TEST_CASE("HTTP/1 short framing fields keep each request independent and respect
     );
 }
 
+TEST_CASE("HTTP/1 distinguishes an exhausted head budget, partial EOF and clean EOF")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http1::server_options options;
+            options.bounds.max_header_bytes = 256;
+            options.bounds.max_requests_per_connection = 1;
+            unsigned calls = 0;
+            const auto handle = pace::http::make_handler(
+                [&]
+                {
+                    ++calls;
+                    return pace::http::text("ready");
+                }
+            );
+            auto exchange = [&](std::string head, std::size_t prefix) -> pace::task<std::string>
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                const auto bytes = pace::as_bytes(head);
+                if (prefix < bytes.size())
+                {
+                    co_await client.write_all(bytes.subspan(prefix));
+                }
+                co_await client.shutdown_write();
+                co_await pace::http1::serve_connection(std::move(server), handle, options, bytes.first(prefix));
+                co_return co_await read_to_end(client);
+            };
+            std::string head = "GET / HTTP/1.1\r\nHost: test\r\nX-Pad: ";
+            head.resize(252, 'x');
+            const auto exact = co_await exchange(head + "\r\n\r\n", 254);
+            CHECK(exact.starts_with("HTTP/1.1 200 "));
+            CHECK(exact.ends_with("\r\n\r\nready"));
+            const auto full = co_await exchange(head + "xxxx", 0);
+            CHECK(full.starts_with("HTTP/1.1 431 "));
+            CHECK(full.find("Connection: close\r\n") != std::string::npos);
+            const auto over = co_await exchange(head + "x\r\n\r\n", 257);
+            CHECK(over.starts_with("HTTP/1.1 431 "));
+            const auto partial = co_await exchange(head, 1);
+            CHECK(partial.starts_with("HTTP/1.1 400 "));
+            const auto idle = co_await exchange({}, 0);
+            CHECK(idle.empty());
+            CHECK(calls == 1);
+
+            std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX-Pad: ";
+            reply.resize(256, 'x');
+            std::error_code error;
+            try
+            {
+                (void)co_await exchange_raw_response(io, reply, options.bounds);
+            }
+            catch (const pace::http::protocol_error& failure)
+            {
+                error = failure.code();
+            }
+            CHECK(error == std::errc::message_size);
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 suppresses the body of a fragmented HEAD at the header limit and on rejection")
 {
     run_test(

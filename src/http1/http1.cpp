@@ -518,9 +518,12 @@ framing parse_forwarded_fields(
 // a fragmented read. Keep the read-ahead in place until the parser consumes it.
 struct received_head
 {
-    std::string_view bytes;
-    std::size_t size;
-    bool in_pending;
+    std::string_view bytes{};
+    std::size_t size = 0;
+    bool in_pending = false;
+    // A rejected head carries no borrowed storage. Return the wire error
+    // through the socket awaiter instead of unwinding the suspended reader.
+    std::uint16_t error_status = 0;
 
     [[nodiscard]] std::string_view fields() const noexcept
     {
@@ -770,17 +773,13 @@ task<std::optional<received_head>> read_head(
             *response_started = true;
         }
         const auto end = header_scan::find_fields_end(input, search);
-        if (end != std::string_view::npos)
+        if (end != std::string_view::npos && end + 4 <= max_header_bytes)
         {
-            if (end + 4 > max_header_bytes)
-            {
-                throw parse_failure{431};
-            }
             co_return received_head{input, end + 4, in_pending};
         }
         if (input.size() >= max_header_bytes)
         {
-            throw parse_failure{431};
+            co_return received_head{.error_status = 431};
         }
         if (!in_pending)
         {
@@ -839,7 +838,7 @@ task<std::optional<received_head>> read_head(
             {
                 co_return std::nullopt;
             }
-            throw parse_failure{400};
+            co_return received_head{.error_status = 400};
         }
         in_pending = !pending.empty();
         if (in_pending)
@@ -2506,9 +2505,9 @@ task<void> read_response(
             response_started,
             initial_window
         );
-        if (!received)
+        if (!received || received->error_status)
         {
-            throw parse_failure{400};
+            throw parse_failure{received ? received->error_status : 400U};
         }
         const auto head = received->fields();
         const auto end = header_scan::find_crlf(head);
@@ -5480,7 +5479,6 @@ task<void> run_session(
             early = !pending.empty() && !stream.read_application;
         }
         const auto head_deadline = count == 0 ? first_head : pace::deadline{};
-        unsigned error_status = 0;
         std::optional<received_head> received;
         try
         {
@@ -5581,11 +5579,6 @@ task<void> run_session(
             }
             session.idle = false;
         }
-        catch (const parse_failure& error)
-        {
-            session.idle = false;
-            error_status = error.status;
-        }
         catch (const std::system_error& error)
         {
             session.idle = false;
@@ -5602,14 +5595,17 @@ task<void> run_session(
             }
             throw;
         }
-        if (error_status)
+        if (!received)
         {
-            co_await session.reject_head(error_status, head_request);
+            co_return;
+        }
+        if (received->error_status)
+        {
+            co_await session.reject_head(received->error_status, head_request);
             co_return;
         }
         std::string_view wire;
-        if (!received
-            || !co_await session.respond(*received, count, head_request, early, now, direct ? &wire : nullptr))
+        if (!co_await session.respond(*received, count, head_request, early, now, direct ? &wire : nullptr))
         {
             co_return;
         }
