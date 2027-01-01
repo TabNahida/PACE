@@ -546,6 +546,27 @@ hpack_result hpack::decode(
 
 std::string hpack::encode(const http::header_map& fields)
 {
+    // A final field section often has just one field. Try the newest
+    // dynamic entries before hashing its name and value. Only an encoder
+    // table with no pending size update can emit the index on its own.
+    constexpr std::size_t recent = 4;
+    static_assert(static_table.size() + recent <= 127);
+    if (fields.size() == 1 && !minimum_update_ && !entries_.empty() && encoded_entries_.size() == entries_.size())
+    {
+        const auto& field = fields[0];
+        if (!field.never_index && field.name != "date" && !sensitive(field.name))
+        {
+            const auto count = std::min(recent, entries_.size());
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto& entry = entries_[i];
+                if (entry.value == field.value && entry.name == field.name)
+                {
+                    return {static_cast<char>(128U | (static_table.size() + i))};
+                }
+            }
+        }
+    }
     return encode_fields(fields, false);
 }
 

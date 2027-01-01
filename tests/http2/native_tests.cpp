@@ -553,6 +553,46 @@ TEST_CASE("prepared HPACK fields track insertions and required table size update
     round_trip();
 }
 
+TEST_CASE("HTTP/2 single-field trailers use only live HPACK indices and preserve update order")
+{
+    using pace::http::header_map;
+    hpack encoder;
+    hpack decoder;
+    const auto send = [&](const header_map& fields)
+    {
+        const auto block = encoder.encode(fields);
+        const auto decoded = decoder.decode(block, 1024, 1024, 1);
+        REQUIRE(decoded.error == hpack_error::none);
+        REQUIRE(decoded.fields.size() == 1);
+        CHECK(decoded.fields.front().name == fields.front().name);
+        CHECK(decoded.fields.front().value == fields.front().value);
+        CHECK(decoded.fields.front().never_index == fields.front().never_index);
+        return block.size();
+    };
+    const header_map trailer{{"x-final", "ok"}};
+    CHECK(send(trailer) > 1);
+    CHECK(send(trailer) == 1);
+    CHECK(send({{"x-final", "retry"}}) > 1);
+    CHECK(send({{"x-final", "ok", true}}) > 1);
+    CHECK(send(trailer) == 1);
+
+    // Retain the matching index but require the smallest pending table
+    // capacity to be sent before it.
+    encoder.encoder_limit(256);
+    encoder.encoder_limit(1024);
+    decoder.decoder_limit(256);
+    decoder.decoder_limit(1024);
+    CHECK(send(trailer) > 1);
+    CHECK(send(trailer) == 1);
+    encoder.encoder_limit(0);
+    CHECK(send(trailer) > 1);
+    CHECK(send(trailer) > 1);
+    encoder.encoder_limit(4096);
+    decoder.decoder_limit(4096);
+    CHECK(send(trailer) > 1);
+    CHECK(send(trailer) == 1);
+}
+
 TEST_CASE("HTTP/2 independent field blocks retain only live HPACK positions")
 {
     hpack encoder;
