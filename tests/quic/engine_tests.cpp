@@ -10719,6 +10719,104 @@ TEST_CASE("native endpoint answers a stopped connection's peer with a stateless 
     );
 }
 
+TEST_CASE("QUIC rotates an immutable STREAM behind a fresh MAX_STREAMS without moving credit or FIN")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, role::server);
+            auto& c = *test.state;
+            auto& space = c.space(kind::application);
+            auto& port = *test.owner->port;
+            port.batched = port.writing = true;
+            c.confirmed = c.queued = true;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.delivered = test.controller().window = stream_window;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = c.remote.bidi_local = c.remote.bidi_remote = stream_window;
+            stream_state state;
+            state.owner = test.state;
+            state.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(state.data);
+            const auto body = std::make_shared<const std::string>(20000, 'a');
+            REQUIRE(write_stream(state, {}, pace::as_bytes(*body), true, &body) == body->size());
+            REQUIRE(state.data->backlog);
+            const auto room = c.largest_send_mtu() - short_header_budget;
+            constexpr auto slots = stream_buffer::ready_limit;
+            REQUIRE(space.pending.size() == slots);
+            const auto offset = state.data->backlog->front()->offset;
+            REQUIRE(state.data->backlog->front()->encoded_size() == room);
+            bool uni = false;
+            bool retransmit = false;
+            SUBCASE("bidirectional credit")
+            {
+            }
+            SUBCASE("unidirectional credit")
+            {
+                uni = true;
+            }
+            SUBCASE("a grant previously sent in packet zero keeps its own turn")
+            {
+                retransmit = true;
+            }
+            const auto grant = c.enqueue(kind::application, control({uni ? 0x13U : 0x12U, 128}));
+            if (retransmit)
+            {
+                grant->latest_packet = 0;
+                space.pop_pending(room);
+                CHECK(space.pending[slots - 1] == grant);
+                CHECK(space.pending.back()->offset == offset);
+                CHECK(space.pending.back()->encoded_size() == room);
+                co_return;
+            }
+            c.flush<false>();
+            REQUIRE(space.pending.empty());
+            const auto found = space.sent.find(slots);
+            REQUIRE(found != space.sent.end());
+            const auto& parts = found->second.content->parts;
+            REQUIRE(parts.size() == 2);
+            CHECK(parts.front() == grant);
+            CHECK(parts.back()->offset == offset);
+            CHECK(grant->encoded_size() + parts.back()->encoded_size() == room);
+            std::size_t next = 0;
+            const auto check = [&](const auto& part)
+            {
+                if (part != grant)
+                {
+                    CHECK(part->offset == next);
+                    CHECK(part->shared_payload.get() == pace::as_bytes(*body).data() + next);
+                    next += part->bytes;
+                    CHECK(part->fin == (next == body->size()));
+                }
+            };
+            for (const auto& [number, packet] : space.sent)
+            {
+                CHECK(packet.size <= c.pmtu.current);
+                if (number == slots)
+                {
+                    check(parts.back());
+                }
+                else
+                {
+                    check(packet.content);
+                }
+            }
+            CHECK(next == body->size());
+            const auto count = space.sent.size();
+            REQUIRE(port.complete_application_prefix(count) == count);
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{0, slots - 2}, {slots, slots}}}, true);
+            CHECK(grant->done);
+            CHECK(space.sent.find(slots - 1) != space.sent.end());
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{0, count - 1}}}, true);
+            CHECK(c.flight == 0);
+            CHECK(c.buffered_send == 0);
+            CHECK(state.data->fin_acked);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("QUIC completes a newly rotated immutable STREAM tail without crossing another writer")
 {
     using namespace quic::detail;

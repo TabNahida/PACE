@@ -448,7 +448,15 @@ item packet_space::pop_pending(std::size_t frame_budget)
                     const auto& last = *pending.back();
                     const auto tail = last.encoded_size();
                     // Skip tiny gaps and tails already paired with another frame.
-                    if (tail + 128 <= room && last.scheduled && !last.done && !last.transmitted()
+                    // An unsent MAX_STREAMS can share the next rotated slice, too.
+                    // Only borrow from a run with a successor so the old tail
+                    // can rejoin that write through take_aligned().
+                    const bool credit =
+                        !last.scheduled && !last.unreliable && !last.shared_payload && !last.data.empty()
+                        && backlog.runs.size() > 1
+                        && (last.data.front() == static_cast<std::byte>(wire::max_streams_frame::first)
+                            || last.data.front() == static_cast<std::byte>(wire::max_streams_frame::last));
+                    if (tail + 128 <= room && (last.scheduled || credit) && !last.done && !last.transmitted()
                         && pending[pending.size() - 2]->encoded_size() + tail > room)
                     {
                         room -= tail;
