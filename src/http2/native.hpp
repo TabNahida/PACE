@@ -1610,6 +1610,13 @@ public:
     using engine_state::want_read;
     using engine_state::want_write;
 
+    // Header blocks completed by the same input delivery share its arrival
+    // time, including those completed by a CONTINUATION.
+    [[nodiscard]] clock::time_point received_at() const noexcept
+    {
+        return now;
+    }
+
     // Parses all of `bytes`, keeping an incomplete frame for the next call.
     void receive(std::string_view bytes)
     {

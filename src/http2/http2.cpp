@@ -943,7 +943,7 @@ struct session
             state.counted = true;
             if (!end_stream && request_timeout && !state.connect_request)
             {
-                state.opened = std::chrono::steady_clock::now();
+                state.opened = engine.received_at();
                 new_upload = true;
             }
             const auto open = ++application_streams;

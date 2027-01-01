@@ -922,6 +922,32 @@ TEST_CASE("HTTP/2 bounds control frames and fragmented header sections")
     h2.check_goaway(wire::enhance_your_calm);
 }
 
+TEST_CASE("HTTP/2 upload heads use the input delivery that completes the field section")
+{
+    using clock = std::chrono::steady_clock;
+    replaying_server h2;
+    std::vector<clock::time_point> opened;
+    h2.events.respond = [&](auto& engine, std::int32_t) { opened.push_back(engine.received_at()); };
+    h2.receive(frame(wire::headers, 0, 1, get_block.substr(0, 2)));
+    CHECK(opened.empty());
+
+    const auto before = clock::now();
+    h2.receive(
+        frame(wire::continuation, 4, 1, get_block.substr(2)) + frame(wire::headers, 4, 3, get_block)
+        + frame(wire::data, 1, 3, "body")
+    );
+    REQUIRE(opened.size() == 2);
+    CHECK(opened[0] >= before);
+    CHECK(opened[0] == opened[1]);
+    CHECK(opened[1] <= clock::now());
+
+    const auto later = clock::now();
+    h2.receive(frame(wire::headers, 4, 5, get_block) + frame(wire::data, 1, 1, "body"));
+    REQUIRE(opened.size() == 3);
+    CHECK(opened[2] >= later);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 validates settings acknowledgment, flow-control and stream concurrency")
 {
     limits bounds;
