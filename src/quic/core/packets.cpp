@@ -182,6 +182,19 @@ bool connection_state::send_packet(
 bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn, std::size_t budget)
 {
     item standalone;
+    const auto can_attach_ack = [&]
+    {
+        if (!packets.may_piggyback(std::max(micros(1000), srtt / 4), &turn))
+        {
+            return false;
+        }
+        // A full STREAM may leave too little room even with a one-byte
+        // ACK Delay. Keep the feedback pending for a shorter packet or
+        // its deadline. Recheck the current ranges and MTU on every send.
+        const auto minimum = packets.minimum_ack_size();
+        const auto length = layout(kind::application, destination.size(), 0, 0, budget, false).size();
+        return length + minimum <= send_mtu(0);
+    };
     for (;;)
     {
         if (next_send > turn.time)
@@ -190,7 +203,7 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
         }
         const auto& frame = *packets.pending.front();
         if (frame.shared_payload && !frame.unreliable && !zero_abandoned && !candidate && !closing
-            && send_retry_at == never && !packets.may_piggyback(std::max(micros(1000), srtt / 4), &turn))
+            && send_retry_at == never && !can_attach_ack())
         {
             if (!assemble_packet<false>(scheduled_stream{}, {}, standalone, &turn, budget))
             {

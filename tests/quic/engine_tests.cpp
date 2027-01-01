@@ -3746,6 +3746,7 @@ TEST_CASE("QUIC piggybacks the entire ACK only when the remaining packet space p
     using namespace quic::detail;
     const auto at = stamp{} + 1s;
     packet_space space;
+    CHECK(space.minimum_ack_size() == 0);
     CHECK(space.piggyback_ack(at, false, 1200).empty());
     const auto check = [&](stamp now)
     {
@@ -3753,6 +3754,12 @@ TEST_CASE("QUIC piggybacks the entire ACK only when the remaining packet space p
         {
             const auto full = space.ack_frame(now, multiple ? std::optional<std::uint32_t>(0) : std::nullopt);
             REQUIRE_FALSE(full.empty());
+            CHECK(space.minimum_ack_size() <= full.size());
+            if (!multiple && space.received.size() == 1)
+            {
+                const auto delay = static_cast<std::uint64_t>(std::chrono::duration_cast<micros>(now - at).count()) / 8;
+                CHECK(space.minimum_ack_size(delay) == full.size());
+            }
             CHECK(space.piggyback_ack(now, multiple, full.size() - 1).empty());
             CHECK(space.piggyback_ack(now, multiple, full.size()) == full);
             CHECK(space.piggyback_ack(now, multiple, 1200) == full);
@@ -3892,6 +3899,51 @@ TEST_CASE("QUIC drains a pending ACK when the last STREAM packet has no room for
         CHECK(space.sent.at(3).ack_through == space.expected());
         CHECK(space.ack_at == never);
         CHECK(space.eliciting == 0);
+    }
+    SUBCASE("pinned full packets preserve both ACK opportunities and the short tail")
+    {
+        c.confirmed = true;
+        c.pmtu.state = mtu_discovery::phase::complete;
+        test.owner->port->batched = test.owner->port->writing = true;
+        space.ack_at = now + 1s;
+        const auto run = [&]
+        {
+            const auto body = std::make_shared<const std::string>(mtu, 'a');
+            const auto pin = c.pin_body(body);
+            REQUIRE(pin);
+            const auto budget = mtu - short_header_budget;
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                const auto header = quic::wire::stream_frame::header_size(stream->id, stream->total, budget);
+                const auto payload = pace::as_bytes(*body).first(budget - header);
+                c.send_stream(stream, {}, false, kind::application, payload, pin);
+                REQUIRE(space.pending.back()->encoded_size() == budget);
+                REQUIRE(space.pending.back()->shared_payload);
+            }
+            send(16);
+            REQUIRE(packets.size() == 4);
+            REQUIRE(space.sent.size() == 4);
+            CHECK(space.ack_at == never);
+            CHECK(space.eliciting == 0);
+        };
+        SUBCASE("a sparse ACK stays pending until the first short frame")
+        {
+            run();
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                CHECK(space.sent.at(i).ack_through == 0);
+            }
+            CHECK(space.sent.at(3).ack_through == space.expected());
+        }
+        SUBCASE("filling the gaps lets the first full frame carry the ACK")
+        {
+            for (unsigned n = 1; n < 64; n += 2)
+            {
+                REQUIRE(space.remember(n, now));
+            }
+            run();
+            CHECK(space.sent.at(0).ack_through == space.expected());
+        }
     }
     SUBCASE("no data leaves the delayed ACK armed")
     {

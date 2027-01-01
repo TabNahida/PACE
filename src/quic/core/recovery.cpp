@@ -276,21 +276,8 @@ buffer packet_space::piggyback_ack(stamp now, bool multipath, std::size_t room) 
     {
         return ack_frame(now, path_id);
     }
-    // A train of full STREAM packets can leave the same ACK pending. Count
-    // at least two bytes per gap before allocating or walking earlier ranges.
-    // This bound is exact for a contiguous ACK.
-    const auto [first, last] = *received.rbegin();
     const auto delay = static_cast<std::uint64_t>(std::chrono::duration_cast<micros>(now - largest_time).count()) / 8;
-    auto minimum = 2 + 2 * extra + multipath + wire::varint_width(last) + wire::varint_width(delay)
-                   + wire::varint_width(last - first);
-    if (received_ecn != ecn_counts{})
-    {
-        for (const auto count : received_ecn)
-        {
-            minimum += wire::varint_width(count);
-        }
-    }
-    if (minimum > room)
+    if (minimum_ack_size(delay) + multipath > room)
     {
         return {};
     }

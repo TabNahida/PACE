@@ -841,6 +841,30 @@ struct packet_space
         std::size_t limit = std::numeric_limits<std::size_t>::max(),
         std::size_t* delay_field = nullptr
     ) const;
+
+    // A nonempty ACK needs a type, count, largest number, delay
+    // and first range, plus at least two bytes for every other range.
+    // Excludes an optional path ID. Without a delay sample, allow
+    // the shortest possible delay encoding.
+    std::size_t minimum_ack_size(std::uint64_t delay = 0) const
+    {
+        if (received.empty())
+        {
+            return 0;
+        }
+        const auto [first, last] = *received.rbegin();
+        auto minimum = 2 * received.size() + wire::varint_width(last) + wire::varint_width(delay)
+                       + wire::varint_width(last - first);
+        if (received_ecn != ecn_counts{})
+        {
+            for (const auto count : received_ecn)
+            {
+                minimum += wire::varint_width(count);
+            }
+        }
+        return minimum;
+    }
+
     // Application data carries either the complete ACK or none of it.
     buffer piggyback_ack(stamp now, bool multipath, std::size_t room) const;
     // Numbers handed to the socket whose write has not completed, and those of them an ACK named in the meantime:
