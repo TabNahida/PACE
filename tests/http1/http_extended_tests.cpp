@@ -4248,6 +4248,50 @@ TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, 
     );
 }
 
+TEST_CASE("HTTP/1 short replies grow and shrink Content-Length without shifting the next response")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            constexpr std::array<std::size_t, 15> lengths{1, 9, 10, 99, 100, 127, 128, 0, 193, 1000, 999, 11, 8, 0, 12};
+            std::string requests;
+            for (const auto length : lengths)
+            {
+                requests.append("GET /").append(length, 'x').append(" HTTP/1.1\r\nHost: test\r\n\r\n");
+            }
+            const auto handle = pace::http::make_handler(
+                [](const request& req)
+                { return response{.body = req.target.substr(1), .content_type = "text/x-example"}; }
+            );
+            pace::http1::server_options options;
+            options.bounds.max_requests_per_connection = lengths.size();
+            co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(requests));
+            const auto wire = co_await read_to_end(client);
+            auto rest = std::string_view(wire);
+            for (const auto length : lengths)
+            {
+                const auto end = rest.find("\r\n\r\n");
+                require(end != std::string_view::npos, "missing response header");
+                const auto head = rest.substr(0, end + 2);
+                const auto field = "Content-Length: " + std::to_string(length) + "\r\n";
+                require(
+                    occurrences(head, "Content-Length: ") == 1 && head.find(field) != std::string_view::npos,
+                    "wrong length"
+                );
+                require(occurrences(head, "Content-Type: text/x-example\r\n") == 1, "wrong type");
+                require(occurrences(head, "\r\nDate: ") == 1, "missing Date");
+                rest.remove_prefix(end + 4);
+                require(rest.starts_with(std::string(length, 'x')), "wrong body");
+                rest.remove_prefix(length);
+            }
+            require(rest.empty(), "trailing response bytes");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 interleaved pipelines retain their own output across window reuse and growth")
 {
     run_test(

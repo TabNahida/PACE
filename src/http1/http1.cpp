@@ -42,6 +42,7 @@
 #include <charconv>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -1927,14 +1928,14 @@ task<void> write_parts(
     return stream.write_all(pace::as_bytes(head));
 }
 
-// Keep one validated HTTP/1 head per thread, never the body. Only the
-// final Date value can change while the framing and content type match.
+// Keep one validated HTTP/1 head per thread, never the body. Adjust the
+// length digits for each payload and refresh the Date before copying.
 struct response_prefix
 {
     static constexpr std::size_t inline_limit = 128;
     std::string wire, type;
     std::time_t second{};
-    std::size_t length{};
+    std::size_t length{}, length_offset{}, length_digits{};
     unsigned status{};
     bool keep_alive{};
 
@@ -1944,15 +1945,33 @@ struct response_prefix
         return last;
     }
 
-    bool matches(const response& reply, bool persistent, std::size_t size) const
+    bool prepare(const response& reply, bool persistent, std::size_t size)
     {
-        return status && status == reply.status && length == size && keep_alive == persistent
-               && type == reply.content_type;
+        if (!status || status != reply.status || keep_alive != persistent || type != reply.content_type)
+        {
+            return false;
+        }
+        if (length != size)
+        {
+            // No caller borrows the worker's bytes across a suspension.
+            // Replace just the decimal digits. Date is addressed from the end.
+            std::array<char, std::numeric_limits<std::size_t>::digits10 + 1> digits{};
+            const auto [end, error] = std::to_chars(digits.data(), digits.data() + digits.size(), size);
+            if (error != std::errc{})
+            {
+                return false;
+            }
+            const auto count = static_cast<std::size_t>(end - digits.data());
+            wire.replace(length_offset, length_digits, digits.data(), count);
+            length_digits = count;
+            length = size;
+        }
+        return true;
     }
 
 #if defined(__linux__)
-    // The next receive cannot start until the write completes. Keep an
-    // exact, previously validated prefix and this response's body together
+    // The next receive cannot start until the write completes. Keep the
+    // validated prefix and this response's length and body together
     // in the consumed receive window, never in shared storage across a wait.
     static std::string_view copy_inline(request_window& window, const response& reply)
     {
@@ -1962,7 +1981,7 @@ struct response_prefix
             return {};
         }
         auto& last = local();
-        if (!last.matches(reply, true, reply.body.size()) || last.wire.size() + reply.body.size() > window.capacity)
+        if (!last.prepare(reply, true, reply.body.size()) || last.wire.size() + reply.body.size() > window.capacity)
         {
             return {};
         }
@@ -2010,7 +2029,7 @@ std::string_view encode_response(
     auto& last = response_prefix::local();
     const bool simple = separate_body && date && !streamed_length && !open_length && !head_request && !no_body
                         && !result.chunked && result.headers.empty() && result.content_type.size() <= 128;
-    if (simple && last.matches(result, keep_alive, payload.size()))
+    if (simple && last.prepare(result, keep_alive, payload.size()))
     {
         output.reserve(232 + result.content_type.size());
         output.assign(http::date_field::refresh_http1(last.wire, last.second));
@@ -2034,6 +2053,8 @@ std::string_view encode_response(
         .append(" ")
         .append(reason(result.status))
         .append("\r\n");
+    std::size_t length_offset{};
+    std::size_t length_digits{};
     if (chunked)
     {
         output += "Transfer-Encoding: chunked\r\n" + (head_request ? std::string{} : declared);
@@ -2047,7 +2068,11 @@ std::string_view encode_response(
         const auto length = result.status == 205                           ? 0
                             : head_request && result.representation_length ? *result.representation_length
                                                                            : streamed_length.value_or(payload.size());
-        output.append("Content-Length: ").append(std::to_string(length)).append("\r\n");
+        const auto digits = std::to_string(length);
+        output.append("Content-Length: ");
+        length_offset = output.size();
+        length_digits = digits.size();
+        output.append(digits).append("\r\n");
     }
     const auto type_begin = output.size();
     if (!result.content_type.empty() && result.status != 204)
@@ -2109,6 +2134,8 @@ std::string_view encode_response(
         last.type = result.content_type;
         last.keep_alive = keep_alive;
         last.length = payload.size();
+        last.length_offset = length_offset;
+        last.length_digits = length_digits;
         last.status = result.status;
     }
     if (!open_length && !streamed_length && !head_request && !no_body)
@@ -4365,10 +4392,10 @@ struct response_batch
             return true;
         };
 
-        // The prefix was validated by the normal encoder. Only an exact match
-        // can bypass its scratch buffer. Always supply this reply's date and body.
+        // The normal encoder validated the prefix. Always supply this
+        // reply's length, Date and body before committing the bytes.
         auto& last = response_prefix::local();
-        if (!head_request && last.matches(reply, true, reply.body.size()))
+        if (!head_request && last.prepare(reply, true, reply.body.size()))
         {
             return store(reply.body, http::date_field::refresh_http1(last.wire, last.second));
         }
