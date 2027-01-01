@@ -2287,7 +2287,7 @@ struct connection_state
     void issue_id();
     void issue_spare_ids();
     void rotate();
-    std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool sending = false);
+    std::shared_ptr<stream_buffer> stream_for(std::uint64_t, bool defer_announcement = false);
     std::shared_ptr<stream_buffer> new_stream(stream_type);
     // STREAM data, or with `reset` a RESET_STREAM whose final size is `offset`.
     void receive_stream(

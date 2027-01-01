@@ -7,6 +7,7 @@
 #include "tls/configuration.hpp"
 
 #include <type_traits>
+#include <utility>
 
 namespace pace::quic::detail
 {
@@ -30,7 +31,7 @@ task<void> handshake(std::shared_ptr<connection_state> state)
     state->check();
 }
 
-std::shared_ptr<stream_state> handle(const std::shared_ptr<connection_state>& state, std::shared_ptr<stream_buffer> s)
+std::shared_ptr<stream_state> handle(const std::shared_ptr<connection_state>& state, auto&& s)
 {
     if (!s)
     {
@@ -38,7 +39,7 @@ std::shared_ptr<stream_state> handle(const std::shared_ptr<connection_state>& st
     }
     auto result = std::allocate_shared<stream_state>(send_allocator<stream_state>{});
     result->owner = state;
-    result->data = std::move(s);
+    result->data = std::forward<decltype(s)>(s);
     return result;
 }
 
@@ -49,7 +50,8 @@ std::shared_ptr<stream_state> incoming(const std::shared_ptr<connection_state>& 
     {
         return {};
     }
-    auto result = handle(c, c->incoming.front());
+    // Bind the queue entry by reference until allocation succeeds.
+    auto result = handle(c, std::move(c->incoming.front()));
     c->incoming.pop_front();
     return result;
 }

@@ -202,7 +202,7 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
     }
 }
 
-std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bool sending)
+std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bool defer_announcement)
 {
     const bool uni = (id & 2) != 0;
     const bool ours = (id & 1) == server();
@@ -235,7 +235,7 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     const auto receive_window = owner->config->stream_window;
     stream->window = {receive_window, receive_window, 0, now()};
     streams.insert(stream);
-    if (!ours && !sending)
+    if (!ours && !defer_announcement)
     {
         incoming.push_back(stream);
         stream->announced = true;
@@ -280,10 +280,13 @@ void connection_state::receive_stream(
     {
         throw wire::error(5, "peer wrote to a send-only QUIC stream");
     }
-    auto s = stream_for(id);
+    // The index keeps the stream alive through this receive. Transfer the
+    // extra owner directly to the accept queue on the first incoming frame.
+    auto current = stream_for(id, true);
+    auto* s = current.get();
     if (!ours && !s->announced)
     {
-        incoming.push_back(s);
+        incoming.push_back(std::move(current));
         s->announced = true;
     }
     const auto end = offset + data.size();

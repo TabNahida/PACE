@@ -9549,6 +9549,35 @@ TEST_CASE("idle established QUIC arms a delayed ACK and schedules immediate feed
     CHECK(c.space(kind::application).ack_at <= clock::now());
 }
 
+TEST_CASE("QUIC queues each incoming stream once in arrival order")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.confirmed = c.queued = true;
+    c.local.max_bidi = 4;
+    // STOP_SENDING can create the stream before its first data.
+    frame_context context{kind::application};
+    c.on_frame<false>(context, quic::wire::stop_sending_frame{.stream_id = 0, .error = 7});
+    CHECK(c.incoming.empty());
+    c.receive_stream(4, 1, pace::as_bytes("b"), true, std::nullopt, true);
+    c.receive_stream(0, 0, pace::as_bytes("x"), true, std::nullopt, false);
+    c.receive_stream(4, 0, pace::as_bytes("a"), false, std::nullopt, false);
+    c.receive_stream(8, 0, {}, false, 11, false);
+    REQUIRE(c.incoming.size() == 3);
+    CHECK(c.incoming[0] == c.streams.at(4));
+    CHECK(c.incoming[1] == c.streams.at(0));
+    CHECK(c.incoming[2] == c.streams.at(8));
+    CHECK(c.streams.at(4)->early);
+    CHECK(c.streams.at(0)->peer_stop == 7);
+    CHECK(c.streams.at(8)->peer_reset == 11);
+    c.incoming.clear();
+    c.receive_stream(4, 1, pace::as_bytes("b"), true, std::nullopt, false);
+    CHECK(c.incoming.empty());
+    CHECK(pace::as_string_view(c.streams.at(4)->ready) == "ab");
+}
+
 TEST_CASE("QUIC keeps live stream objects across interleaved opens and retirements")
 {
     using namespace quic::detail;
