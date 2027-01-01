@@ -2771,6 +2771,50 @@ TEST_CASE("HTTP/1 suspended handlers retain their request while another connecti
     );
 }
 
+TEST_CASE("HTTP/1 preserves framing field order independence and error precedence")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = std::make_shared<pace::tcp::listener>(io, pace::tcp::endpoint{"127.0.0.1", 0});
+            pace::http1::limits bounds;
+            bounds.max_header_fields = 2;
+            io.spawn(server(listener, bounds));
+            const auto address = listener->local_endpoint();
+            const std::string post = "POST /echo HTTP/1.1\r\n";
+            auto wire = post + "content-length:\t2 \r\nhost: example.com\r\n\r\nab";
+            wire += post + "Transfer-Encoding: chunked\r\nHost: [::1]\r\n\r\n2\r\ncd\r\n0\r\n\r\n";
+            wire += "GET /host HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            const auto result = co_await raw_exchange(io, address, std::move(wire));
+            require(result.find("\r\n\r\nabHTTP/1.1 200") != std::string::npos, "lost fixed body");
+            require(result.find("\r\n\r\ncdHTTP/1.1 200") != std::string::npos, "lost chunked body");
+            require(result.ends_with("\r\n\r\nlocalhost"), "retained previous Host");
+
+            struct rejection
+            {
+                std::string_view fields;
+                unsigned status;
+            };
+            constexpr rejection cases[]{
+                {"Content-Length: 0\r\n", 400},
+                {"Transfer-Encoding: chunked\r\n", 400},
+                {"Host: x\r\nhost: y\r\n", 400},
+                {"Host: [::1]x\r\nContent-Length: 0\r\n", 400},
+                {"Host: x\r\nContent-Length: +0\r\n", 400},
+                {"Host: x\r\nTransfer-Encoding: gzip\r\n", 501},
+                {"Transfer-Encoding: gzip\r\nBad Name: x\r\n", 400},
+                {"Host: x\r\nContent-Length: invalid\r\nX-Extra: x\r\n", 431},
+            };
+            for (const auto& test : cases)
+            {
+                const auto reply = co_await raw_exchange(io, address, post + std::string(test.fields) + "\r\n");
+                require(reply.starts_with("HTTP/1.1 " + std::to_string(test.status)), "wrong framing error");
+                require(reply.find("Connection: close\r\n") != std::string::npos, "accepted invalid framing");
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 pipelined heads preserve each method, body and final parse error")
 {
     run_test(

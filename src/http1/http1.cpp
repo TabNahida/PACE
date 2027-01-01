@@ -32,6 +32,7 @@
 #include "net/socket_result.hpp"
 #include "runtime/idle_cache.hpp"
 #include "runtime/indexed_timer_queue.hpp"
+#include "runtime/inline.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
@@ -228,15 +229,8 @@ field_view parse_field(std::string_view line)
     return {name, value};
 }
 
-field_view take_field(std::string_view& text, std::size_t& remaining)
+field_view read_field(std::string_view& text, std::size_t& remaining, std::size_t colon)
 {
-    if (remaining == 0)
-    {
-        // Preserve the syntax error for an empty or unterminated line.
-        const auto end = header_scan::find_crlf(text);
-        throw parse_failure{end == 0 || end == std::string_view::npos ? 400U : 431U};
-    }
-    const auto colon = token_end(text, ':');
     const auto tail = text.substr(colon + 1);
     const auto length = http::field_scan::valid_prefix<false>(tail);
     if (!tail.substr(length).starts_with("\r\n"))
@@ -247,6 +241,17 @@ field_view take_field(std::string_view& text, std::size_t& remaining)
     --remaining;
     text = tail.substr(length + 2);
     return field;
+}
+
+field_view take_field(std::string_view& text, std::size_t& remaining)
+{
+    if (remaining == 0)
+    {
+        // Preserve the syntax error for an empty or unterminated line.
+        const auto end = header_scan::find_crlf(text);
+        throw parse_failure{end == 0 || end == std::string_view::npos ? 400U : 431U};
+    }
+    return read_field(text, remaining, token_end(text, ':'));
 }
 
 template <class Visit>
@@ -274,6 +279,32 @@ namespace
 {
 using header_scan::parse_fields;
 
+void parse_content_length(framing& result, std::string_view value, bool representation_only)
+{
+    if (result.length || result.representation_length || value.empty())
+    {
+        throw parse_failure{400};
+    }
+    std::uint64_t length = 0;
+    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), length);
+    if (error != std::errc{} || end != value.data() + value.size())
+    {
+        throw parse_failure{400};
+    }
+    if (representation_only)
+    {
+        result.representation_length = length;
+    }
+    else
+    {
+        if (length > SIZE_MAX)
+        {
+            throw parse_failure{400};
+        }
+        result.length = static_cast<std::size_t>(length);
+    }
+}
+
 template <class Fields>
 framing parse_framing(
     const Fields& fields,
@@ -295,28 +326,7 @@ framing parse_framing(
         // The length test skips the comparisons for fields that cannot match, which most fields are.
         if (name.size() == 14 && iequals(name, "content-length"))
         {
-            if (result.length || result.representation_length || value.empty())
-            {
-                throw parse_failure{400};
-            }
-            std::uint64_t length = 0;
-            auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), length);
-            if (error != std::errc{} || end != value.data() + value.size())
-            {
-                throw parse_failure{400};
-            }
-            if (representation_only)
-            {
-                result.representation_length = length;
-            }
-            else
-            {
-                if (length > SIZE_MAX)
-                {
-                    throw parse_failure{400};
-                }
-                result.length = static_cast<std::size_t>(length);
-            }
+            parse_content_length(result, value, representation_only);
         }
         else if (name.size() == 17 && iequals(name, "transfer-encoding"))
         {
@@ -1579,7 +1589,68 @@ void restore_fields(header_map& headers, const batch_fields& previous, const bat
     http::detail::header_storage::take(headers, fields);
 }
 
-framing parse_request_fields(
+// Classify framing fields as their names are scanned. Defer errors until
+// the whole section has passed syntax and count checks. Other
+// fields, ambiguous framing and unsupported codings use the full parser.
+struct request_framing_scan
+{
+    std::string_view host;
+    std::string_view length;
+    bool chunked = false;
+    bool fallback = false;
+
+    PACE_ALWAYS_INLINE field_view next(std::string_view& text, std::size_t& remaining)
+    {
+        if (!text.empty() && remaining)
+        {
+            const auto first = ascii::to_lower(text.front());
+            if (first == 'h' && (text.starts_with("Host:") || text.starts_with("host:")))
+            {
+                const auto field = read_field(text, remaining, 4);
+                fallback = !host.empty() || field.value.empty();
+                host = field.value;
+                return field;
+            }
+            if (first == 'c' && (text.starts_with("Content-Length:") || text.starts_with("content-length:")))
+            {
+                const auto field = read_field(text, remaining, 14);
+                fallback = !length.empty() || field.value.empty() || chunked;
+                length = field.value;
+                return field;
+            }
+            if (first == 't' && (text.starts_with("Transfer-Encoding:") || text.starts_with("transfer-encoding:")))
+            {
+                const auto field = read_field(text, remaining, 17);
+                fallback = !length.empty() || field.value != "chunked" || chunked;
+                chunked = true;
+                return field;
+            }
+        }
+        fallback = true;
+        return take_field(text, remaining);
+    }
+
+    void finish(framing& result, const header_map& fields, std::string_view version) const
+    {
+        if (fallback || version != "HTTP/1.1" || host.empty())
+        {
+            result = parse_framing(fields, version, true);
+            return;
+        }
+        if (!http::multiplex_fields::valid_host_field(host))
+        {
+            throw parse_failure{400};
+        }
+        result = framing{.chunked = chunked, .keep_alive = true};
+        if (!length.empty())
+        {
+            parse_content_length(result, length, false);
+        }
+    }
+};
+
+void parse_request_fields(
+    framing& result,
     header_map& headers,
     std::string_view version,
     std::string_view text,
@@ -1591,7 +1662,8 @@ framing parse_request_fields(
     if (text.size() == following)
     {
         headers.clear();
-        return parse_framing(headers, version, true);
+        result = parse_framing(headers, version, true);
+        return;
     }
     const auto remember = [base = text.data(), offsets](std::size_t index, field_view field)
     {
@@ -1608,13 +1680,13 @@ framing parse_request_fields(
     // Let the value scanner use a full vector even for a short single
     // field when more bytes are in this receive. Its terminating CRLF
     // must still fall inside the delimited field section.
-    const auto first = take_field(text, maximum);
+    request_framing_scan section;
+    const auto first = section.next(text, maximum);
     if (text.size() < following)
     {
         throw parse_failure{400};
     }
-    text.remove_suffix(following);
-    if (text.empty())
+    if (text.size() == following)
     {
         remember(0, first);
         if (!http::detail::cache_request_fields && !headers.empty())
@@ -1627,20 +1699,23 @@ framing parse_request_fields(
         }
         // With just a Host there are no framing fields. The normal field
         // scanner has already checked syntax, whitespace and count limits.
-        if (iequals(first.name, "host"))
+        if (!section.host.empty() || iequals(first.name, "host"))
         {
             if (!http::multiplex_fields::valid_host_field(first.value))
             {
                 throw parse_failure{400};
             }
-            return framing{.keep_alive = version == "HTTP/1.1"};
+            result = framing{.keep_alive = version == "HTTP/1.1"};
+            return;
         }
-        return parse_framing(headers, version, true);
+        result = parse_framing(headers, version, true);
+        return;
     }
     auto fields = std::move(head_storage().fields);
     if (fields.empty())
     {
-        fields.reserve(1 + std::min(maximum, static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'))));
+        const auto rest = text.substr(0, text.size() - following);
+        fields.reserve(1 + std::min(maximum, static_cast<std::size_t>(std::count(rest.begin(), rest.end(), '\n'))));
     }
     std::size_t count = 0;
     const auto append = [&](field_view field)
@@ -1649,10 +1724,23 @@ framing parse_request_fields(
         copy_field(fields, count++, field);
     };
     append(first);
+    // The value scanner can keep using the full receive window until
+    // we need the general grammar. Never include following bytes in a
+    // field or in the count-limit error check.
+    while (text.size() > following && !section.fallback && maximum)
+    {
+        const auto field = section.next(text, maximum);
+        if (text.size() < following)
+        {
+            throw parse_failure{400};
+        }
+        append(field);
+    }
+    text.remove_suffix(following);
     visit_fields(text, maximum, append);
     fields.resize(count);
     http::detail::header_storage::take(headers, fields);
-    return parse_framing(headers, version, true);
+    section.finish(result, headers, version);
 }
 
 struct parsed_request
@@ -1826,7 +1914,8 @@ void parse_request_head(
         // begin() may rebase fields into the cache. Parse from the receive
         // itself, computing offsets relative to the same field bytes.
         const auto wire = received.bytes.substr(head.size() - fields.size());
-        frame = parse_request_fields(
+        parse_request_fields(
+            frame,
             result.headers,
             result.version,
             wire,
