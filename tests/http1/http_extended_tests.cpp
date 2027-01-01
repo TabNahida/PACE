@@ -7123,6 +7123,54 @@ TEST_CASE("HTTP/1 streaming closes on upload errors, length mismatch and caller 
     );
 }
 
+TEST_CASE("HTTP/1 synchronous handler errors follow complete earlier replies in a pipeline")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            unsigned calls = 0;
+            pace::http::handler handle = [&](const request& incoming)
+            {
+                ++calls;
+                if (incoming.target == "/fail")
+                {
+                    throw std::runtime_error("failed handler");
+                }
+                if (incoming.target == "/system")
+                {
+                    throw std::system_error(std::make_error_code(std::errc::io_error));
+                }
+                return pace::http::text(incoming.target);
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, handle));
+                    for (const auto* target : {"/fail", "/system"})
+                    {
+                        const auto wire = co_await raw_exchange(
+                            io,
+                            listener.local_endpoint(),
+                            std::string(
+                                "GET /first HTTP/1.1\r\nHost: test\r\n\r\nGET /next HTTP/1.1\r\nHost: test\r\n\r\nGET "
+                            ) + target
+                                + " HTTP/1.1\r\nHost: test\r\n\r\nGET /unused HTTP/1.1\r\nHost: test\r\n\r\n"
+                        );
+                        require(wire.starts_with("HTTP/1.1 200"), "first status");
+                        require(wire.find("\r\n\r\n/firstHTTP/1.1 200") != std::string::npos, "first reply");
+                        require(wire.find("\r\n\r\n/nextHTTP/1.1 500") != std::string::npos, "second reply");
+                        require(wire.ends_with("\r\n\r\nInternal Server Error\n"), "handler failure reply");
+                    }
+                    require(calls == 6, "pipelined request reached handler after a failure");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 handler failures report the original request and cannot replace a committed response")
 {
     pace::run(
