@@ -46,10 +46,11 @@ public:
         return head;
     }
 
-    /// The field value alone, an IMF-fixdate. Valid until the thread's next call.
-    [[nodiscard]] static std::string_view value() noexcept
+    /// The field value alone, an IMF-fixdate. Pass the same second used to
+    /// validate a response head. Valid until the thread's next call.
+    [[nodiscard]] static std::string_view value(std::time_t now = std::time(nullptr)) noexcept
     {
-        return line().substr(prefix, length);
+        return {current(now).text_.data() + prefix, length};
     }
 
     /// Writes the IMF-fixdate of `seconds` since the Unix epoch into the 29 bytes at `out`.

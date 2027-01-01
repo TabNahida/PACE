@@ -28,6 +28,7 @@
 #include <cerrno>
 #include <charconv>
 #include <climits>
+#include <ctime>
 #include <functional>
 #include <map>
 #include <memory>
@@ -732,65 +733,76 @@ struct request_fields
 struct response_head
 {
     unsigned status = 0;
-    unsigned extra = 0;
+    std::uint8_t extra = 0;
+    bool generated_date = false;
+    bool typed = false;
+    std::time_t second = 0;
     std::uint64_t hint = 0;
     std::optional<std::uint64_t> length;
     fields headers;
-    std::string date;
+    // Original names only. Their boundaries come from the corresponding
+    // lowercase fields in headers. A spelling change is an ordinary miss.
+    std::string names;
 
     bool matches(
         unsigned code,
-        std::optional<std::uint64_t> size,
+        std::optional<std::uint64_t> bytes,
         std::string_view type,
-        std::string_view now,
+        std::time_t now,
         const fields& supplied
     ) const
     {
-        if (status != code || length != size || date != now || extra != supplied.size())
+        if (status != code || length != bytes || extra != supplied.size() || (generated_date && second != now))
         {
             return false;
         }
         const auto start = headers.size() - extra;
-        const auto& last = headers[start - 1];
-        if (last.name == "content-type" ? last.value != type : !type.empty())
+        if (typed ? headers[start - 1].value != type : !type.empty())
         {
             return false;
         }
-        for (std::size_t i = 0; i < extra; ++i)
+        if (!extra)
         {
-            const auto& expected = headers[start + i];
-            const auto& field = supplied[i];
-            // add_headers already normalized the stored name.
-            if (field.never_index || field.value != expected.value
-                || !std::ranges::equal(
-                    field.name,
-                    expected.name,
-                    [](char incoming, char canonical) { return ascii::to_lower(incoming) == canonical; }
-                ))
+            return true;
+        }
+        auto spelling = std::string_view(names);
+        const auto* expected = headers.begin() + start;
+        for (const auto& field : supplied)
+        {
+            const auto size = expected->name.size();
+            if (field.never_index || field.value != expected->value || field.name != spelling.substr(0, size))
             {
                 return false;
             }
+            spelling.remove_prefix(size);
+            ++expected;
         }
         return true;
     }
 
-    static bool reusable(const fields& built, std::size_t managed, std::size_t supplied)
+    static std::optional<std::size_t> reusable_name_bytes(
+        const fields& built,
+        std::size_t managed,
+        std::size_t supplied
+    )
     {
         // Exclude discarded or overridden fields. Retain neither explicit
         // never-indexed values nor any field that HPACK treats as sensitive.
         if (built.size() != managed + supplied)
         {
-            return false;
+            return std::nullopt;
         }
+        std::size_t bytes = 0;
         for (std::size_t i = managed; i < built.size(); ++i)
         {
             const auto& field = built[i];
             if (field.never_index || field.name.size() > 64 || field.value.size() > 128 || hpack::sensitive(field.name))
             {
-                return false;
+                return std::nullopt;
             }
+            bytes += field.name.size();
         }
-        return true;
+        return bytes;
     }
 };
 
@@ -1747,31 +1759,12 @@ struct session
         {
             length = 0;
         }
-        std::string_view type = result.content_type;
-        // A tunnel is not a message of this server; a handler's own Date is sent as it is.
-        bool dated = tunnel;
-        bool type_overridden = false;
-        for (const auto& field : result.headers)
-        {
-            if (field.name.size() == 4 && ascii::iequals(field.name, "date"))
-            {
-                dated = true;
-            }
-            else if (field.name.size() == 12 && ascii::iequals(field.name, "content-type") && !type_overridden)
-            {
-                // A Content-Type among the header fields replaces response::content_type; only the first is sent.
-                type = field.value;
-                type_overridden = true;
-            }
-        }
-        if (result.status == 204)
-        {
-            type = {};
-        }
-        // A supplied Date participates in the ordered comparison below, so
-        // forwarded heads can also repeat until the upstream date changes.
+        // Reusable heads contain every supplied field, in order, with no
+        // overrides. An exact match already checks for a handler's Date or
+        // Content-Type, so only scan separately when constructing a new head.
+        std::string_view type = result.status == 204 ? std::string_view{} : result.content_type;
         const bool shared = !streaming && !no_body && result.body.empty() && result.shared_body;
-        bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= (shared ? 8 : 4);
+        bool cacheable = type.size() <= 128 && !tunnel && result.headers.size() <= (shared ? 8 : 4);
         // Independent mode only keeps encoded blocks for shared file metadata.
         // Other user fields take the general encoder on every request.
         bool share = shared;
@@ -1783,9 +1776,9 @@ struct session
         auto hint = length.value_or(0);
         const auto compatible = [&hint](const shared_head& prior) { return !prior.head || prior.head->hint == hint; };
         auto* slot = cacheable && share && length ? &shared_heads.candidate(hint, compatible) : nullptr;
-        const auto date = dated ? std::string_view{} : http::date_field::value();
+        const auto now = cacheable ? std::time(nullptr) : std::time_t{};
         const auto matches = [&](const response_head* head)
-        { return head && head->matches(result.status, length, type, date, result.headers); };
+        { return head && head->matches(result.status, length, type, now, result.headers); };
         const auto* cached = slot ? slot->head.get() : &last_head;
         bool hit = cacheable && matches(cached);
         // Keep the usual single lookup for distinct sizes. Two files of equal
@@ -1818,14 +1811,36 @@ struct session
                 slot->head = *metadata;
                 cached = slot->head.get();
                 slot->encoding = {};
-                slot->encoding.generated_date = !date.empty();
+                slot->encoding.generated_date = cached->generated_date;
                 hit = true;
             }
         }
-        fields temporary;
+        std::optional<fields> temporary;
         if (!hit)
         {
-            auto& headers = temporary;
+            // A tunnel is not a message of this server; a handler's own Date is sent as it is.
+            bool dated = tunnel;
+            bool type_overridden = false;
+            for (const auto& field : result.headers)
+            {
+                if (field.name.size() == 4 && ascii::iequals(field.name, "date"))
+                {
+                    dated = true;
+                }
+                else if (field.name.size() == 12 && ascii::iequals(field.name, "content-type") && !type_overridden)
+                {
+                    // A Content-Type among the header fields replaces response::content_type; only the first is sent.
+                    type = field.value;
+                    type_overridden = true;
+                }
+            }
+            if (result.status == 204)
+            {
+                type = {};
+            }
+            const auto date =
+                dated ? std::string_view{} : http::date_field::value(cacheable ? now : std::time(nullptr));
+            auto& headers = temporary.emplace();
             headers.reserve(4 + result.headers.size());
             headers.push_back({":status", std::to_string(result.status)});
             if (length)
@@ -1836,7 +1851,8 @@ struct session
             {
                 headers.push_back({"date", std::string(date)});
             }
-            if (!type.empty())
+            const bool typed = !type.empty();
+            if (typed)
             {
                 headers.push_back(
                     {"content-type", type_overridden ? std::string(type) : std::move(result.content_type)}
@@ -1844,19 +1860,26 @@ struct session
             }
             const auto managed = headers.size();
             add_headers(headers, result.headers, bounds, field_kind::response);
-            if (cacheable && !result.headers.empty())
-            {
-                cacheable = response_head::reusable(headers, managed, result.headers.size());
-            }
+            const auto name_bytes =
+                cacheable ? response_head::reusable_name_bytes(headers, managed, result.headers.size()) : std::nullopt;
+            cacheable = name_bytes.has_value();
             if (cacheable)
             {
                 auto fresh = slot ? std::make_shared<response_head>() : nullptr;
                 auto& next = fresh ? *fresh : last_head;
-                next.date = date;
+                next.names.reserve(*name_bytes);
+                next.names.clear();
+                for (const auto& field : result.headers)
+                {
+                    next.names.append(field.name);
+                }
+                next.generated_date = !date.empty();
+                next.second = now;
+                next.typed = typed;
                 next.status = result.status;
-                next.extra = static_cast<unsigned>(result.headers.size());
+                next.extra = static_cast<std::uint8_t>(result.headers.size());
                 next.length = length;
-                next.headers = std::exchange(temporary, {});
+                next.headers = std::move(headers);
                 if (slot)
                 {
                     next.hint = hint;
@@ -1883,7 +1906,7 @@ struct session
             auto& digits = last_head.headers[1].value;
             std::to_chars(digits.data(), digits.data() + digits.size(), *length);
         }
-        const auto& headers = cacheable ? cached->headers : temporary;
+        const auto& headers = cacheable ? cached->headers : *temporary;
         if (!no_body)
         {
             if (result.body.empty() && result.shared_body)

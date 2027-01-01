@@ -5018,6 +5018,17 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                 );
                 reply.headers.push_back({"Cache-Control", "max-age=90"});
                 reply.headers.push_back({"Accept-Ranges", "bytes"});
+                // The count and validators do not reveal a Date or Content-Type override.
+                if (request.target == "/typed")
+                {
+                    reply.headers.push_back({"Content-Type", "application/json"});
+                }
+                else
+                {
+                    reply.headers.push_back(
+                        {request.target == "/dated" ? "Date" : "Last-Modified", "Sun, 06 Nov 1994 08:49:37 GMT"}
+                    );
+                }
                 return reply;
             };
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
@@ -5041,6 +5052,12 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                         );
                         CHECK(response.header("content-length") == "2");
                         CHECK_FALSE(response.header("date").empty());
+                        CHECK(response.headers.contains("last-modified") == (path != "/dated" && path != "/typed"));
+                        CHECK(response.content_type == (path == "/typed" ? "application/json" : "text/plain"));
+                        if (path == "/dated")
+                        {
+                            CHECK(response.header("date") == "Sun, 06 Nov 1994 08:49:37 GMT");
+                        }
                         const auto* tag = response.headers.find("etag");
                         REQUIRE(tag != response.headers.end());
                         CHECK(tag->never_index == (path.ends_with("private")));
@@ -5060,6 +5077,10 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                     co_await check(a, "/b");
                     co_await check(a, "/a");
                     co_await check(a, "/private");
+                    co_await check(b, "/a");
+                    co_await check(b, "/dated");
+                    co_await check(b, "/a");
+                    co_await check(b, "/typed");
                     co_await check(b, "/a");
                     co_await check(a, "/a");
 
