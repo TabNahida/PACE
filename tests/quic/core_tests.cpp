@@ -3679,6 +3679,110 @@ TEST_CASE("QUIC retains immutable stream slices through loss and releases them o
     CHECK(test.client->buffered_send == before);
 }
 
+TEST_CASE("QUIC copied STREAM payloads preserve both spans across header widths")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& c = *test.client;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    const auto before = c.buffered_send;
+    const auto data = pattern(1200, 43);
+    constexpr std::array<std::uint64_t, 8>
+        widths{0, 63, 64, 16383, 16384, (1U << 30) - 1, 1U << 30, wire::maximum - 1200};
+    for (auto id : widths)
+    {
+        for (auto offset : widths)
+        {
+            for (unsigned n : {0U, 1U, 63U, 64U, 1200U})
+            {
+                auto stream = std::make_shared<core::stream_buffer>();
+                stream->id = id;
+                stream->total = stream->acknowledged = offset;
+                const auto bytes = std::span(data).first(n);
+                const bool fin = !n || n % 2 != 0;
+                c.send_stream(stream, bytes.first(n / 2), fin, kind::application, bytes.subspan(n / 2));
+                REQUIRE(packets.pending.size() == 1);
+                auto frame = packets.pending.front();
+                packets.pop_pending();
+                CHECK(frame->data == wire::encode(wire::stream_frame{id, offset, bytes, fin}));
+                c.settle(frame);
+            }
+        }
+    }
+    auto invalid = std::make_shared<core::stream_buffer>();
+    invalid->id = wire::maximum + 1;
+    CHECK_THROWS_AS(c.send_stream(invalid, data, false), std::length_error);
+    CHECK(packets.pending.empty());
+    CHECK(c.buffered_send == before);
+}
+
+TEST_CASE("QUIC reclaims cold STREAM buffers without disturbing active or retained frames")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    pace::detail::cache_maintenance worker{0ms};
+    const auto cached = core::stream_buffer::retained_send_buffers;
+    const auto send = [&] { c.send_stream(out->data, pace::as_bytes("queued bytes"), false); };
+    const auto settle = [&]
+    {
+        auto frame = packets.pending.front();
+        packets.pop_pending();
+        c.settle(frame);
+    };
+
+    // Drain any spares from earlier connections, then fill this worker's cache.
+    for (unsigned i = 0; i < 128; ++i)
+    {
+        send();
+    }
+    CHECK(cached() == 0);
+    while (!packets.pending.empty())
+    {
+        settle();
+    }
+    REQUIRE(cached() == 128);
+    (void)worker.poll_timeout(-1);
+    CHECK(cached() == 128);
+
+    // A gap delays the first ACK. The other three returned buffers stay hot.
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        send();
+    }
+    REQUIRE(packets.pending.size() == 4);
+    auto held = packets.pending.front();
+    packets.pop_pending();
+    const auto bytes = held->data;
+    const auto* recent = packets.pending.back()->data.data();
+    while (!packets.pending.empty())
+    {
+        settle();
+    }
+    (void)worker.poll_timeout(-1);
+    CHECK(cached() == 3);
+    send();
+    REQUIRE(packets.pending.size() == 1);
+    CHECK(packets.pending.front()->data.data() == recent);
+    (void)worker.poll_timeout(-1);
+    CHECK(cached() == 0);
+    CHECK(held->data == bytes);
+    settle();
+    c.settle(held);
+    CHECK(out->data->unsettled == 0);
+    CHECK(cached() == 2);
+    (void)worker.poll_timeout(-1);
+    (void)worker.poll_timeout(-1);
+    CHECK(cached() == 0);
+}
+
 TEST_CASE("QUIC recycles private queue storage without retaining unsent STREAM frames")
 {
     using backlog = core::stream_backlog;

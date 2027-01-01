@@ -386,6 +386,7 @@ struct stream_buffer : stream_end_flags
     std::uint64_t unsettled{};
     // A small ready prefix preserves packet batching. Only bulk writers need a private queue.
     static constexpr unsigned ready_limit = 8;
+    [[nodiscard]] static std::size_t retained_send_buffers() noexcept;
     unsigned ready_frames{};
     std::unique_ptr<stream_backlog> backlog;
     // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)

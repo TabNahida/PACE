@@ -1,4 +1,5 @@
 #include "quic/core/state.hpp"
+#include "runtime/idle_cache.hpp"
 
 #include <cstring>
 #include <iterator>
@@ -599,11 +600,38 @@ void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
 
 namespace
 {
-struct stream_buffers
+struct stream_buffers final : pace::detail::idle_cache
 {
     static constexpr std::size_t largest = 2048;
     std::array<buffer, 128> unused{};
-    std::size_t count{};
+    std::size_t count{}, cold{};
+    using idle_cache::watch;
+
+    stream_buffers() noexcept
+        : idle_cache(trim)
+    {
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& pool = static_cast<stream_buffers&>(entry);
+        // The bottom slots have gone a full interval without a hit.
+        // Keep the working set in LIFO order, including its capacities.
+        if (pool.cold)
+        {
+            const auto keep = pool.count - pool.cold;
+            for (std::size_t i = 0; i < keep; ++i)
+            {
+                pool.unused[i].swap(pool.unused[i + pool.cold]);
+            }
+            while (pool.count > keep)
+            {
+                buffer{}.swap(pool.unused[--pool.count]);
+            }
+        }
+        pool.cold = pool.count;
+        return pool.count != 0;
+    }
 };
 
 stream_buffers& frame_buffers()
@@ -619,6 +647,7 @@ buffer take_stream_buffer(std::size_t capacity)
     if (capacity <= stream_buffers::largest && buffers.count)
     {
         payload = std::move(buffers.unused[--buffers.count]);
+        buffers.cold = std::min(buffers.cold, buffers.count);
     }
     payload.reserve(capacity);
     return payload;
@@ -635,7 +664,10 @@ buffer stream_payload(
 {
     const auto size = (previous ? previous->bytes : 0) + data.size() + tail.size();
     auto payload = take_stream_buffer(stream_frame_budget + size);
-    wire::stream_frame::write_header(payload, id, offset, size, fin);
+    // Write all header varints directly into the space preceding the data.
+    // Only the header needs to be value-initialized before appending.
+    payload.resize(wire::stream_frame::header_size(id, offset, size));
+    wire::stream_frame::write_header(std::span(payload), id, offset, size, fin);
     if (previous)
     {
         previous->append_stream_data(payload);
@@ -767,6 +799,11 @@ bool complete_stream_packet(
 }
 } // namespace
 
+std::size_t stream_buffer::retained_send_buffers() noexcept
+{
+    return frame_buffers().count;
+}
+
 void connection_state::settle(const item& content)
 {
     if (!content || std::exchange(content->done, true))
@@ -804,6 +841,7 @@ void connection_state::settle(const item& content)
             content->data.clear();
             content->shared_payload.reset();
             buffers.unused[buffers.count++] = std::move(content->data);
+            buffers.watch();
         }
     }
 }
