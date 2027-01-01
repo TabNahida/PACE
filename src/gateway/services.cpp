@@ -410,6 +410,18 @@ std::size_t cache_cost(std::string_view key, const response& value)
 
 struct response_cache::implementation
 {
+    // Different control blocks point at the same immutable bytes. Only a
+    // rotating reader benefits. Plain cache entries never allocate aliases.
+    static constexpr std::size_t file_groups = 16;
+    using file_owner = std::shared_ptr<const response>;
+    using file_aliases = std::array<file_owner, file_groups - 1>;
+
+    static file_owner alias(const file_owner& value)
+    {
+        auto holder = std::make_shared<file_owner>(value);
+        return {std::move(holder), value.get()};
+    }
+
     struct slot
     {
         std::string key;
@@ -418,6 +430,7 @@ struct response_cache::implementation
         std::size_t cost = 0;
         bool referenced = false;
         std::shared_ptr<file_stamp> file;
+        std::unique_ptr<file_aliases> aliases{};
     };
 
     struct alignas(128) shard
@@ -430,6 +443,7 @@ struct response_cache::implementation
         std::unordered_map<std::string, std::size_t, string_hash, std::equal_to<>> index;
         std::size_t hand = 0, budget = 0;
         cache_statistics stats;
+        std::size_t remaining_alias_sets = 0;
 
         void invalidate() noexcept
         {
@@ -451,6 +465,10 @@ struct response_cache::implementation
             index.erase(s.key);
             stats.bytes -= s.cost;
             --stats.entries;
+            if (s.aliases)
+            {
+                ++remaining_alias_sets;
+            }
             s = {};
             invalidate();
         }
@@ -485,10 +503,49 @@ struct response_cache::implementation
     {
         std::string key;
         std::weak_ptr<const response> value;
+        std::uint8_t warmup = 0;
         std::shared_ptr<file_stamp> file;
         shard* source = nullptr;
         std::uint64_t generation = UINT64_MAX;
         clock_type::time_point expiry{}, inserted{};
+
+        // Promote only after repeated rotating hits, not during scans or
+        // rapid replacement. The shard keeps these owners until erasure.
+        // Do not count a second hit or touch the eviction clock here.
+        void observe(std::size_t group)
+        {
+            --warmup;
+            if (warmup)
+            {
+                return;
+            }
+            std::scoped_lock lock(source->mutex);
+            if (source->generation.load(std::memory_order_relaxed) != generation)
+            {
+                return;
+            }
+            const auto found = source->index.find(key);
+            if (found == source->index.end())
+            {
+                return;
+            }
+            auto& entry = source->slots[found->second];
+            if (!entry.aliases)
+            {
+                if (!source->remaining_alias_sets)
+                {
+                    return;
+                }
+                entry.aliases = std::make_unique<file_aliases>();
+                --source->remaining_alias_sets;
+            }
+            auto& owner = (*entry.aliases)[group - 1];
+            if (!owner)
+            {
+                owner = alias(entry.value);
+            }
+            value = owner;
+        }
     };
 
     struct reader
@@ -508,6 +565,7 @@ struct response_cache::implementation
         std::vector<file_hint> hints;
         const file_hint* previous = nullptr;
         std::uint8_t consecutive = 0;
+        std::size_t group = 0;
 
         // Alternating files can collide on every lookup. Probe a few nearby
         // weak hints before falling back to the shared shard. The caller
@@ -536,6 +594,8 @@ struct response_cache::implementation
             : owner(std::move(p))
         {
             std::scoped_lock lock(owner->readers_mutex);
+            group = owner->readers.empty() ? 0 : owner->next_group;
+            owner->next_group = (group + 1) % file_groups;
             owner->readers.insert(this);
         }
 
@@ -550,6 +610,7 @@ struct response_cache::implementation
     mutable std::mutex readers_mutex;
     std::unordered_set<reader*> readers;
     std::uint64_t retired_hits = 0;
+    std::size_t next_group = 0;
     cache_options options;
     std::vector<std::unique_ptr<shard>> shards;
 
@@ -565,6 +626,8 @@ struct response_cache::implementation
         {
             auto s = std::make_unique<shard>();
             s->budget = o.max_bytes / count + (i < o.max_bytes % count);
+            // One weak hint window across this cache, rounded up by shard.
+            s->remaining_alias_sets = (reader::hint_slots + count - 1) / count;
             if (o.max_bytes)
             {
                 s->slots.resize(o.max_entries / count + (i < o.max_entries % count));
@@ -667,8 +730,7 @@ struct response_cache::implementation
                 ++local->consecutive;
                 if (local->consecutive == promote)
                 {
-                    auto held = std::make_shared<std::shared_ptr<const response>>(local->value);
-                    local->value = std::shared_ptr<const response>(std::move(held), local->value.get());
+                    local->value = alias(local->value);
                 }
             }
             return make(local->value, std::chrono::duration_cast<std::chrono::seconds>(now - local->inserted));
@@ -689,6 +751,10 @@ struct response_cache::implementation
                 if (auto pinned = hint->value.lock(); pinned && check.accepts(hint->file, now))
                 {
                     local->hits.fetch_add(1, std::memory_order_relaxed);
+                    if (hint->warmup)
+                    {
+                        hint->observe(local->group);
+                    }
                     // If rotation stops, restore the single-file fast path.
                     // The index is sized once, only comparing the slot address.
                     if (std::exchange(local->previous, hint) == hint)
@@ -738,6 +804,8 @@ struct response_cache::implementation
             hint->source = &s;
             hint->file = local->file;
             hint->value = local->value;
+            // Group zero uses the original control block.
+            hint->warmup = local->group ? 16 : 0;
             hint->expiry = local->expiry;
             hint->inserted = local->inserted;
             hint->generation = local->generation;

@@ -1539,23 +1539,29 @@ TEST_CASE("file invalidation reaches worker snapshots and rotating file hints")
     REQUIRE(files.serve(one).body == "first");
     REQUIRE(files.serve(two).body == "other");
 
+    constexpr std::uint64_t rounds = 32;
+    const auto before = files.cache_statistics();
+    std::array<std::shared_ptr<const std::string>, 2> held;
     std::barrier ready(3);
     std::atomic<unsigned> correct{};
-    const auto work = [&, service = files]
+    const auto work = [&, service = files](std::size_t worker)
     {
         pace::run(
             [&]() -> pace::task<void>
             {
-                for (unsigned i = 0; i < 8; ++i)
+                for (unsigned i = 0; i < rounds; ++i)
                 {
                     (void)service.serve(one);
                     (void)service.serve(two);
                 }
-                const auto pinned = service.serve(one);
+                auto& pinned = held[worker];
+                pinned = service.serve(one).shared_body;
+                std::weak_ptr<const std::string> idle = service.serve(two).shared_body;
+                const bool resident = !idle.expired();
                 ready.arrive_and_wait();
                 ready.arrive_and_wait();
-                if (pinned.shared_body && pinned.body_view() == "first" && service.serve(one).body_view() == "fresh"
-                    && service.serve(two).status == 404)
+                if (resident && idle.expired() && pinned && *pinned == "first"
+                    && service.serve(one).body_view() == "fresh" && service.serve(two).status == 404)
                 {
                     ++correct;
                 }
@@ -1563,9 +1569,10 @@ TEST_CASE("file invalidation reaches worker snapshots and rotating file hints")
             }
         );
     };
-    std::thread first(work);
-    std::thread second(work);
+    std::thread first(work, 0u);
+    std::thread second(work, 1u);
     ready.arrive_and_wait();
+    const auto hot = files.cache_statistics();
     dir.write("one", "fresh");
     fs::remove(dir.path / "two");
     const bool erased_one = files.invalidate("/one");
@@ -1573,6 +1580,13 @@ TEST_CASE("file invalidation reaches worker snapshots and rotating file hints")
     ready.arrive_and_wait();
     first.join();
     second.join();
+    // Both workers pin the same bytes through separate control blocks.
+    CHECK(held[0] == held[1]);
+    CHECK((held[0].owner_before(held[1]) || held[1].owner_before(held[0])));
+    CHECK(hot.entries == before.entries);
+    CHECK(hot.bytes == before.bytes);
+    CHECK(hot.hits == before.hits + 2 * (2 * rounds + 2));
+    CHECK(hot.misses == before.misses);
     CHECK(erased_one);
     CHECK(erased_two);
     CHECK(correct.load() == 2);
