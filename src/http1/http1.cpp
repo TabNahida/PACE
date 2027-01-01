@@ -656,7 +656,7 @@ struct request_window
         }
     }
 
-    void consumed(const received_head& head, std::string_view pending, bool first, bool has_body)
+    void consumed(const received_head& head, bool first, bool has_body)
     {
         const bool large = head.size > head_window;
         const bool repeated = large && previous_large;
@@ -666,9 +666,10 @@ struct request_window
             // Only consecutive large heads qualify for the widest receive. Do
             // not count body or pipelined bytes, and shrink on the first small
             // head. Keep smaller buckets across occasional short requests.
-            const bool compact = !has_body && pending.empty() && head.size <= idle_head_window - 48;
+            // bytes includes the unread suffix, before any body consumption.
+            const bool compact = !has_body && head.bytes.size() == head.size && head.size <= idle_head_window - 48;
             const auto idle = head.size <= short_head_window - 48 ? short_head_window : idle_head_window;
-            const auto needed = repeated ? wide : compact ? idle : bucket(head.size + pending.size());
+            const auto needed = repeated ? wide : compact ? idle : bucket(head.bytes.size());
             if (first || preferred == wide || needed >= preferred || ++short_heads == 8)
             {
                 preferred = static_cast<std::uint16_t>(needed);
@@ -1582,11 +1583,12 @@ framing parse_request_fields(
     header_map& headers,
     std::string_view version,
     std::string_view text,
+    std::size_t following,
     std::size_t maximum,
     std::span<batch_fields::location> offsets
 )
 {
-    if (text.empty())
+    if (text.size() == following)
     {
         headers.clear();
         return parse_framing(headers, version, true);
@@ -1603,7 +1605,15 @@ framing parse_request_fields(
             };
         }
     };
+    // Let the value scanner use a full vector even for a short single
+    // field when more bytes are in this receive. Its terminating CRLF
+    // must still fall inside the delimited field section.
     const auto first = take_field(text, maximum);
+    if (text.size() < following)
+    {
+        throw parse_failure{400};
+    }
+    text.remove_suffix(following);
     if (text.empty())
     {
         remember(0, first);
@@ -1704,10 +1714,27 @@ void parse_request_head(
         pending.consume(received);
         return;
     }
+    // Including the SP verifies the whole token before a fixed-size copy.
+    // Extension methods still accept the full token grammar.
+    auto& result = incoming.message;
+    std::size_t space{};
+    if (head.starts_with("GET ") || head.starts_with("PUT "))
+    {
+        space = 3;
+        result.method = head.substr(0, space);
+    }
+    else if (head.starts_with("POST ") || head.starts_with("HEAD "))
+    {
+        space = 4;
+        result.method = head.substr(0, space);
+    }
+    else
+    {
+        space = token_end(head, ' ');
+        result.method = head.substr(0, space);
+    }
     // A well-formed target stops at SP. Validate the version and its
     // CRLF there, without scanning the target again for a line break.
-    const auto space = token_end(head, ' ');
-    const auto method = head.substr(0, space);
     const auto tail = head.substr(space + 1);
     const auto length = http::field_scan::valid_prefix<true>(tail);
     if (length == 0 || length == tail.size() || tail[length] != ' ')
@@ -1724,11 +1751,10 @@ void parse_request_head(
         const auto raw = version.substr(0, header_scan::find_crlf(version));
         throw parse_failure{raw.find(' ') == std::string_view::npos ? 505U : 400U};
     }
-    auto& result = incoming.message;
-    result.method = method;
     assign_target(result, target);
     result.version = current ? "HTTP/1.1" : "HTTP/1.0";
-    if (result.method == "CONNECT")
+    const bool connect = result.method == "CONNECT";
+    if (connect)
     {
         if (!http_url::valid_connect_authority(result.target))
         {
@@ -1797,7 +1823,17 @@ void parse_request_head(
         {
             offsets = captured;
         }
-        frame = parse_request_fields(result.headers, result.version, fields, bounds.max_header_fields, offsets);
+        // begin() may rebase fields into the cache. Parse from the receive
+        // itself, computing offsets relative to the same field bytes.
+        const auto wire = received.bytes.substr(head.size() - fields.size());
+        frame = parse_request_fields(
+            result.headers,
+            result.version,
+            wire,
+            wire.size() - fields.size(),
+            bounds.max_header_fields,
+            offsets
+        );
         if (previous && !offsets.empty())
         {
             previous->commit(frame, result.headers.size());
@@ -1808,7 +1844,7 @@ void parse_request_head(
         }
     }
     pending.consume(received);
-    if (result.method != "CONNECT" && !result.target.starts_with('/') && result.target != "*")
+    if (!target.starts_with('/') && !connect && target != "*")
     {
         try
         {
@@ -1836,7 +1872,7 @@ void parse_request_head(
         }
     }
 
-    if (result.method == "CONNECT" && (frame.chunked || frame.length.value_or(0)))
+    if (connect && (frame.chunked || frame.length.value_or(0)))
     {
         throw parse_failure{400};
     }
@@ -4577,22 +4613,28 @@ struct response_batch
         }
     }
 
-    static std::optional<received_head> next_ready(std::string_view input, std::size_t limit, response_batch* batch)
+    static bool next_ready(received_head& next, std::string_view input, std::size_t limit, response_batch* batch)
     {
         // Only the writes are coalesced. Parse, validate and run each handler
         // in wire order, flushing before a body read or an asynchronous call.
         const auto bounded = input.substr(0, limit);
+        if (bounded.size() < 4)
+        {
+            return false;
+        }
         auto* previous = batch ? batch->previous.cache() : nullptr;
-        if (const auto size = previous ? previous->match_next(bounded) : 0)
+        auto size = previous ? previous->match_next(bounded) : 0;
+        if (!size)
         {
-            return received_head{input, size, true};
+            const auto end = header_scan::find_fields_end(bounded);
+            if (end == std::string_view::npos)
+            {
+                return false;
+            }
+            size = end + 4;
         }
-        const auto end = header_scan::find_fields_end(bounded);
-        if (end != std::string_view::npos)
-        {
-            return received_head{input, end + 4, true};
-        }
-        return {};
+        next = received_head{input, size, true};
+        return true;
     }
 
     static bool append(std::unique_ptr<response_batch>& batch, response& reply, bool head_request)
@@ -4881,12 +4923,7 @@ struct server_session
                 parse_request_head(received, incoming, input, bounds, previous, retained);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
-                    window.consumed(
-                        received,
-                        input.remaining(),
-                        count == 0,
-                        incoming.frame.chunked || incoming.frame.length.value_or(0)
-                    );
+                    window.consumed(received, count == 0, incoming.frame.chunked || incoming.frame.length.value_or(0));
                 }
                 complete = true;
                 deadline.check();
@@ -5269,7 +5306,7 @@ struct server_session
                     && !settings.options.on_error)
                 {
                     const auto more =
-                        response_batch::next_ready(input.remaining(), bounds.max_header_bytes, batch.get());
+                        response_batch::next_ready(received, input.remaining(), bounds.max_header_bytes, batch.get());
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
                         if (more && (batch->count >= 3 || (window.capacity && window.capacity <= idle_head_window))
@@ -5311,9 +5348,8 @@ struct server_session
                             now
                         );
                         settings.cancellation.throw_if_cancelled();
-                        head_request = input.remaining().starts_with("HEAD ");
+                        head_request = received.bytes.starts_with("HEAD ");
                         early = false;
-                        received = *more;
                         continue;
                     }
                 }

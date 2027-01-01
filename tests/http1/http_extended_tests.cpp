@@ -7645,6 +7645,50 @@ TEST_CASE("HTTP/1 a live router can add its first streaming route during a buffe
     );
 }
 
+TEST_CASE("HTTP/1 short fields stop at the head boundary and pipelined methods match whole tokens")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<request> saved;
+            pace::http::handler handle = [&](const request& incoming)
+            {
+                saved.push_back(incoming);
+                return pace::http::text(incoming.method);
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, handle));
+                    const std::string body("\0\r\n\r\n", 5);
+                    const auto wire = co_await raw_exchange(
+                        io,
+                        listener.local_endpoint(),
+                        "HEAD / HTTP/1.1\r\nHost: x\r\n\r\n"
+                        "HEADING / HTTP/1.1\r\nHost: y\r\n\r\n"
+                        "PUT / HTTP/1.1\r\nContent-Length: 5\r\nHost: z\r\n\r\n"
+                            + body
+                            + "get / HTTP/1.1\r\nHost: followed\r\n\r\n"
+                              "GET-X / HTTP/1.1\r\nHost: x\r\n\r\n"
+                              "POST / HTTP/1.1\r\nHost: bad\x7f\r\n\r\n"
+                              "GET /ignored HTTP/1.1\r\nHost: x\r\n\r\n"
+                    );
+                    require(saved.size() == 5, "a malformed field must end the pipeline");
+                    require(saved[0].method == "HEAD" && saved[0].header("Host") == "x", "short first field");
+                    require(wire.find("\r\n\r\nHTTP/1.1 200") != std::string::npos, "HEAD sent a body");
+                    require(wire.find("\r\n\r\nHEADINGHTTP/1.1 200") != std::string::npos, "extension lost its body");
+                    require(saved[2].method == "PUT" && saved[2].body == body, "binary body changed");
+                    require(saved[3].method == "get" && saved[3].header("Host") == "followed", "case changed");
+                    require(wire.find("\r\n\r\nGET-XHTTP/1.1 400") != std::string::npos, "wrong method or status");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 read-only pipeline handlers see only the current field slots and framing")
 {
     pace::run(
