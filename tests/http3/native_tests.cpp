@@ -1401,6 +1401,30 @@ TEST_CASE("Huffman field views reuse bounded scratch and replace earlier overflo
     }
 }
 
+TEST_CASE("QPACK indexed static fields at the prefix boundary obey the section budgets")
+{
+    qpack codec(0);
+    // Index 62 fits the prefix, 63 requires a zero continuation.
+    const auto encoded = hex("0000 fe ff00");
+    auto block = std::string_view(encoded);
+    const auto prefix = codec.read_prefix(block);
+    CHECK(prefix.required == 0);
+    CHECK(prefix.base == 0);
+    constexpr auto size = std::size_t{2} * 32 + std::string_view("x-xss-protection1; mode=block:status100").size();
+    const auto fields = codec.decode(block, prefix, size, 2);
+    REQUIRE(fields.size() == 2);
+    CHECK(fields[0].name == "x-xss-protection");
+    CHECK(fields[0].value == "1; mode=block");
+    CHECK_FALSE(fields[0].never_index);
+    CHECK(fields[1].name == ":status");
+    CHECK(fields[1].value == "100");
+    CHECK_THROWS_AS(codec.decode(block, prefix, size, 1), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(block, prefix, size - 1, 2), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(block, prefix, 32, 2), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(block.substr(0, 2), prefix, size, 2), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(block, (qpack::prefix{1, 1}), size, 2), const qpack::error&);
+}
+
 TEST_CASE("QPACK keeps Huffman names and values distinct across short and long literals")
 {
     // Five bits per character give 32/33 encoded name bytes and 64/65 encoded value bytes.

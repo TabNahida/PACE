@@ -516,6 +516,12 @@ void qpack::advance_encoder(std::size_t bytes)
 qpack::prefix qpack::read_prefix(std::string_view& input) const
 {
     constexpr auto code = error_code::decompression;
+    // A static-only field section usually has both counts encoded as zero.
+    if (input.size() >= 2 && input[0] == 0 && input[1] == 0)
+    {
+        input.remove_prefix(2);
+        return {};
+    }
     index_type encoded = 0;
     if (!read_integer(input, 8, encoded, code) || input.empty())
     {
@@ -607,6 +613,21 @@ void qpack::decode(
         --field_count;
         bytes -= 32;
         const auto flags = static_cast<unsigned char>(input.front());
+        // An indexed static field whose index fits the six-bit prefix
+        // needs neither a continuation byte nor a dynamic reference.
+        if (flags >= 0xc0 && flags != 0xff)
+        {
+            const auto& entry = static_table[flags - 0xc0U];
+            const auto size = entry.name.size() + entry.value.size();
+            if (size > bytes)
+            {
+                throw error(error_code::field_limit);
+            }
+            input.remove_prefix(1);
+            bytes -= size;
+            sink.field(entry.name, entry.value, false);
+            continue;
+        }
         const bool indexed = (flags & 0x80) != 0;
         const bool name_reference = (flags & 0xc0) == 0x40;
         const bool literal = (flags & 0xe0) == 0x20;
