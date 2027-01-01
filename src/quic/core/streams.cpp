@@ -667,6 +667,45 @@ bool contiguous_tail(
            && !owner.owner_before(last.shared_payload) && !last.shared_payload.owner_before(owner);
 }
 
+// A final write can be the short remainder of an earlier, credit-limited
+// write. Extend only a private, never-sent frame in the same immutable
+// extent. Its FIN then has exactly the same recovery history as its data.
+bool finish_stream_tail(
+    connection_state& connection,
+    stream_buffer& stream,
+    std::size_t room,
+    bytes tail,
+    const std::shared_ptr<const std::string>& backing
+)
+{
+    auto& pending = connection.space(kind::application).pending;
+    const auto* run = stream.backlog ? &stream.backlog->runs.back() : nullptr;
+    if (run ? run->count != 1 : pending.empty())
+    {
+        return false;
+    }
+    const auto& slot = run ? run->first : pending.back();
+    auto& last = *slot;
+    if (!last.shared_payload || last.shared_stream_id != stream.id || !last.scheduled || last.done || last.transmitted()
+        || last.fin || last.order + 1 != connection.frames_queued || last.offset + last.bytes != stream.total
+        || slot.use_count() != 1 || last.stream.lock().get() != &stream)
+    {
+        return false;
+    }
+    const auto length = last.bytes + tail.size();
+    const auto header = wire::stream_frame::header_size(stream.id, last.offset, length);
+    if (length + header > room
+        || !contiguous_tail(last, last.payload_tail().size(), connection.pin_body(backing), tail))
+    {
+        return false;
+    }
+    last.bytes = length;
+    last.shared_header_size = header;
+    last.fin = stream.finish = true;
+    charge_stream(connection, stream, tail.size());
+    return true;
+}
+
 // Two consecutive frames in the private backlog can be separated by another stream
 // when their ready slots rotate. Finish the last unsent packet before adding more.
 // The caller has already checked flow control and has more than one packet to send.
@@ -1313,6 +1352,11 @@ std::size_t write_stream(
     if (!head.empty() || !tail.empty() || finished)
     {
         const auto packet = c.largest_send_mtu() - short_header_budget;
+        if (finished && backing && s.total && head.empty() && !tail.empty() && tail.size() < packet
+            && finish_stream_tail(c, s, packet, tail, *backing))
+        {
+            return tail.size();
+        }
         auto available = packet;
         auto rest_head = head;
         auto rest_tail = tail;

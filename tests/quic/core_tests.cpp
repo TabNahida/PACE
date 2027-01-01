@@ -3469,6 +3469,85 @@ TEST_CASE("QUIC schedules one ready slot per packet of a deferred immutable writ
     }
 }
 
+TEST_CASE("QUIC joins a short final write only to an unsent end of the same pinned extent")
+{
+    pair test(67);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    auto& stream = *out->data;
+    const auto before = c.buffered_send;
+    const auto room = c.largest_send_mtu() - core::short_header_budget;
+    std::size_t cut = 0;
+    for (unsigned i = 0; i <= core::stream_buffer::ready_limit; ++i)
+    {
+        cut += room - wire::stream_frame::header_size(stream.id, cut, room);
+    }
+    constexpr auto suffix = 97U;
+    cut += 320;
+    const auto data = pattern(cut + suffix, 13);
+    auto file = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    stream.send_limit = cut;
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*file), true, &file) == cut);
+    REQUIRE_FALSE(stream.finish);
+    REQUIRE(stream.backlog);
+    REQUIRE(stream.backlog->runs.back().first->shared_payload);
+    const auto sequence = c.frames_queued;
+    stream.send_limit += suffix;
+    bool join = false;
+    buffer collected;
+    core::item retained;
+    SUBCASE("the private tail can reuse its pin")
+    {
+        join = true;
+    }
+    SUBCASE("the tail can still finish after rotating into the ready queue")
+    {
+        while (stream.backlog)
+        {
+            auto frame = space.pending.front();
+            frame->append_stream_data(collected);
+            space.pop_pending();
+            c.settle(frame);
+        }
+        join = true;
+    }
+    SUBCASE("a different immutable extent starts a fresh frame")
+    {
+        file = std::make_shared<const std::string>(file->substr(cut));
+    }
+    SUBCASE("a retained frame cannot grow under its observer")
+    {
+        retained = stream.backlog->runs.back().first;
+    }
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*file).last(suffix), true, &file) == suffix);
+    CHECK(stream.finish);
+    CHECK(c.frames_queued == sequence + (join ? 0 : 1));
+    CHECK(c.buffered_send == before + data.size() - collected.size());
+    file.reset();
+    while (!space.pending.empty())
+    {
+        auto frame = space.pending.front();
+        CHECK(frame->offset == collected.size());
+        frame->append_stream_data(collected);
+        CHECK(frame->fin == (collected.size() == data.size()));
+        if (frame->fin)
+        {
+            CHECK(frame->bytes == (join ? 320 + suffix : suffix));
+        }
+        space.pop_pending();
+        c.settle(frame);
+    }
+    CHECK(stream.fin_acked);
+    CHECK(collected == data);
+    CHECK(stream.unsettled == 0);
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("an empty QUIC finish attaches only to the last slot of an immutable run across an MTU reduction")
 {
     pair test(26);
