@@ -9,6 +9,7 @@ namespace pace::udp
 {
 inline constexpr std::size_t native_batch_size = 8;
 inline constexpr std::size_t max_gso_segments = 64;
+inline constexpr std::size_t max_gso_payload = 65507;
 
 enum class batch_mode
 {

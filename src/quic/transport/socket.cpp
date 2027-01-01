@@ -854,6 +854,13 @@ port_ref engine::bind(
     port->can_probe_mtu = binding->can_probe_mtu;
     port->batched = binding->native_udp != nullptr;
     port->transformed = binding->encode != nullptr;
+#if defined(__linux__)
+    if (port->batched && port->can_probe_mtu && !port->transformed
+        && udp::batch_access::mode() == udp::batch_mode::offload)
+    {
+        port->segment_payload_limit = udp::max_gso_payload;
+    }
+#endif
     port->policy = binding->state;
     port->issue_cid = binding->cid;
     port->marks_ecn = binding->can_mark;

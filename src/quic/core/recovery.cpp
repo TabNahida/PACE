@@ -1729,6 +1729,24 @@ void connection_state::flush()
                 send_due_ack();
                 continue;
             }
+            // Hand a lone bulk stream to the socket one UDP_SEGMENT message at a time.
+            // A short leading stream (e.g. QPACK feedback) can share the first packet.
+            // Check the ready slots, not their backing: a resumed write can begin with
+            // a copied prefix. Timer-driven and inline flushes use the same port hint.
+            constexpr auto slots = stream_buffer::ready_limit;
+            if (output.segment_payload_limit && owner->connection_count == 1 && confirmed && !multipath() && !candidate
+                && send_mtu(0) <= ethernet_payload && s.pending.size() >= slots && s.pending.size() <= slots + 1
+                && s.pending.back()->shared_payload)
+            {
+                const auto& head = *s.pending.front();
+                const auto stream = s.pending.back()->stream.lock();
+                if (stream && stream->ready_frames == slots && stream->backlog && !stream->send_reset && head.scheduled
+                    && !head.transmitted()
+                    && (s.pending.size() == slots || head.encoded_size() < send_mtu(0) - short_header_budget))
+                {
+                    turn.payload_limit = output.segment_payload_limit;
+                }
+            }
         }
         while (!s.pending.empty())
         {

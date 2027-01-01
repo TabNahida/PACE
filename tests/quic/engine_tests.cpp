@@ -2440,6 +2440,108 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
     CHECK(c.datagram_counts.sent == 11);
 }
 
+TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for accepted bytes")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket socket(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            attach_native(port, socket);
+            port.writing = true;
+            c.confirmed = c.queued = true;
+            c.delivered = test.controller().window = stream_window;
+            c.srtt = 0us;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.remote.max_bidi = 2;
+            c.remote.max_data = connection_window;
+            c.remote.bidi_remote = stream_window;
+            const auto body = std::make_shared<const std::string>(160 * 1024, 'a');
+            constexpr std::uint16_t limit = 65507;
+            port.segment_payload_limit = limit;
+            const auto open = [&](stream_state& out)
+            {
+                out.owner = test.state;
+                out.data = c.new_stream(quic::stream_type::bidirectional);
+                REQUIRE(out.data);
+            };
+            const auto fill = [&](stream_state& out)
+            { REQUIRE(write_stream(out, {}, pace::as_bytes(*body), true, &body) == body->size()); };
+            stream_state first;
+            stream_state second;
+            open(first);
+            open(second);
+            bool timeout = false;
+            bool ordinary = false;
+            bool constrained = false;
+            SUBCASE("a timeout resumes the same segmented writer")
+            {
+                timeout = true;
+            }
+            SUBCASE("a leading control stream shares the first datagram")
+            {
+                REQUIRE(write_stream(second, pace::as_bytes(*body).first(3), {}, false) == 3);
+            }
+            SUBCASE("a resumed stream has a copied prefix before immutable data")
+            {
+                REQUIRE(write_stream(first, pace::as_bytes(*body).first(138), {}, false) == 138);
+            }
+            SUBCASE("a port without segmentation keeps the ordinary budget")
+            {
+                port.segment_payload_limit = 0;
+                ordinary = true;
+            }
+            SUBCASE("another bulk stream keeps the ordinary budget")
+            {
+                fill(second);
+                ordinary = true;
+            }
+            SUBCASE("a smaller congestion window always wins")
+            {
+                constrained = true;
+            }
+            fill(first);
+            auto& space = c.application_space(0);
+            REQUIRE(space.pending.size() >= stream_buffer::ready_limit);
+            const auto full = c.pending_packet_size(kind::application, space.pending.back());
+            const auto expected = constrained ? 12U : (ordinary ? pacing_batch_packets * c.pmtu.current : limit) / full;
+            if (constrained)
+            {
+                test.controller().window = expected * full;
+            }
+            if (timeout)
+            {
+                c.timeout<false>();
+            }
+            else
+            {
+                c.flush<false>();
+            }
+            REQUIRE(port.packets.size() == expected);
+            CHECK(c.queued_bytes == expected * full);
+            CHECK(c.flight == c.queued_bytes);
+            if (expected == limit / full)
+            {
+                REQUIRE(c.batch_blocked);
+                REQUIRE(port.complete_application_prefix(16) == 16);
+                CHECK_FALSE(c.batch_blocked);
+                CHECK(c.queued_bytes == (expected - 16) * full);
+                CHECK(c.flight == expected * full);
+                c.flush<false>();
+                CHECK(port.packets.size() == expected);
+                CHECK(c.queued_bytes == expected * full);
+                CHECK(c.flight == (expected + 16) * full);
+                REQUIRE(space.awaiting_send.size() == expected);
+                CHECK(space.awaiting_send.front() == 16);
+            }
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
 {
     using namespace quic::detail;

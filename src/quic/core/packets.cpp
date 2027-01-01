@@ -249,9 +249,12 @@ bool connection_state::send_packet(
     const auto burst = socket->batched && turn
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
+    // A shorter handoff limits the queued prefix, never the path's pacing
+    // credit. Accepted bytes wake the writer without waiting on a new timer.
+    const auto limit = turn ? std::min(turn->payload_limit, burst) : burst;
     // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
     const auto available =
-        !r.queued_bytes ? std::max(burst, send_mtu(path_id)) : burst - std::min(burst, r.queued_bytes);
+        !r.queued_bytes ? std::max(limit, send_mtu(path_id)) : limit - std::min(limit, r.queued_bytes);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
     if (content && purpose != packet_probe::pto)
     {

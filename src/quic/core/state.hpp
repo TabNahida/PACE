@@ -113,6 +113,7 @@ struct pacing_turn
     std::size_t burst{};
     packet_pacing earliest{};
     std::shared_ptr<const packet_route> route{};
+    std::size_t payload_limit = std::numeric_limits<std::size_t>::max();
 
     packet_pacing pace(stamp next, std::size_t length, std::uint64_t new_rate, std::size_t budget)
     {
@@ -1140,6 +1141,8 @@ struct local_port : std::enable_shared_from_this<local_port>
     bool batched{};
     // The host applies a packet transform or tracer to each datagram (core_host::encode).
     bool transformed{};
+    // The native writer's per-message segmentation bound. Zero disables this handoff hint.
+    std::uint16_t segment_payload_limit{};
     // The port's connection ID and ECN policies, from its socket binding.
     std::shared_ptr<void> policy;
     std::vector<std::byte> (*issue_cid)(void*){};

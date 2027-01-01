@@ -1158,8 +1158,8 @@ bool can_segment(const batch_output& first, const batch_output& next, std::size_
 {
     const auto length = next.bytes.size();
     const auto size = first.bytes.size();
-    if (!first.segmentable || !next.segmentable || !length || length > size || size > 65507 || count >= max_gso_segments
-        || count * size + length > 65507 || first.ect0 != next.ect0)
+    if (!first.segmentable || !next.segmentable || !length || length > size || size > max_gso_payload
+        || count >= max_gso_segments || count * size + length > max_gso_payload || first.ect0 != next.ect0)
     {
         return false;
     }
