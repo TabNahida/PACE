@@ -15,7 +15,6 @@
 #include <future>
 #include <iostream>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <ranges>
@@ -65,17 +64,17 @@ pace::tls::config client_tls()
 struct observer
 {
     static inline std::atomic<unsigned> retries{0};
-    static inline std::mutex mutex;
-    static inline std::vector<std::byte> issued;
-    static inline std::size_t issued_length = 0;
+    // One destination per client. A late packet from another connection
+    // in this io_context must not overwrite the ID under observation.
+    std::shared_ptr<std::vector<std::byte>> issued{};
+    std::size_t issued_length{};
 
     bool encode(std::vector<std::byte>& datagram)
     {
-        if (!datagram.empty() && (std::to_integer<unsigned>(datagram[0]) & 0x80U) == 0 && issued_length
+        if (!datagram.empty() && (std::to_integer<unsigned>(datagram[0]) & 0x80U) == 0 && issued
             && datagram.size() > issued_length)
         {
-            const std::scoped_lock lock(mutex);
-            issued.assign(datagram.begin() + 1, datagram.begin() + 1 + static_cast<std::ptrdiff_t>(issued_length));
+            issued->assign(datagram.begin() + 1, datagram.begin() + 1 + static_cast<std::ptrdiff_t>(issued_length));
         }
         return true;
     }
@@ -616,13 +615,6 @@ TEST_CASE("a listener group routes the QUIC-LB connection IDs of its issuer acro
             );
         }
     );
-    // The QUIC-LB connection ID and the worker's octet after it.
-    observer::issued_length = first.cid_size() + 1;
-    const auto issued = []
-    {
-        const std::scoped_lock lock(observer::mutex);
-        return observer::issued;
-    };
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
         {
@@ -633,14 +625,21 @@ TEST_CASE("a listener group routes the QUIC-LB connection IDs of its issuer acro
             {
                 for (int i = 0; i < 6; ++i)
                 {
-                    clients.emplace_back(io, client_tls());
+                    auto issued = std::make_shared<std::vector<std::byte>>();
+                    clients.emplace_back(io, client_tls(), observer{issued, config.cid_size() + 1});
                     co_await pace::with_deadline(
                         pace::deadline::after(10s),
                         clients.back().connect(server.endpoint(), "localhost")
                     );
                     const auto reply = co_await pace::with_deadline(pace::deadline::after(10s), ask(clients.back()));
                     answered.insert(reply.worker);
-                    const auto id = issued();
+                    // Before inspecting the new ID, let an older client send
+                    // again. Its ACKs can also race the observed request.
+                    if (i == 0 && clients.size() > 1)
+                    {
+                        (void)co_await pace::with_deadline(pace::deadline::after(10s), ask(clients.front()));
+                    }
+                    const auto& id = *issued;
                     require(id.size() == config.cid_size() + 1, "the client addressed a routable connection ID");
                     require(config.decode(id) == server_id, "an external load balancer decodes the server ID");
                     require(std::to_integer<std::size_t>(id.back()) == reply.worker, "the last octet names the worker");
@@ -665,7 +664,6 @@ TEST_CASE("a listener group routes the QUIC-LB connection IDs of its issuer acro
             }
         }
     );
-    observer::issued_length = 0;
 }
 
 TEST_CASE("a listener group rejects what it cannot serve")
