@@ -12,7 +12,9 @@
 #include "gateway/worker_balance.hpp"
 #include "http/body_writer.hpp"
 #include "http/host_pattern.hpp"
+#include "http/request_cache.hpp"
 #include "http/stream_exchange.hpp"
+#include "http/url.hpp"
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_HTTP3
 #include "http3/serve.hpp"
@@ -371,12 +373,22 @@ private:
                 // authorities must still be rejected on every protocol.
                 if (!host.empty())
                 {
-                    static thread_local authority_name last_single_host;
-                    (void)last_single_host.get(host);
+                    if constexpr (detail::cache_request_fields)
+                    {
+                        static thread_local authority_name last_single_host;
+                        (void)last_single_host.get(host);
+                    }
+                    else
+                    {
+                        // No site lookup needs a canonical name. Validate the
+                        // current authority without formatting numeric hosts.
+                        (void)http_url::parse_host_port(host, false);
+                    }
                 }
                 site = 0;
                 return 0;
             }
+            std::string normalized;
             if (!host.empty())
             {
                 // An exact match with a validated DNS or IPv4 name is already canonical.
@@ -389,8 +401,16 @@ private:
                 }
                 else
                 {
-                    static thread_local authority_name last_host;
-                    name = last_host.get(host);
+                    if constexpr (detail::cache_request_fields)
+                    {
+                        static thread_local authority_name last_host;
+                        name = last_host.get(host);
+                    }
+                    else
+                    {
+                        normalized = parse_authority(host).name;
+                        name = normalized;
+                    }
                     site = table_->select(name);
                 }
             }

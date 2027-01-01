@@ -969,12 +969,17 @@ TEST_CASE("http::app validates repeated authorities when there is only one site"
         [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
         {
             h1::connection client(co_await tcp::connect(bound.front()));
-            for (const auto* host : {"A.Example.Test.:8080", "A.Example.Test.:8080", "[::1]:443"})
+            for (const auto* host : {"A.Example.Test.:8080", "A.Example.Test.:8080", "192.0.2.1:00080", "[::1]:443"})
             {
                 require((co_await client.request(get(host))).body == "default", "single site lost a valid authority");
             }
             const auto invalid = co_await client.request(get("A..Example.Test.:8080"));
             require(invalid.status == 400, "single site omitted DNS name validation");
+            for (const auto* host : {"192.0.2.999", "192.0.2.1:65536", "192.0.2.1:00000"})
+            {
+                h1::connection numeric(co_await tcp::connect(bound.front()));
+                require((co_await numeric.request(get(host))).status == 400, "single site omitted numeric validation");
+            }
             const auto bad_port =
                 co_await raw_exchange(bound.front(), "GET / HTTP/1.1\r\nHost: [::1]:443x\r\nConnection: close\r\n\r\n");
             require(bad_port.starts_with("HTTP/1.1 400"), "cached authority omitted port validation");
