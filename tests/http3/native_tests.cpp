@@ -13,6 +13,7 @@
 #include <array>
 #include <charconv>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -933,6 +934,7 @@ TEST_CASE("HTTP/3 repeated generated heads respect changed fields and late peer 
     submit({200, 64, "application/octet-stream"});
     submit({200, 65, "application/octet-stream"});
     submit({201, 65, "text/plain"});
+    submit({201, std::numeric_limits<std::uint64_t>::max(), "text/plain"});
     submit({204, {}, {}});
     (void)conn.read(2, hex("00 04 02 06 29"), false); // 41 bytes, one below :status 204.
     conn.submit_generated(id, {204, {}, {}}, false);
@@ -1053,7 +1055,7 @@ TEST_CASE("HTTP/3 reuses a validated DATA prefix without retaining response byte
     CHECK(output.chunks[1].empty());
     conn.close(4, no_error);
 
-    std::string body = "four";
+    std::string body(detail::data_chunk_size + 1, 'n');
     std::string storage;
     CHECK_FALSE(conn.try_buffered(8, 200, "text/plain", date, body, storage));
     body = "two";
@@ -1086,6 +1088,103 @@ TEST_CASE("HTTP/3 reuses a validated DATA prefix without retaining response byte
     CHECK(calls.resets[0].second == request_cancelled);
     CHECK(body == "new");
     CHECK_FALSE(conn.has_scheduled_output());
+}
+
+TEST_CASE("HTTP/3 emits the current response length and DATA across digit and frame boundaries")
+{
+    events calls;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    response_head head{200, 1, "text/plain"};
+    constexpr std::string_view date = "Thu, 01 Jan 1970 00:00:00 GMT";
+    std::ranges::copy(date, head.date.begin());
+    stream_id id = 0;
+    qpack decoder(0);
+    std::size_t previous = 0;
+    for (const std::size_t length : {1, 9, 11, 63, 64, 1024, 16383, 16384, 7, 7})
+    {
+        std::string bytes(length, 'x');
+        std::string storage;
+        calls.body = bytes;
+        const bool accepted = conn.try_buffered(id, head.status, head.content_type, date, bytes, storage);
+        if constexpr (pace::http::detail::cache_request_fields)
+        {
+            CHECK(accepted == (previous == length));
+        }
+        else
+        {
+            CHECK(accepted == (previous != 0));
+        }
+        if (!accepted)
+        {
+            head.length = length;
+            conn.submit_generated(id, head, true);
+        }
+        const auto output = conn.write();
+        REQUIRE(output.id == id);
+        CHECK(output.fin);
+        auto prefix = output.chunks[0];
+        frame_header header;
+        REQUIRE(read_frame_header(prefix, header));
+        REQUIRE(header.type == 1);
+        REQUIRE(header.length <= prefix.size());
+        const auto fields = decode(decoder, std::string(prefix.substr(0, header.length)));
+        REQUIRE(fields.size() == 4);
+        CHECK(fields[0].value == "200");
+        CHECK(fields[1].name == "content-length");
+        CHECK(fields[1].value == std::to_string(length));
+        CHECK(fields[2].value == date);
+        CHECK(fields[3].value == "text/plain");
+        prefix.remove_prefix(header.length);
+        REQUIRE(read_frame_header(prefix, header));
+        CHECK(header.type == 0);
+        CHECK(header.length == length);
+        CHECK(prefix.empty());
+        CHECK(output.chunks[1] == std::string(length, 'x'));
+        conn.close(id, no_error);
+        previous = length;
+        id += 4;
+    }
+}
+
+TEST_CASE("HTTP/3 counts each decimal length and keeps an unfinished informational prefix")
+{
+    events calls;
+    SUBCASE("a longer length crosses the field budget")
+    {
+        pace::http3::limits limits;
+        limits.max_header_bytes = 89; // 42 bytes for :status 200 and 47 for Content-Length 9.
+        engine<events> conn(true, limits, calls);
+        conn.submit_generated(0, {200, 9, {}}, false);
+        conn.close(0, no_error);
+        CHECK_THROWS_AS(conn.submit_generated(4, {200, 10, {}}, false), std::invalid_argument);
+    }
+    SUBCASE("a partially written informational head leaves no inline space")
+    {
+        engine<events> conn(true, {}, calls);
+        response_head head{200, 3, "text/plain"};
+        constexpr std::string_view date = "Thu, 01 Jan 1970 00:00:00 GMT";
+        std::ranges::copy(date, head.date.begin());
+        calls.body = "old";
+        conn.submit_generated(0, head, true);
+        const auto prefix = std::string(conn.write().chunks[0]);
+        conn.close(0, no_error);
+
+        conn.submit_informational(4, {{":status", "103"}, {"x-info", std::string(240, 'x')}});
+        auto output = conn.write();
+        REQUIRE(output.id == 4);
+        const std::string partial(output.chunks[0].substr(3));
+        conn.advance(4, 3);
+        std::string body = "new";
+        std::string storage;
+        REQUIRE(conn.try_buffered(4, head.status, head.content_type, date, body, storage));
+        output = conn.write();
+        CHECK(output.chunks[0] == partial + prefix);
+        CHECK(output.chunks[1] == "new");
+        CHECK(output.fin);
+        conn.close(4, no_error);
+    }
 }
 
 TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")

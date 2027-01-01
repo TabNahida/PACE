@@ -12,15 +12,18 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <compare>
 #include <concepts>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <variant>
 
@@ -224,6 +227,18 @@ struct inline_framing
 {
     std::array<char, 127> data{};
     std::uint8_t used = 0;
+
+    // The caller reserves the entire prefix before writing any bytes.
+    void push_back(char byte)
+    {
+        data[used++] = byte;
+    }
+
+    void append(std::string_view part)
+    {
+        std::ranges::copy(part, data.begin() + used);
+        used = static_cast<std::uint8_t>(used + part.size());
+    }
 };
 
 struct output_framing
@@ -245,8 +260,7 @@ struct output_framing
         {
             if (part.size() <= local->data.size() - local->used)
             {
-                std::ranges::copy(part, local->data.begin() + local->used);
-                local->used = static_cast<std::uint8_t>(local->used + part.size());
+                local->append(part);
                 return;
             }
             // A partially written informational head can precede the final
@@ -384,8 +398,9 @@ struct engine_state
         std::string frame;
         std::size_t size = 0;
         http::header_map extra{};
-        // Size of the optional DATA prefix after the HEADERS frame.
-        std::size_t data_prefix = 0;
+        // End of HEADERS in a reusable frame, or the insertion point
+        // for a fresh Content-Length between constant field fragments.
+        std::size_t boundary = 0;
 
         bool matches(const response_head& candidate, const http::header_map* supplied) const
         {
@@ -822,6 +837,101 @@ struct engine_state
         return output;
     }
 
+    // Keep only constant, static-table field bytes. In uncached mode the
+    // ordinary-response slot never contains a body length or a frame prefix.
+    void remember_constants(stream_id id, response_head head)
+    {
+        head.length.reset();
+        auto fields = head.fields();
+        const auto size = field_size(fields);
+        static_assert(qpack::min_dynamic_value_size > std::tuple_size_v<decltype(response_head::date)>);
+        const auto encode = [&](const http::header_map& part)
+        {
+            // All field values are shorter than the dynamic insertion threshold.
+            // Each block therefore begins with a zero Required Insert Count and Base.
+            auto block = compression.encode(static_cast<std::uint64_t>(id), part, encoder_output, 0);
+            block.erase(0, 2);
+            return block;
+        };
+        auto bytes = encode({fields.front()});
+        const auto boundary = bytes.size();
+        fields.erase_if([](const auto& field) { return field.name == ":status"; });
+        bytes.append(encode(fields));
+        last_head = encoded_head{std::move(head), std::move(bytes), size, {}, boundary};
+    }
+
+    output_stream* queue_current(stream_id id, std::optional<std::uint64_t> length, bool has_body, bool immediate)
+    {
+        const auto& fixed = last_head.head;
+        auto size = last_head.size;
+        auto count = std::size_t{1} + (fixed.date.front() != 0) + !fixed.content_type.empty();
+        std::array<char, 2 + std::numeric_limits<std::uint64_t>::digits10 + 1> literal{};
+        std::size_t used = 0;
+        if (length)
+        {
+            // RFC 9204 Appendix A, entry 4. For nonzero values write a
+            // literal with a static name reference and fresh decimal digits.
+            if (!*length)
+            {
+                literal[0] = static_cast<char>(0xc4);
+                used = 1;
+                size += 1;
+            }
+            else
+            {
+                const auto* end = std::to_chars(literal.data() + 2, literal.data() + literal.size(), *length).ptr;
+                used = static_cast<std::size_t>(end - literal.data());
+                literal[0] = static_cast<char>(0x54);
+                literal[1] = static_cast<char>(used - 2);
+                size += used - 2;
+            }
+            size += 32 + std::string_view("content-length").size();
+            ++count;
+        }
+        if (size > bounds.max_header_bytes || count > bounds.max_header_fields)
+        {
+            throw std::invalid_argument("HTTP/3 outbound header limit");
+        }
+        if (size > peer_field_limit)
+        {
+            return nullptr;
+        }
+
+        const std::string_view bytes = last_head.frame;
+        const auto emit = [&](auto& out)
+        {
+            write_varint(out, headers_frame);
+            write_varint(out, 2 + bytes.size() + used);
+            out.push_back('\0');
+            out.push_back('\0');
+            out.append(bytes.substr(0, last_head.boundary));
+            out.append(std::string_view(literal.data(), used));
+            out.append(bytes.substr(last_head.boundary));
+            if (immediate && length)
+            {
+                write_varint(out, data_frame);
+                write_varint(out, *length);
+            }
+        };
+        auto& item = queue_head(id, {}, has_body);
+        auto* local = std::get_if<inline_framing>(&item.framing.storage);
+        // Two type bytes, at most two eight-byte QUIC lengths and two
+        // QPACK prefix bytes. A pending informational head may take space.
+        constexpr std::size_t max_prefix = 2 + 2 * 8 + 2;
+        if (local && bytes.size() <= local->data.size()
+            && bytes.size() + used + max_prefix <= local->data.size() - local->used)
+        {
+            emit(*local);
+        }
+        else
+        {
+            std::string extra;
+            emit(extra);
+            item.framing.append(extra);
+        }
+        return &item;
+    }
+
     auto choose_priority()
     {
         auto best = sendable.begin();
@@ -1200,20 +1310,42 @@ public:
     )
     {
         const auto& prior = last_head.head;
-        if (!last_head.data_prefix || !prior.length || *prior.length != body.size() || prior.status != status
-            || prior.content_type != type || date != std::string_view(prior.date.data(), prior.date.size()))
+        if (prior.status != status || prior.content_type != type
+            || date != std::string_view(prior.date.data(), prior.date.size()))
         {
             return false;
         }
-        if (last_head.size > peer_field_limit)
+        detail::output_stream* item = nullptr;
+        if constexpr (http::detail::cache_request_fields)
         {
-            events_.on_reset(id, request_cancelled);
-            return true;
+            if (last_head.boundary == last_head.frame.size() || prior.length != body.size())
+            {
+                return false;
+            }
+            if (last_head.size > peer_field_limit)
+            {
+                events_.on_reset(id, request_cancelled);
+                return true;
+            }
+            item = &queue_head(id, last_head.frame, false);
+        }
+        else
+        {
+            if (last_head.frame.empty() || status == 204 || status == 205 || status == 304 || body.empty()
+                || body.size() > detail::data_chunk_size)
+            {
+                return false;
+            }
+            item = queue_current(id, body.size(), false, true);
+            if (!item)
+            {
+                events_.on_reset(id, request_cancelled);
+                return true;
+            }
         }
         outgoing = std::move(body);
-        auto& item = queue_head(id, last_head.frame, false);
-        item.body = outgoing;
-        item.body_slice_remaining = outgoing.size();
+        item->body = outgoing;
+        item->body_slice_remaining = outgoing.size();
         return true;
     }
 
@@ -1231,6 +1363,23 @@ public:
         Append append
     )
     {
+        if constexpr (!http::detail::cache_request_fields)
+        {
+            if (!extra && head.content_type.size() < qpack::min_dynamic_value_size)
+            {
+                const auto& prior = last_head.head;
+                if (last_head.frame.empty() || prior.status != head.status || prior.date != head.date
+                    || prior.content_type != head.content_type)
+                {
+                    remember_constants(id, head);
+                }
+                if (!queue_current(id, head.length, has_body, false))
+                {
+                    events_.on_reset(id, request_cancelled);
+                }
+                return;
+            }
+        }
         auto* cached = &last_head;
         if (extra)
         {
@@ -1239,7 +1388,7 @@ public:
                 [&](const encoded_head& prior) { return prior.frame.empty() || prior.head.length == head.length; }
             );
         }
-        if (cached->matches(head, extra))
+        if ((http::detail::cache_request_fields || extra) && cached->matches(head, extra))
         {
             // SETTINGS can arrive after the first response.
             if (cached->size > peer_field_limit)
@@ -1248,8 +1397,7 @@ public:
                 return;
             }
             // Even a HEAD response can share the same advertised length.
-            const auto bytes = cached->frame.size() - cached->data_prefix;
-            queue_head(id, std::string_view(cached->frame).substr(0, bytes), has_body);
+            queue_head(id, std::string_view(cached->frame).substr(0, cached->boundary), has_body);
             return;
         }
         if (head.content_type.size() > bounds.max_header_bytes)
@@ -1270,7 +1418,7 @@ public:
             queue_head(id, frame, has_body);
             // Only reuse fully validated sections that cannot reference the dynamic table.
             // Do not retain sensitive, discarded or explicitly never-indexed fields.
-            if ((!extra || fields.size() == managed + extra->size())
+            if ((http::detail::cache_request_fields || extra) && (!extra || fields.size() == managed + extra->size())
                 && std::ranges::all_of(
                     fields,
                     [](const auto& field)
@@ -1286,8 +1434,7 @@ public:
                     write_varint(frame, detail::data_frame);
                     write_varint(frame, *head.length);
                 }
-                const auto prefix = frame.size() - header_size;
-                *cached = encoded_head{head, std::move(frame), size, extra ? *extra : http::header_map{}, prefix};
+                *cached = encoded_head{head, std::move(frame), size, extra ? *extra : http::header_map{}, header_size};
             }
         }
         catch (const stream_error& error)

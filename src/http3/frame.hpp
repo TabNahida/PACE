@@ -30,7 +30,7 @@ inline bool read_varint(std::string_view& bytes, std::uint64_t& value)
     return true;
 }
 
-inline void write_varint(std::string& bytes, std::uint64_t value)
+inline void write_varint(auto& bytes, std::uint64_t value)
 {
     if (value > max_varint)
     {
