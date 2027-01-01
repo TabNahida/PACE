@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <unordered_map>
@@ -67,8 +68,9 @@ public:
 
     // A server can follow static wrappers once while it owns the root handler.
     // Adapters with response work, snapshot pins or captures keep their call().
-    // A null result means the resolver already produced a complete reply.
-    [[nodiscard]] virtual const handler_base* resolve_buffered(request&, response&, route_hint*) const
+    // A miss can produce an immediate response instead of a handler.
+    // Leave this slot empty on a hit, including through a site wrapper.
+    [[nodiscard]] virtual const handler_base* resolve_buffered(request&, std::optional<response>&, route_hint*) const
     {
         return this;
     }
@@ -186,7 +188,7 @@ struct handler_access
     static const handler_base* resolve(
         const handler& handle,
         request& incoming,
-        response& immediate,
+        std::optional<response>& immediate,
         handler_base::route_hint* hint = nullptr
     )
     {
@@ -204,6 +206,24 @@ struct handler_access
             return hint->direct;
         }
         return impl->resolve_buffered(incoming, immediate, hint);
+    }
+
+    // Preserve callers that supply an existing response. Successful
+    // selection leaves their object untouched.
+    static const handler_base* resolve(
+        const handler& handle,
+        request& incoming,
+        response& immediate,
+        handler_base::route_hint* hint = nullptr
+    )
+    {
+        std::optional<response> fallback;
+        const auto* selected = resolve(handle, incoming, fallback, hint);
+        if (fallback)
+        {
+            immediate = std::move(*fallback);
+        }
+        return selected;
     }
 
     /// Runs `handle` on `incoming`. With `borrowed`, the caller keeps `handle` and `incoming` alive until the task
@@ -1325,7 +1345,11 @@ public:
         return routes_.dispatch(incoming, borrowed);
     }
 
-    const handler_base* resolve_buffered(request& incoming, response& immediate, route_hint* hint) const override
+    const handler_base* resolve_buffered(
+        request& incoming,
+        std::optional<response>& immediate,
+        route_hint* hint
+    ) const override
     {
         if (!routes_.dynamic_ && !routes_.hosts_)
         {

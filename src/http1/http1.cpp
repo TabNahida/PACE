@@ -1491,7 +1491,12 @@ struct recent_route
     direct_routes routes;
     std::weak_ptr<const base> owner;
 
-    static const base* resolve(const handler& target, request& message, response& immediate, base::route_hint* batch)
+    static const base* resolve(
+        const handler& target,
+        request& message,
+        std::optional<response>& immediate,
+        base::route_hint* batch
+    )
     {
         if (batch)
         {
@@ -4530,16 +4535,16 @@ void response_batch::recycle(std::unique_ptr<response_batch> sent) noexcept
     }
 }
 
-// Direct construction lets the synchronous callback return its value into
-// the active frame. In particular no header maps or body need move-assignment.
+// Construct the synchronous result in the same slot a route miss can fill.
+// The conversion calls the handler only after optional::emplace is ready.
 struct handler_reply
 {
-    response value{.body = {}, .content_type = {}};
-    handler_reply() = default;
+    const http::detail::handler_base& chosen;
+    request& message;
 
-    handler_reply(const http::detail::handler_base& chosen, request& message)
-        : value(chosen.call_sync(chosen, message))
+    explicit operator response() const
     {
+        return chosen.call_sync(chosen, message);
     }
 };
 
@@ -4669,7 +4674,7 @@ struct server_session
             bool read_only = false;
             const handler* site = nullptr;
             bool complete = false;
-            std::optional<handler_reply> reply(std::in_place);
+            std::optional<response> reply;
             bool keep_alive = false;
             bool http10 = false;
             bool rejected = false;
@@ -4681,7 +4686,6 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                auto& outgoing = reply->value;
                 parse_request_head(received, incoming, input, bounds, previous, retained);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
@@ -4722,7 +4726,7 @@ struct server_session
                 message.early_data = early;
                 if ((early || incoming.frame.early_data) && !early_method(message.method))
                 {
-                    outgoing = response{.status = 425, .body = "Too Early\n"};
+                    reply = response{.status = 425, .body = "Too Early\n"};
                     rejected = true;
                 }
                 if constexpr (std::is_same_v<Handler, handler>)
@@ -4774,7 +4778,7 @@ struct server_session
                     deadline.check();
                     if (selected.rejection)
                     {
-                        outgoing = std::move(*selected.rejection);
+                        reply = std::move(*selected.rejection);
                         rejected = true;
                     }
                     else if (selected.max_body_bytes)
@@ -4793,6 +4797,7 @@ struct server_session
                             {
                                 co_await flush_batch(stall, now);
                             }
+                            auto& outgoing = reply.emplace(response{.content_type = {}});
                             // The selected function can borrow a live table even after the handler moves the request.
                             const auto pinned = message.route_snapshot;
                             if (reports)
@@ -4937,7 +4942,7 @@ struct server_session
             {
                 if (!replacement)
                 {
-                    reply->value = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
+                    reply = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
                 }
             }
             else if (!rejected)
@@ -4957,13 +4962,13 @@ struct server_session
                         // A body read can flush the batch. Do not borrow its
                         // route hint until all request bytes are accounted for.
                         auto* hint = batch ? batch->previous.route(repeated) : nullptr;
-                        const auto* chosen = recent_route::resolve(target, message, reply->value, hint);
+                        const auto* chosen = recent_route::resolve(target, message, reply, hint);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
                             cancellation.throw_if_cancelled();
                             batchable = batch || !input.remaining().empty();
                             read_only = chosen->reads_request_sync;
-                            reply.emplace(*chosen, message);
+                            reply.emplace(handler_reply{*chosen, message});
                             cancellation.throw_if_cancelled();
                         }
                         else if (chosen)
@@ -4975,15 +4980,15 @@ struct server_session
                                 co_await flush_batch(stall);
                                 flushing = false;
                             }
-                            reply->value = co_await chosen->call(message, true);
+                            reply = co_await chosen->call(message, true);
                         }
                     }
                     else
                     {
                         input.compact();
-                        reply->value = co_await handle(std::move(incoming.message));
+                        reply = co_await handle(std::move(incoming.message));
                     }
-                    keep_alive = keep_alive && !reply->value.close && !(drain && drain->requested());
+                    keep_alive = keep_alive && !reply->close && !(drain && drain->requested());
                 }
                 catch (const std::system_error& error)
                 {
@@ -4994,11 +4999,11 @@ struct server_session
                     // A throwing synchronous handler leaves its optional empty.
                     if (!reply)
                     {
-                        reply.emplace();
+                        reply.emplace(response{.content_type = {}});
                     }
                     if (!http::detail::disconnected(error.code()))
                     {
-                        replacement = failure.report(options.on_error, reply->value, false);
+                        replacement = failure.report(options.on_error, *reply, false);
                     }
                     error_status = 500;
                 }
@@ -5010,21 +5015,21 @@ struct server_session
                     }
                     if (!reply)
                     {
-                        reply.emplace();
+                        reply.emplace(response{.content_type = {}});
                     }
-                    replacement = failure.report(options.on_error, reply->value, false);
+                    replacement = failure.report(options.on_error, *reply, false);
                     error_status = 500;
                 }
                 if (error_status)
                 {
                     if (!replacement)
                     {
-                        reply->value = response{.status = 500, .body = "Internal Server Error\n"};
+                        reply = response{.status = 500, .body = "Internal Server Error\n"};
                     }
                     keep_alive = false;
                 }
             }
-            auto& outgoing = reply->value;
+            auto& outgoing = *reply;
             if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
                 if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)

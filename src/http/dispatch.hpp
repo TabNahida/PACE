@@ -418,13 +418,13 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             try
             {
                 parent.throw_if_cancelled();
-                response immediate{.content_type = {}};
+                std::optional<response> immediate;
                 selected = detail::handler_access::resolve(routed ? *routed : handle, request, immediate, hint);
-                if (!selected)
+                if (immediate)
                 {
-                    finished.emplace(id, buffered_body, std::move(immediate));
+                    finished.emplace(id, buffered_body, std::move(*immediate));
                 }
-                else if (selected->call_sync)
+                else if (selected && selected->call_sync)
                 {
                     context.remember(on_error, request);
                     finished.emplace(id, buffered_body, *selected, request);

@@ -22,6 +22,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #if !defined(_WIN32)
 #include <sys/socket.h>
@@ -7186,6 +7187,38 @@ TEST_CASE("HTTP/1 streaming closes on upload errors, length mismatch and caller 
             }
         }
     );
+}
+
+TEST_CASE("HTTP route resolution materializes only a fallback reply")
+{
+    using namespace pace::http::detail;
+    pace::http::router routes;
+    routes.get("/path", [](const request&) { return pace::http::text("ok"); });
+    const auto handle = pace::http::make_handler(std::move(routes));
+    handler_base::route_key key;
+    handler_base::route_hint hint{.exact = &key};
+    for (const auto& [method, target, status] :
+         {std::tuple{"GET", "/path", 0U},
+          std::tuple{"GET", "/path?x=2", 0U},
+          std::tuple{"POST", "/path", 405U},
+          std::tuple{"GET", "/missing", 404U},
+          std::tuple{"GET", "/path", 0U}})
+    {
+        auto incoming = message(method, target);
+        std::optional<response> reply;
+        const auto* selected = handler_access::resolve(handle, incoming, reply, &hint);
+        if (status)
+        {
+            CHECK((reply && reply->status == status));
+            CHECK(selected == nullptr);
+        }
+        else
+        {
+            REQUIRE(selected != nullptr);
+            CHECK(selected->reads_request_sync);
+            CHECK_FALSE(reply.has_value());
+        }
+    }
 }
 
 TEST_CASE("HTTP/1 synchronous handler errors follow complete earlier replies in a pipeline")
