@@ -384,6 +384,8 @@ struct engine_state
         std::string frame;
         std::size_t size = 0;
         http::header_map extra{};
+        // Size of the optional DATA prefix after the HEADERS frame.
+        std::size_t data_prefix = 0;
 
         bool matches(const response_head& candidate, const http::header_map* supplied) const
         {
@@ -808,7 +810,7 @@ struct engine_state
         return headers(id, fields, field_size(fields));
     }
 
-    void queue_head(stream_id id, std::string_view frame, bool has_body)
+    output_stream& queue_head(stream_id id, std::string_view frame, bool has_body)
     {
         auto& stream = streams[id];
         auto& output = stream.send();
@@ -817,6 +819,7 @@ struct engine_state
         output.needs_body = has_body;
         output.fin = !has_body;
         schedule_output(id, stream);
+        return output;
     }
 
     auto choose_priority()
@@ -1184,6 +1187,36 @@ public:
         }
     }
 
+    // A cached ordinary response includes no dynamic QPACK references.
+    // Match all fields, including Date, before moving this reply's body to
+    // the stream. A miss leaves both strings untouched for normal submission.
+    [[nodiscard]] bool try_buffered(
+        stream_id id,
+        unsigned status,
+        std::string_view type,
+        std::string_view date,
+        std::string& body,
+        std::string& outgoing
+    )
+    {
+        const auto& prior = last_head.head;
+        if (!last_head.data_prefix || !prior.length || *prior.length != body.size() || prior.status != status
+            || prior.content_type != type || date != std::string_view(prior.date.data(), prior.date.size()))
+        {
+            return false;
+        }
+        if (last_head.size > peer_field_limit)
+        {
+            events_.on_reset(id, request_cancelled);
+            return true;
+        }
+        outgoing = std::move(body);
+        auto& item = queue_head(id, last_head.frame, false);
+        item.body = outgoing;
+        item.body_slice_remaining = outgoing.size();
+        return true;
+    }
+
     void submit_generated(stream_id id, const response_head& head, bool has_body)
     {
         submit_generated(id, head, has_body, nullptr, [](auto&) {});
@@ -1214,7 +1247,9 @@ public:
                 events_.on_reset(id, request_cancelled);
                 return;
             }
-            queue_head(id, cached->frame, has_body);
+            // Even a HEAD response can share the same advertised length.
+            const auto bytes = cached->frame.size() - cached->data_prefix;
+            queue_head(id, std::string_view(cached->frame).substr(0, bytes), has_body);
             return;
         }
         if (head.content_type.size() > bounds.max_header_bytes)
@@ -1245,7 +1280,14 @@ public:
                     }
                 ))
             {
-                *cached = encoded_head{head, std::move(frame), size, extra ? *extra : http::header_map{}};
+                const auto header_size = frame.size();
+                if (!extra && has_body && head.length && *head.length && *head.length <= detail::data_chunk_size)
+                {
+                    write_varint(frame, detail::data_frame);
+                    write_varint(frame, *head.length);
+                }
+                const auto prefix = frame.size() - header_size;
+                *cached = encoded_head{head, std::move(frame), size, extra ? *extra : http::header_map{}, prefix};
             }
         }
         catch (const stream_error& error)

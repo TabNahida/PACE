@@ -1674,6 +1674,25 @@ struct session
     void submit_response(int64_t id, http::response& result, bool streaming = false)
     {
         auto& state = streams.at(id);
+        // Keep streams with application callbacks or response observation
+        // on the general path so their header and body boundaries stay distinct.
+        if (!streaming && !state.flow && !state.head_request && !state.connect_request && !state.delivery.get()
+            && !state.reset_pending && !state.supplied && !result.body.empty() && !result.shared_body
+            && result.headers.empty() && result.trailers.empty()
+            && engine.try_buffered(
+                id,
+                result.status,
+                result.content_type,
+                http::date_field::value(),
+                result.body,
+                state.outgoing
+            ))
+        {
+            state.server().status = result.status;
+            state.supplied = true;
+            state.replied = true;
+            return;
+        }
         if (result.status < 200 || result.status > 599 || !validation::valid_field_value(result.content_type))
         {
             throw std::invalid_argument("invalid HTTP/3 response");

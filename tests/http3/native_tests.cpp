@@ -1026,6 +1026,68 @@ TEST_CASE("HTTP/3 reuses only matching static QPACK sections and rechecks late f
     CHECK(calls.resets.front().second == request_cancelled);
 }
 
+TEST_CASE("HTTP/3 reuses a validated DATA prefix without retaining response bytes")
+{
+    events calls;
+    calls.body = "one";
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    response_head head{200, 3, "text/plain"};
+    constexpr std::string_view date = "Thu, 01 Jan 1970 00:00:00 GMT";
+    std::ranges::copy(date, head.date.begin());
+    conn.submit_generated(0, head, true);
+    auto output = conn.write();
+    REQUIRE(output.fin);
+    REQUIRE(output.chunks[1] == "one");
+    const std::string prefix(output.chunks[0]);
+    REQUIRE(prefix.ends_with(hex("00 03")));
+    conn.advance(0, prefix.size() + 3);
+    conn.close(0, no_error);
+
+    // HEAD advertises the representation length but carries no DATA.
+    conn.submit_generated(4, head, false);
+    output = conn.write();
+    REQUIRE(output.fin);
+    CHECK(output.chunks[0] == std::string_view(prefix).substr(0, prefix.size() - 2));
+    CHECK(output.chunks[1].empty());
+    conn.close(4, no_error);
+
+    std::string body = "four";
+    std::string storage;
+    CHECK_FALSE(conn.try_buffered(8, 200, "text/plain", date, body, storage));
+    body = "two";
+    CHECK_FALSE(conn.try_buffered(8, 201, "text/plain", date, body, storage));
+    CHECK_FALSE(conn.try_buffered(8, 200, "text/plain", "stale date", body, storage));
+    CHECK_FALSE(conn.try_buffered(8, 200, "text/html", date, body, storage));
+    CHECK(body == "two");
+    REQUIRE(conn.try_buffered(8, 200, "text/plain", date, body, storage));
+    output = conn.write();
+    REQUIRE(output.id == 8);
+    REQUIRE(output.fin);
+    CHECK(output.chunks[0] == prefix);
+    CHECK(output.chunks[1] == "two");
+    conn.advance(8, 2);
+    output = conn.write();
+    CHECK(output.chunks[0] == std::string_view(prefix).substr(2));
+    conn.advance(8, prefix.size() - 1);
+    output = conn.write();
+    CHECK(output.chunks[0].empty());
+    CHECK(output.chunks[1] == "wo");
+    CHECK(output.fin);
+    conn.close(8, no_error);
+
+    // A later SETTINGS can make even a previously valid head too large.
+    (void)conn.read(2, hex("00 04 02 06 29"), false);
+    body = "new";
+    CHECK(conn.try_buffered(12, 200, "text/plain", date, body, storage));
+    REQUIRE(calls.resets.size() == 1);
+    CHECK(calls.resets[0].first == 12);
+    CHECK(calls.resets[0].second == request_cancelled);
+    CHECK(body == "new");
+    CHECK_FALSE(conn.has_scheduled_output());
+}
+
 TEST_CASE("HTTP/3 generated response heads enforce local byte and field limits")
 {
     events calls;
