@@ -2,8 +2,9 @@
 
 namespace pace::http::detail
 {
-// Replaying decoded request fields is optional. Each protocol still maintains
-// its own compression state and may recycle scratch storage between parses.
+// Independent messages decode their own fields and generate their own
+// response framing. Protocol compression tables, constant fields, Date,
+// shared file metadata and reusable scratch storage remain available.
 #ifdef PACE_NO_HTTP_REQUEST_CACHE
 inline constexpr bool cache_request_fields = false;
 #else
