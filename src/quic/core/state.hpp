@@ -23,6 +23,7 @@
 #include <string>
 #include <system_error>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -713,10 +714,16 @@ struct frame_context
     std::optional<wire::path_challenge_frame> challenge{};
     // The packet carried IMMEDIATE_ACK.
     bool immediate_ack{};
+    // A PING is the only ack-eliciting frame seen so far, if any.
+    bool probe_only = true;
 
     template <class T>
     void count(const T&)
     {
+        if constexpr (T::ack_eliciting && !std::is_same_v<T, wire::ping_frame>)
+        {
+            probe_only = false;
+        }
         eliciting |= T::ack_eliciting;
         nonprobing |= !T::probing;
     }

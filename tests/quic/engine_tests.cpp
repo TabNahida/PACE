@@ -8671,6 +8671,76 @@ std::uint64_t error_code(const std::exception_ptr& failure)
     }
 }
 
+TEST_CASE("QUIC answers fresh delivery probes at a drained send queue without starting ACK loops")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    short_header_peer peer(test);
+    c.confirmed = true;
+    c.key(kind::initial).tx.reset();
+    c.key(kind::handshake).tx.reset();
+    c.pmtu.state = mtu_discovery::phase::complete;
+    c.pmtu.due = never;
+    auto& s = c.space(kind::application);
+    const auto sent = c.now();
+    s.sent[s.next++] =
+        {.time = sent, .size = base_mtu, .packet_type = kind::application, .route_id = c.active_route_id};
+    c.flight += base_mtu;
+    const auto probe = control({2, 0, 0, 0, 0, 1, 0});
+    SUBCASE("a late PING with new feedback gets one prompt ACK")
+    {
+        peer.deliver(probe);
+        REQUIRE(c.open);
+        CHECK(c.delivered == base_mtu);
+        CHECK(s.ack_at == s.largest_time);
+        c.flush<false>();
+        CHECK(s.ack_at == never);
+        CHECK(s.eliciting == 0);
+        REQUIRE(test.owner->port->packets.size() == 1);
+        CHECK(s.sent.empty());
+        c.flush<false>();
+        CHECK(test.owner->port->packets.size() == 1);
+    }
+    SUBCASE("PING before ACK has the same effect")
+    {
+        peer.deliver(control({1, 2, 0, 0, 0, 0}));
+        CHECK(s.ack_at == s.largest_time);
+    }
+    SUBCASE("an ACK alone cannot elicit an ACK and repeated feedback cannot hurry a PING")
+    {
+        peer.deliver(control({2, 0, 0, 0, 0}));
+        CHECK(s.ack_at == never);
+        CHECK(s.eliciting == 0);
+        peer.deliver(probe);
+        CHECK(s.eliciting == 1);
+        CHECK(s.ack_at == s.largest_time + c.ack_rate.max_delay);
+    }
+    SUBCASE("peer frequency takes precedence including sequence zero")
+    {
+        c.ack_rate.received_sequence = 0;
+        c.ack_rate.threshold = 4;
+        peer.deliver(probe);
+        CHECK(s.eliciting == 1);
+        CHECK(s.ack_at == s.largest_time + c.ack_rate.max_delay);
+    }
+    SUBCASE("queued frames retain the normal piggyback opportunity")
+    {
+        test.pending(kind::application, 16);
+        peer.deliver(probe);
+        CHECK(s.ack_at == s.largest_time + c.ack_rate.max_delay);
+    }
+    SUBCASE("a flow control update alongside the probe retains the usual delay")
+    {
+        peer.deliver(control({2, 0, 0, 0, 0, 1, 0x10, 1}));
+        CHECK(s.eliciting == 1);
+        CHECK(s.ack_at == s.largest_time + c.ack_rate.max_delay);
+    }
+    CHECK(c.open);
+    CHECK(c.flight == 0);
+}
+
 TEST_CASE("idle established QUIC arms a delayed ACK and schedules immediate feedback on its second packet")
 {
     using namespace quic::detail;

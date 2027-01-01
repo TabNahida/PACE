@@ -78,6 +78,7 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
         observe_extra(route, packet_size);
     }
     wire::reader reader{plain.payload};
+    const auto delivered_before = delivered;
     frame_context context{level, &route};
     while (!reader.rest.empty() && open)
     {
@@ -129,8 +130,14 @@ void connection_state::frames(kind level, wire::plaintext plain, std::size_t pac
     {
         ++s.eliciting;
         s.eliciting_through = std::max(s.eliciting_through, plain.number + 1);
-        const bool immediate = level == kind::initial || level == kind::handshake
-                               || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack);
+        // A peer can probe with PING while acknowledging the last burst. If there
+        // is no more data to carry feedback, return it promptly. Require newly
+        // delivered bytes so repeated probes cannot force an ACK for every packet.
+        const bool late_probe = context.probe_only && level == kind::application && delivered != delivered_before
+                                && s.pending.empty() && confirmed && !ack_rate.received_sequence && !multipath();
+        const bool immediate =
+            level == kind::initial || level == kind::handshake
+            || acknowledge_now(s, plain.number, expected, route.ecn, context.immediate_ack || late_probe);
         s.ack_at = std::min(s.ack_at, immediate ? now : now + ack_rate.max_delay);
     }
 }
