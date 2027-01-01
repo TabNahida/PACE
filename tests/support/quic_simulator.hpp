@@ -641,7 +641,7 @@ inline bool quic_node::submit(core::local_port& socket, core::outgoing_packet pa
                              : core::output_result::sent;
     if (result == core::output_result::sent)
     {
-        network_.send(socket, packet.peer, packet.payload(), packet.ect0);
+        network_.send(socket, packet.route->peer, packet.payload(), packet.ect0);
     }
     if (submitted && w.completion.count() > 0)
     {
@@ -697,7 +697,7 @@ inline void quic_node::drain(core::local_port& socket)
                     complete(socket, packet, core::output_result::invalidated);
                     continue;
                 }
-                if (auto c = packet.quic ? packet.connection.lock() : nullptr)
+                if (auto c = packet.quic ? packet.route->connection.lock() : nullptr)
                 {
                     c->output_deferred(*packet.quic, packet.path_id);
                 }

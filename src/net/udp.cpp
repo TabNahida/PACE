@@ -1163,6 +1163,10 @@ bool can_segment(const batch_output& first, const batch_output& next, std::size_
     {
         return false;
     }
+    if (first.peer == next.peer && first.source == next.source)
+    {
+        return true;
+    }
     return first.peer->port == next.peer->port && first.peer->family == next.peer->family
            && first.peer->scope_id == next.peer->scope_id && first.peer->address == next.peer->address
            && batch_source(first) == batch_source(next);

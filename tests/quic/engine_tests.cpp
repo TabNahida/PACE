@@ -2080,26 +2080,91 @@ TEST_CASE("QUIC preserves the packet destination when an ECN callback queues ano
     c.local_source = {};
     REQUIRE(port.packets.size() == 2);
     const auto& nested = port.packets.front();
-    CHECK(nested.peer.port == 25003);
-    CHECK_FALSE(nested.source);
+    CHECK(nested.route->peer.port == 25003);
+    CHECK_FALSE(nested.route->source);
     CHECK_FALSE(nested.quic);
     const auto& packet = port.packets.back();
-    CHECK(same_endpoint(packet.peer, peer));
-    CHECK(packet.peer.family == pace::address_family::ipv6);
+    CHECK(same_endpoint(packet.route->peer, peer));
+    CHECK(packet.route->peer.family == pace::address_family::ipv6);
     CHECK(packet.ect0);
-    if (!packet.source || !packet.source->original_destination || !packet.quic)
+    if (!packet.route->source || !packet.route->source->original_destination || !packet.quic)
     {
         FAIL("missing the original source, destination or queued packet metadata after nested admission");
         return;
     }
-    CHECK(packet.source->local_address == "fe80:abcd:1234:5678::1");
-    CHECK(packet.source->interface_index == 17);
-    CHECK(same_endpoint(*packet.source->original_destination, peer));
+    CHECK(packet.route->source->local_address == "fe80:abcd:1234:5678::1");
+    CHECK(packet.route->source->interface_index == 17);
+    CHECK(same_endpoint(*packet.route->source->original_destination, peer));
     CHECK(packet.quic->route_id == c.active_route_id);
     CHECK(packet.quic->generation == c.send_generation);
-    CHECK(packet.connection.lock() == test.state);
+    CHECK(packet.route->connection.lock() == test.state);
     ++c.active_route_id;
     CHECK_FALSE(test.owner->live(port.packets.back(), port));
+}
+
+TEST_CASE("QUIC shares immutable routes only until a paced packet changes destination or source")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& port = *test.owner->port;
+    port.writing = true;
+    c.ecn = quic::ecn_state::capable;
+    c.local_source.local_address = "127.0.0.1";
+    const auto peer = c.peer;
+
+    struct change
+    {
+        connection_state& sender;
+        int calls{};
+    } update{c};
+
+    const auto policy = port.policy;
+    const auto marks = port.marks_ecn;
+    port.policy = std::shared_ptr<void>(policy, &update);
+    port.marks_ecn = [](void* value)
+    {
+        auto& state = *static_cast<change*>(value);
+        if (++state.calls == 2)
+        {
+            ++state.sender.peer.port;
+        }
+        if (state.calls == 3)
+        {
+            state.sender.local_source.interface_index = 7;
+        }
+        return true;
+    };
+    for (int i = 0; i < 5; ++i)
+    {
+        test.pending(kind::application, 1400);
+    }
+    c.flush<false>();
+    port.policy = policy;
+    port.marks_ecn = marks;
+    REQUIRE(port.packets.size() == 5);
+    auto& queue = port.packets;
+    CHECK(queue[0].route == queue[1].route);
+    CHECK(queue[1].route != queue[2].route);
+    CHECK(queue[2].route != queue[3].route);
+    CHECK(queue[3].route == queue[4].route);
+    CHECK(queue[1].route->peer.port == peer.port);
+    CHECK(queue[2].route->peer.port == peer.port + 1);
+    const auto& before = queue[2].route->source;
+    const auto& after = queue[4].route->source;
+    if (!before || !after)
+    {
+        FAIL("missing the source snapshot");
+        return;
+    }
+    CHECK(before->interface_index == 0);
+    CHECK(after->interface_index == 7);
+    auto route = std::weak_ptr(queue.front().route);
+    queue.pop_front();
+    CHECK_FALSE(route.expired());
+    queue.pop_front();
+    CHECK(route.expired());
 }
 
 TEST_CASE("native QUIC retains a queued slice and its route after an ordinary datagram leaves")
@@ -2124,19 +2189,19 @@ TEST_CASE("native QUIC retains a queued slice and its route after an ordinary da
     source.local_address.clear();
     metadata.reset();
     REQUIRE(output.packets.size() == 2);
-    CHECK_FALSE(output.packets.front().source);
+    CHECK_FALSE(output.packets.front().route->source);
     CHECK(output.packets.front().payload().size() == 300);
     output.packets.pop_front();
     const auto& next = output.packets.front();
-    if (!next.source || !next.quic)
+    if (!next.route->source || !next.quic)
     {
         FAIL("missing route or packet metadata after dequeuing the preceding datagram");
         return;
     }
-    CHECK(next.source->local_address == "2001:db8:abcd:1234::1");
-    CHECK(next.source->interface_index == 17);
-    CHECK(next.peer.address == peer.address);
-    CHECK(next.connection.lock() == test.state);
+    CHECK(next.route->source->local_address == "2001:db8:abcd:1234::1");
+    CHECK(next.route->source->interface_index == 17);
+    CHECK(next.route->peer.address == peer.address);
+    CHECK(next.route->connection.lock() == test.state);
     CHECK(next.path_id == 5);
     CHECK(next.quic->number == 73);
     CHECK(next.candidate_path);
@@ -2215,7 +2280,7 @@ TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet"
 
     auto other = std::make_shared<connection_io>(test.owner);
     auto& next = port.packets[1];
-    next.connection = other;
+    next.route = std::make_shared<packet_route>(next.route->peer, nullptr, other);
     next.quic.reset();
     next.path_mtu_limited = false;
     REQUIRE(test.owner->live(next, port, current));
@@ -2223,7 +2288,7 @@ TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet"
     other.reset();
     next.quic.emplace();
     CHECK_FALSE(test.owner->live(next, port, current));
-    CHECK(next.connection.expired());
+    CHECK(next.route->connection.expired());
     CHECK_FALSE(current);
     next.quic.reset();
     CHECK(test.owner->live(next, port, current));
@@ -2252,7 +2317,7 @@ TEST_CASE("native QUIC stops borrowing queued packets when a retiring owner's tr
     current->log = qlog_trace::start(*current);
     REQUIRE(current->log);
     auto& next = port.packets.emplace_back();
-    next.connection = test.state;
+    next.route = std::make_shared<packet_route>(test.state->peer, nullptr, test.state);
     REQUIRE(test.owner->open);
     closing = true;
     CHECK_FALSE(test.owner->live(next, port, current));
@@ -2328,7 +2393,7 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
     for (unsigned i = 0; i < 21; ++i)
     {
         auto& slot = output.packets.emplace_back();
-        slot.connection = test.state;
+        slot.route = std::make_shared<packet_route>(test.state->peer, nullptr, test.state);
         auto& q = slot.quic.emplace();
         q.level = kind::application;
         q.generation = c.send_generation;
@@ -7756,7 +7821,7 @@ TEST_CASE("native QUIC keeps migration credit for CONNECTION_CLOSE when packet p
     REQUIRE(owner->port->packets.size() == 1);
     const auto& packet = owner->port->packets.front();
     CHECK(packet.candidate_path);
-    CHECK(same_endpoint(packet.peer, candidate.peer));
+    CHECK(same_endpoint(packet.route->peer, candidate.peer));
     CHECK(candidate.sent == packet.data.size());
     CHECK(connection.close_packet == packet.data);
 }

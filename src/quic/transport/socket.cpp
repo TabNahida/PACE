@@ -229,9 +229,9 @@ struct output_submission
         return socket.send(
             socket.state.get(),
             packet.payload(),
-            std::move(packet.peer),
+            packet.route->peer,
             packet.ect0,
-            packet.source ? &*packet.source : nullptr,
+            packet.route->source ? &*packet.route->source : nullptr,
             {[](const void* p)
              {
                  const auto& submission = *static_cast<const output_submission*>(p);
@@ -243,7 +243,7 @@ struct output_submission
                  const auto& outgoing = static_cast<const output_submission*>(p)->packet;
                  if (outgoing.quic)
                  {
-                     if (auto c = outgoing.connection.lock())
+                     if (auto c = outgoing.route->connection.lock())
                      {
                          c->output_deferred(*outgoing.quic, outgoing.path_id);
                      }
@@ -348,8 +348,8 @@ std::size_t send_batch(
     {
         return {
             packet.payload(),
-            &packet.peer,
-            packet.source ? &*packet.source : nullptr,
+            &packet.route->peer,
+            packet.route->source ? &*packet.route->source : nullptr,
             packet.ect0 && socket.can_mark(socket.state.get()),
             packet.path_mtu_limited,
             packet.slice.slab.get()
@@ -447,7 +447,7 @@ void complete_sent(engine& owner, local_port& output, std::size_t count)
         // Completing a Handshake write can emit a trace event that closes the engine.
         auto& packet = output.packets.front();
         auto metadata = packet.quic;
-        auto connection = std::move(packet.connection);
+        auto route = std::move(packet.route);
         const auto id = packet.path_id;
         output.jumbo_slots -= packet.extra_slots;
         output.recycle(packet.data);
@@ -455,7 +455,7 @@ void complete_sent(engine& owner, local_port& output, std::size_t count)
         ++output.finished;
         if (metadata)
         {
-            if (auto c = connection.lock())
+            if (auto c = route->connection.lock())
             {
                 // The socket has taken the whole batch. A connection that throws while it records its packet
                 // fails alone; the packets behind it are still completed as sent.
@@ -502,7 +502,7 @@ bool protect_ready(engine& owner, local_port& output)
         output.jumbo_slots -= packet.extra_slots;
         output.packets.pop_front();
         ++output.finished;
-        if (auto c = packet.connection.lock())
+        if (auto c = packet.route->connection.lock())
         {
             c->fail(std::current_exception());
         }
@@ -626,7 +626,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                         }
                         if (const auto& quic = head.quic)
                         {
-                            if (auto c = head.connection.lock())
+                            if (auto c = head.route->connection.lock())
                             {
                                 c->output_deferred(*quic, head.path_id);
                             }
@@ -674,11 +674,11 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     }
                     else if (!owner->group->relay(
                                  {.payload = buffer(payload.begin(), payload.end()),
-                                  .peer = packet.peer,
+                                  .peer = packet.route->peer,
                                   .ect0 = packet.ect0,
-                                  .source = packet.source,
+                                  .source = packet.route->source,
                                   .worker = owner->worker,
-                                  .connection = packet.connection,
+                                  .connection = packet.route->connection,
                                   .path_id = packet.path_id,
                                   .quic = packet.quic}
                              ))
@@ -721,7 +721,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     }
                     const auto path_id = packet.path_id;
                     const auto candidate_path = packet.candidate_path;
-                    if (auto c = packet.connection.lock();
+                    if (auto c = packet.route->connection.lock();
                         c && c->multipath() && (c->has_validated_extra() || c->zero_abandoned || c->validating_extra()))
                     {
                         // A shortage of buffers says nothing about the path: output_finished() backs off. Any
@@ -754,9 +754,9 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
                     // timeouts and the idle timeout decide. Only before the peer has answered at all, also with a
                     // Retry or a Version Negotiation, is a routing error the answer to the connection attempt, as
                     // it is for a TCP connect.
-                    if (auto c = packet.connection.lock(); c && c->open && !c->authenticated_packet
-                                                           && c->retry_id.empty() && !c->negotiated_retry
-                                                           && !local_resource_error(error.code()))
+                    if (auto c = packet.route->connection.lock(); c && c->open && !c->authenticated_packet
+                                                                  && c->retry_id.empty() && !c->negotiated_retry
+                                                                  && !local_resource_error(error.code()))
                     {
                         c->abort(error.code());
                     }
@@ -780,7 +780,7 @@ task<void> send_packets(std::shared_ptr<engine> owner, port_ref socket)
             // dropped, so a repeated failure cannot spin.
             if (owner->open && !output.packets.empty())
             {
-                if (auto c = output.packets.front().connection.lock(); c && c->open)
+                if (auto c = output.packets.front().route->connection.lock(); c && c->open)
                 {
                     try
                     {

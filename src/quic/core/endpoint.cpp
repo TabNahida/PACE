@@ -538,7 +538,8 @@ bool endpoint::live(
     // A run of packets from one connection only needs one promotion. Keep all
     // eligibility checks per packet, including a policy change within this batch.
     // A writer's reference alone must not keep a retired owner eligible.
-    if (c && (c.owner_before(packet.connection) || packet.connection.owner_before(c) || c.use_count() == 1))
+    if (c
+        && (c.owner_before(packet.route->connection) || packet.route->connection.owner_before(c) || c.use_count() == 1))
     {
         c.reset();
         // Destroying the previous owner can write its final trace record. The
@@ -554,7 +555,7 @@ bool endpoint::live(
     }
     if (!c)
     {
-        c = packet.connection.lock();
+        c = packet.route->connection.lock();
     }
     if (c)
     {
@@ -618,7 +619,7 @@ void endpoint::finish(const outgoing_packet& packet, output_result result)
 {
     if (packet.quic)
     {
-        if (auto c = packet.connection.lock())
+        if (auto c = packet.route->connection.lock())
         {
             c->output_finished(*packet.quic, packet.path_id, result);
         }
@@ -634,7 +635,7 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
     {
         return 0;
     }
-    auto c = first.connection.lock();
+    auto c = first.route->connection.lock();
     if (!c || !c->open || c->send_generation != first.quic->generation)
     {
         return 0;
@@ -649,7 +650,7 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
         const auto& q = packet.quic;
         if (!q || q->level != kind::application || !q->paced || q->purpose != packet_probe::none
             || q->generation != c->send_generation || packet.path_id != id || q->number != space.awaiting_send[index]
-            || c.owner_before(packet.connection) || packet.connection.owner_before(c))
+            || c.owner_before(packet.route->connection) || packet.route->connection.owner_before(c))
         {
             return false;
         }
@@ -833,14 +834,17 @@ bool endpoint::send(
 )
 {
     return enqueue_packet(
-        std::move(to),
+        std::allocate_shared<packet_route>(
+            send_allocator<packet_route>{},
+            std::move(to),
+            source,
+            std::move(connection)
+        ),
         std::move(data),
         via,
         candidate_path,
         ect0,
-        std::move(connection),
         path_id,
-        source,
         path_mtu_limited,
         quic,
         filtered,
@@ -850,14 +854,12 @@ bool endpoint::send(
 }
 
 bool endpoint::enqueue_packet(
-    udp::endpoint&& to,
+    std::shared_ptr<const packet_route>&& route,
     buffer&& data,
     local_port* via,
     bool candidate_path,
     bool ect0,
-    std::weak_ptr<connection_state> connection,
     std::uint32_t path_id,
-    const udp::packet_info* source,
     bool path_mtu_limited,
     const std::optional<queued_packet>& quic,
     bool* filtered,
@@ -885,32 +887,17 @@ bool endpoint::enqueue_packet(
         return false;
     }
     const auto extra = local_port::extra_slots(size);
-    // Construct the optional source directly in its final slot. Its local
-    // address and any original destination must outlive the route.
-    const auto append = [&](const auto& local)
-    {
-        output.packets.emplace_back(
-            std::move(to),
-            local,
-            std::move(data),
-            candidate_path,
-            ect0,
-            path_mtu_limited,
-            std::move(connection),
-            path_id,
-            quic,
-            extra,
-            std::move(slice)
-        );
-    };
-    if (source && !source->local_address.empty())
-    {
-        append(*source);
-    }
-    else
-    {
-        append(std::nullopt);
-    }
+    output.packets.emplace_back(
+        std::move(route),
+        std::move(data),
+        candidate_path,
+        ect0,
+        path_mtu_limited,
+        path_id,
+        quic,
+        extra,
+        std::move(slice)
+    );
     output.jumbo_slots += extra;
     ++output.queued;
     host->transmit(output);

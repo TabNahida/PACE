@@ -465,14 +465,34 @@ bool connection_state::send_packet(
     {
         close_packet = packet;
     }
-    auto target = probe ? probe->peer : peer;
     const auto* source = probe ? probe->source : primary_source(socket);
+    // Snapshot before the trace or ECN callback can queue another route.
+    // A pacing turn belongs to one connection. Recheck both endpoints
+    // after each callback, and keep path probes entirely independent.
+    std::shared_ptr<const packet_route> target;
+    if (!probe && turn && turn->route && turn->route->matches(peer, source))
+    {
+        target = turn->route;
+    }
+    else
+    {
+        target = std::allocate_shared<packet_route>(
+            send_allocator<packet_route>{},
+            probe ? probe->peer : peer,
+            source,
+            weak_from_this()
+        );
+        if (!probe && turn)
+        {
+            turn->route = target;
+        }
+    }
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
     {
         if (log)
         {
-            tuple = log->assign_tuple(socket->local, target);
+            tuple = log->assign_tuple(socket->local, target->peer);
             if (!on_candidate)
             {
                 r.qlog_tuple = tuple;
@@ -511,9 +531,7 @@ bool connection_state::send_packet(
         socket.get(),
         on_candidate || path_id,
         marking,
-        weak_from_this(),
         path_id,
-        source,
         level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket->can_probe_mtu,
         metadata,
         &filtered,

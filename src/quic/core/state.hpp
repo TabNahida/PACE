@@ -100,6 +100,8 @@ inline packet_pacing pace_packet(
     return {std::max(next, now - credit) + charge, charge};
 }
 
+struct packet_route;
+
 // One flush uses a single eligibility time. Only reuse the arithmetic:
 // the controller is read after every send and the exact charge remains
 // refundable on rejection, including for short and resized packets.
@@ -110,6 +112,7 @@ struct pacing_turn
     std::uint64_t rate{};
     std::size_t burst{};
     packet_pacing earliest{};
+    std::shared_ptr<const packet_route> route{};
 
     packet_pacing pace(stamp next, std::size_t length, std::uint64_t new_rate, std::size_t budget)
     {
@@ -929,13 +932,46 @@ struct send_slice
     std::size_t number_offset{};
 };
 
-struct outgoing_packet
+// Neighboring datagrams in one paced send often have an identical
+// destination and source. Pin that snapshot, never the connection itself.
+struct packet_route
 {
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
+    std::weak_ptr<connection_state> connection;
+
+    packet_route(udp::endpoint to, const udp::packet_info* from, std::weak_ptr<connection_state> owner)
+        : peer(std::move(to))
+        , connection(std::move(owner))
+    {
+        if (from && !from->local_address.empty())
+        {
+            source.emplace(*from);
+        }
+    }
+
+    bool matches(const udp::endpoint& to, const udp::packet_info* from) const
+    {
+        if (peer.family != to.family || !same_endpoint(peer, to))
+        {
+            return false;
+        }
+        if (!from)
+        {
+            return !source;
+        }
+        // Original-destination records are rare. Take a fresh snapshot.
+        return source && !source->original_destination && !from->original_destination
+               && source->local_address == from->local_address && source->interface_index == from->interface_index
+               && source->ecn == from->ecn && source->segment_size == from->segment_size;
+    }
+};
+
+struct outgoing_packet
+{
+    std::shared_ptr<const packet_route> route;
     buffer data;
     bool candidate_path{}, ect0{}, path_mtu_limited{};
-    std::weak_ptr<connection_state> connection;
     std::uint32_t path_id{};
     std::optional<queued_packet> quic;
     std::size_t extra_slots{};
@@ -1395,14 +1431,12 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     // A prepared packet already owns its route snapshot and its bytes. Move
     // those straight into the queue, after the same admission checks as send().
     bool enqueue_packet(
-        udp::endpoint&&,
+        std::shared_ptr<const packet_route>&&,
         buffer&&,
         local_port* via,
         bool candidate_path,
         bool ect0,
-        std::weak_ptr<connection_state> connection,
         std::uint32_t path_id,
-        const udp::packet_info* source,
         bool path_mtu_limited,
         const std::optional<queued_packet>& quic,
         bool* filtered,
