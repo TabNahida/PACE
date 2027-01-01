@@ -4135,6 +4135,61 @@ TEST_CASE("QUIC reuses live file pins past expired slots without retaining unrel
     CHECK(c.pin_body(std::make_shared<const std::string>(1024, 'z')));
 }
 
+TEST_CASE("QUIC releases acknowledged file slices while another copy is still in flight")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    space.pending.clear();
+    const auto before = c.buffered_send;
+    auto body = std::make_shared<const std::string>(512 * 1024, 'f');
+    const std::weak_ptr<const std::string> lifetime = body;
+    const auto prefix = pattern(11, 7);
+    constexpr std::size_t bytes = 1100;
+    c.send_stream(out->data, prefix, false, kind::application, pace::as_bytes(*body).first(bytes), c.pin_body(body));
+    c.send_stream(out->data, {}, true, kind::application, pace::as_bytes(*body).last(bytes), c.pin_body(body));
+    body.reset();
+    REQUIRE(space.pending.size() == 2);
+    auto first = space.pending.front();
+    space.pop_pending();
+    auto last = space.pending.front();
+    space.pop_pending();
+    REQUIRE(first->shared_payload);
+    REQUIRE(last->shared_payload);
+    const auto probe = c.immediate_probe(first);
+    const auto last_probe = c.immediate_probe(last);
+
+    SUBCASE("the original is acknowledged first")
+    {
+        c.settle(first);
+        c.settle(probe);
+    }
+    SUBCASE("the probe is acknowledged first")
+    {
+        c.settle(probe);
+    }
+    CHECK_FALSE(first->shared_payload);
+    CHECK_FALSE(lifetime.expired());
+    CHECK(first->data == prefix);
+    CHECK(c.buffered_send == before + bytes);
+    buffer tail;
+    last->append_stream_data(tail);
+    CHECK(tail == buffer(bytes, std::byte{'f'}));
+
+    c.settle(last_probe);
+    CHECK(lifetime.expired());
+    CHECK(c.buffered_send == before);
+    CHECK(out->data->fin_acked);
+    c.settle(first);
+    c.settle(last);
+    CHECK(c.buffered_send == before);
+    CHECK(out->data->unsettled == 0);
+    CHECK(out->data->acknowledged == prefix.size() + bytes * 2);
+}
+
 TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU reduction")
 {
     pair test;

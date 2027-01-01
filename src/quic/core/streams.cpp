@@ -876,8 +876,15 @@ void connection_state::settle(const item& content)
             consumed(*stream, 0);
         }
     }
-    if (!content->data.empty() && content->bytes && content.use_count() == 1
-        && content->data.capacity() <= stream_buffers::largest)
+    // An ACK for any copy retires this range. Other packets (including PTO
+    // probes) can still hold the transmission, but no longer need its file.
+    // Other ranges own separate slices. A unique frame dies with its packet.
+    if (content.use_count() != 1)
+    {
+        content->shared_payload.reset();
+        return;
+    }
+    if (!content->data.empty() && content->bytes && content->data.capacity() <= stream_buffers::largest)
     {
         auto& buffers = frame_buffers();
         if (buffers.count < buffers.unused.size())
