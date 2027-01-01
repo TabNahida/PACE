@@ -5870,6 +5870,54 @@ TEST_CASE("stream ACK accounting exposes only the contiguous byte prefix")
     CHECK(stream.acknowledged_ranges.empty());
 }
 
+TEST_CASE("stream ACK accounting bridges a single gap without a tree and releases a drained tree")
+{
+    quic::detail::stream_buffer stream;
+    const auto& ranges = stream.acknowledged_ranges;
+    stream.acknowledge(6, 2);
+    stream.acknowledge(8, 2);
+    stream.acknowledge(4, 2);
+    stream.acknowledge(0, 2);
+    CHECK(stream.acknowledged == 2);
+    CHECK_FALSE(ranges.empty());
+    CHECK_FALSE(ranges.multiple);
+    stream.acknowledge(2, 2);
+    CHECK(stream.acknowledged == 10);
+    CHECK(ranges.empty());
+    stream.acknowledge(18, 2);
+    stream.acknowledge(12, 2);
+    CHECK(ranges.multiple);
+    stream.acknowledge(10, 2);
+    CHECK(stream.acknowledged == 14);
+    CHECK_FALSE(ranges.empty());
+    stream.acknowledge(14, 4);
+    CHECK(stream.acknowledged == 20);
+    CHECK(ranges.empty());
+    stream.acknowledge(22, 2);
+    CHECK_FALSE(ranges.multiple);
+    stream.acknowledge(20, 2);
+    CHECK(stream.acknowledged == 24);
+}
+
+TEST_CASE("stream ACK accounting follows the first gap across every order of short and long frames")
+{
+    constexpr std::array<std::size_t, 7> offsets{0, 1, 1401, 1408, 2748, 4152, 5583};
+    std::array<unsigned, 6> order{0, 1, 2, 3, 4, 5};
+    do
+    {
+        quic::detail::stream_buffer stream;
+        std::array<bool, 6> delivered{};
+        for (const auto i : order)
+        {
+            delivered[i] = true;
+            stream.acknowledge(offsets[i], offsets[i + 1] - offsets[i]);
+            const auto prefix = std::ranges::find(delivered, false) - delivered.begin();
+            REQUIRE(stream.acknowledged == offsets[static_cast<std::size_t>(prefix)]);
+        }
+        REQUIRE(stream.acknowledged_ranges.empty());
+    } while (std::next_permutation(order.begin(), order.end()));
+}
+
 TEST_CASE("persistent congestion spans loss detection passes and stops at acknowledged packets")
 {
     using history = quic::detail::loss_history;

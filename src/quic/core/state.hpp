@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -358,8 +359,40 @@ struct stream_buffer : stream_end_flags
 {
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
     assembler fragments;
-    std::map<std::uint64_t, std::uint64_t> acknowledged_ranges;
-    void acknowledge(std::uint64_t offset, std::size_t length);
+
+    // In order, and with a single gap, stream ACKs need no tree. Only
+    // disjoint later intervals spill, keeping worst-case lookup logarithmic.
+    struct ack_ranges
+    {
+        using node = std::pair<const std::uint64_t, std::uint64_t>;
+        using tree = std::map<std::uint64_t, std::uint64_t, std::less<>, send_allocator<node, 128>>;
+
+        std::uint64_t first{}, last{};
+        std::unique_ptr<tree> multiple;
+
+        bool empty() const noexcept
+        {
+            return !multiple && first == last;
+        }
+
+        void merge(std::uint64_t offset, std::uint64_t end, std::uint64_t& prefix);
+    } acknowledged_ranges;
+
+    void acknowledge(std::uint64_t offset, std::size_t length)
+    {
+        if (!length)
+        {
+            return;
+        }
+        const auto end = offset + length;
+        if (offset == acknowledged && acknowledged_ranges.empty())
+        {
+            acknowledged = end;
+            return;
+        }
+        acknowledged_ranges.merge(offset, end, acknowledged);
+    }
+
     // Most request streams only have one contiguous chunk waiting to be read.
     buffer ready;
 

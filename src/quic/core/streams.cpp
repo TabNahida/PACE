@@ -582,36 +582,72 @@ void connection_state::release(stream_buffer& s)
     consumed(s, s.highest - s.window.consumed);
 }
 
-void stream_buffer::acknowledge(std::uint64_t offset, std::size_t length)
+void stream_buffer::ack_ranges::merge(std::uint64_t offset, std::uint64_t end, std::uint64_t& prefix)
 {
-    if (!length)
+    // Each transmission is reported once. Coalesce adjacent ranges before
+    // exposing any additional contiguous bytes to flow control and HTTP/3.
+    if (!multiple)
     {
-        return;
+        if (offset == prefix)
+        {
+            if (end == first)
+            {
+                prefix = last;
+                first = last = 0;
+            }
+            else
+            {
+                prefix = end;
+            }
+            return;
+        }
+        if (first == last)
+        {
+            first = offset;
+            last = end;
+            return;
+        }
+        if (last == offset)
+        {
+            last = end;
+            return;
+        }
+        if (first == end)
+        {
+            first = offset;
+            return;
+        }
+        auto ranges = std::make_unique<tree>();
+        ranges->emplace(first, last);
+        multiple = std::move(ranges);
+        first = last = 0;
     }
-    // A transmission is reported once, even if its packet was retransmitted. Merge adjacent
-    // acknowledged byte ranges before advancing the contiguous frontier exposed to HTTP/3.
-    auto end = offset + length;
-    auto next = acknowledged_ranges.lower_bound(offset);
-    if (next != acknowledged_ranges.end() && next->first == end)
+    auto& ranges = *multiple;
+    auto next = ranges.lower_bound(offset);
+    if (next != ranges.end() && next->first == end)
     {
         end = next->second;
-        next = acknowledged_ranges.erase(next);
+        next = ranges.erase(next);
     }
-    if (offset == acknowledged)
+    if (offset == prefix)
     {
-        acknowledged = end;
+        prefix = end;
+        if (ranges.empty())
+        {
+            multiple.reset();
+        }
         return;
     }
-    if (next != acknowledged_ranges.begin())
+    if (next != ranges.begin())
     {
-        auto previous = std::prev(next);
+        const auto previous = std::prev(next);
         if (previous->second == offset)
         {
             previous->second = end;
             return;
         }
     }
-    acknowledged_ranges.emplace_hint(next, offset, end);
+    ranges.emplace_hint(next, offset, end);
 }
 
 namespace
