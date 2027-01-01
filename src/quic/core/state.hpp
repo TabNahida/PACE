@@ -1297,14 +1297,63 @@ struct outgoing_packet
 // The slots stay put while the writer borrows addresses for sendmmsg.
 class packet_queue
 {
-    static constexpr std::size_t width = 8;
+    // Amortize a page over a transmit burst, with the same 512-slot worker budget.
+    static constexpr std::size_t width = 16;
+    static_assert(width <= std::numeric_limits<std::uint8_t>::max());
 
     struct page final
     {
         // A deque may keep spare blocks at either end. Give it only handles so
         // even a port that goes completely idle gives its packet storage back.
         using storage = send_allocator<page, 512 / width>;
-        std::array<std::optional<outgoing_packet>, width> slots;
+
+        // The live slots always form one contiguous interval. Track it once
+        // per page instead of initializing and inspecting a tag on every slot.
+        // Each append publishes a slot only after construction succeeds.
+        union slot
+        {
+            outgoing_packet value;
+
+            slot() noexcept
+            {
+            }
+
+            slot(const slot&) = delete;
+            slot& operator=(const slot&) = delete;
+
+            ~slot()
+            {
+            }
+        };
+
+        std::array<slot, width> slots;
+        std::uint8_t first{};
+        std::uint8_t last{};
+
+        template <class... Args>
+        outgoing_packet& append(Args&&... args)
+        {
+            auto* added = std::construct_at(&slots[last].value, std::forward<Args>(args)...);
+            ++last;
+            return *added;
+        }
+
+        void release(std::size_t end) noexcept
+        {
+            for (std::size_t i = first; i < end; ++i)
+            {
+                std::destroy_at(&slots[i].value);
+            }
+            first = static_cast<std::uint8_t>(end);
+        }
+
+        page(const page&) = delete;
+        page& operator=(const page&) = delete;
+
+        ~page()
+        {
+            release(last);
+        }
 
         static void* operator new(std::size_t)
         {
@@ -1321,7 +1370,7 @@ class packet_queue
         template <class... Args>
         explicit page(std::in_place_t, Args&&... args)
         {
-            slots.front().emplace(std::forward<Args>(args)...);
+            append(std::forward<Args>(args)...);
         }
     };
 
@@ -1332,13 +1381,12 @@ class packet_queue
     template <class Self>
     static auto& at(Self& self, std::size_t offset) noexcept
     {
-        const auto i = self.first_ + offset;
-        auto& slot = self.pages_[i / width]->slots[i % width];
-        if (!slot)
+        if (offset >= self.count_)
         {
             std::terminate();
         }
-        return *slot;
+        const auto i = self.first_ + offset;
+        return self.pages_[i / width]->slots[i % width].value;
     }
 
 public:
@@ -1390,21 +1438,20 @@ public:
     template <class... Args>
     outgoing_packet& emplace_back(Args&&... args)
     {
-        const auto end = first_ + count_;
-        if (end == width * pages_.size())
+        if (!count_ || pages_.back()->last == width)
         {
             pages_.push_back(std::make_unique<page>(std::in_place, std::forward<Args>(args)...));
             ++count_;
-            return back();
+            return pages_.back()->slots.front().value;
         }
-        auto& packet = pages_.back()->slots[end % width].emplace(std::forward<Args>(args)...);
+        auto& packet = pages_.back()->append(std::forward<Args>(args)...);
         ++count_;
         return packet;
     }
 
     void pop_front() noexcept
     {
-        pages_.front()->slots[first_].reset();
+        pages_.front()->release(first_ + 1);
         --count_;
         if (++first_ == width || !count_)
         {
@@ -1427,12 +1474,7 @@ public:
             auto i = first_;
             for (; i < end; ++i)
             {
-                auto& slot = slots[i];
-                if (!slot)
-                {
-                    std::terminate();
-                }
-                if (!accept(*slot))
+                if (!accept(slots[i].value))
                 {
                     break;
                 }
@@ -1447,10 +1489,8 @@ public:
             }
             else
             {
-                while (first_ != i)
-                {
-                    slots[first_++].reset();
-                }
+                pages_.front()->release(i);
+                first_ = i;
             }
             if (i != end)
             {

@@ -1625,12 +1625,12 @@ TEST_CASE("native QUIC grouped send storage honors its reduced node budget")
         burst.emplace_back();
     }
     burst.clear();
-    CHECK(packet_queue::retained_pages() == 64);
+    CHECK(packet_queue::retained_pages() == 32);
     packet_queue quiet;
     quiet.emplace_back();
-    CHECK(packet_queue::retained_pages() == 63);
+    CHECK(packet_queue::retained_pages() == 31);
     quiet.pop_front();
-    CHECK(packet_queue::retained_pages() == 64);
+    CHECK(packet_queue::retained_pages() == 32);
     CHECK(worker.poll_timeout(-1) == 0);
     CHECK(worker.poll_timeout(-1) == -1);
     CHECK(packet_queue::retained_pages() == 0);
@@ -2425,12 +2425,58 @@ TEST_CASE("native QUIC retains a queued slice and its route after an ordinary da
     CHECK(next.payload().front() == std::byte{0x73});
 }
 
+TEST_CASE("QUIC packet pages publish only fully constructed datagrams")
+{
+    using namespace quic::detail;
+
+    struct rejected
+    {
+        // Fail during aggregate initialization, after the route is constructed.
+        // NOLINTNEXTLINE(misc-explicit-constructor)
+        operator buffer() const
+        {
+            throw std::runtime_error("packet construction failed");
+        }
+    };
+
+    packet_queue queue;
+    std::uint32_t first = 0;
+    for (std::uint32_t i = 0; i < 35; ++i)
+    {
+        if (i == 5)
+        {
+            queue.consume_front(3, [](outgoing_packet&) noexcept { return true; });
+            first = 3;
+        }
+        auto route = route_pin::make(
+            pace::udp::endpoint{},
+            nullptr,
+            std::weak_ptr<connection_state>{},
+            std::make_shared<send_slab>()
+        );
+        const std::weak_ptr<send_slab> slab = route->slab;
+        CHECK_THROWS_AS(queue.emplace_back(std::move(route), rejected{}), std::runtime_error);
+        CHECK(slab.expired());
+        REQUIRE(queue.size() == i - first);
+        queue.emplace_back().path_id = i;
+        CHECK(queue.front().path_id == first);
+        CHECK(queue.back().path_id == i);
+    }
+    while (!queue.empty())
+    {
+        CHECK(queue.front().path_id == first);
+        ++first;
+        queue.pop_front();
+    }
+    CHECK(first == 35);
+}
+
 TEST_CASE("native QUIC grouped packet slots survive partial drains and release each slab on time")
 {
     using namespace quic::detail;
     packet_queue queue;
-    fill_packets(queue, 13);
-    for (unsigned i = 0; i < 7; ++i)
+    fill_packets(queue, 21);
+    for (unsigned i = 0; i < 15; ++i)
     {
         queue.pop_front();
     }
@@ -2668,7 +2714,7 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
     auto& c = *test.state;
     auto& awaiting = c.application_space(0).awaiting_send;
     auto& output = *test.owner->port;
-    for (unsigned i = 0; i < 21; ++i)
+    for (unsigned i = 0; i < 37; ++i)
     {
         auto& slot = output.packets.emplace_back();
         slot.route = route_pin::make(test.state->peer, nullptr, test.state);
@@ -2677,45 +2723,45 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
         q.generation = c.send_generation;
         q.paced = true;
         q.datagram = i % 2 == 0;
-        q.purpose = i == 11 ? packet_probe::pto : packet_probe::none;
+        q.purpose = i == 27 ? packet_probe::pto : packet_probe::none;
         q.number = i;
         q.size = 1400;
         awaiting.push_back(i);
         c.queued_bytes += q.size;
         ++output.queued;
     }
-    output.packets[8].data.resize(40);
-    auto* probe = &output.packets[11];
+    output.packets[16].data.resize(40);
+    auto* probe = &output.packets[27];
     c.stalled_since = stamp{};
-    CHECK(output.complete_application_prefix(18) == 0);
-    CHECK(output.packets.size() == 21);
+    CHECK(output.complete_application_prefix(34) == 0);
+    CHECK(output.packets.size() == 37);
     CHECK(output.cached == 0);
     c.stalled_since = never;
-    REQUIRE(output.complete_application_prefix(18) == 11);
+    REQUIRE(output.complete_application_prefix(34) == 27);
     CHECK(output.cached == 1);
-    CHECK(c.datagram_counts.sent == 6);
+    CHECK(c.datagram_counts.sent == 14);
     REQUIRE(output.packets.size() == 10);
     REQUIRE(&output.packets.front() == probe);
     if (auto& metadata = probe->quic)
     {
-        CHECK(metadata->number == 11);
+        CHECK(metadata->number == 27);
         metadata->purpose = packet_probe::none;
     }
     else
     {
         FAIL("missing queued QUIC probe");
     }
-    CHECK(awaiting.front() == 11);
+    CHECK(awaiting.front() == 27);
     REQUIRE(output.complete_application_prefix(7) == 7);
-    CHECK(output.finished == 18);
+    CHECK(output.finished == 34);
     CHECK(c.queued_bytes == 3 * 1400);
-    CHECK(c.datagram_counts.sent == 9);
-    CHECK(awaiting == std::vector<std::uint64_t>{18, 19, 20});
+    CHECK(c.datagram_counts.sent == 17);
+    CHECK(awaiting == std::vector<std::uint64_t>{34, 35, 36});
     REQUIRE(output.complete_application_prefix(3) == 3);
     CHECK(output.packets.empty());
     CHECK(awaiting.empty());
     CHECK(c.queued_bytes == 0);
-    CHECK(c.datagram_counts.sent == 11);
+    CHECK(c.datagram_counts.sent == 19);
 }
 
 TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each packet's window")
