@@ -45,7 +45,7 @@ public:
     bool read_decoder(std::string_view& input);
     void advance_encoder(std::size_t bytes);
     prefix read_prefix(std::string_view& input) const;
-    http::header_map decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count) const;
+    http::header_map decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count);
 
     // Receives the fields of a section as decode() reads them.
     class field_sink
@@ -61,16 +61,19 @@ public:
             field(name, value, never_index);
         }
 
-        enum class known_field
+        enum class known_field : std::uint8_t
         {
             method,
             scheme,
             path,
+            authority,
+            ordinary,
+            other,
         };
 
-        // Both strings come from the static table. Name references and
-        // dynamic indices always go through the ordinary value checks.
-        virtual void request_pseudo(known_field, std::string_view name, std::string_view value)
+        // Only a complete indexed field can carry a verified value. Name
+        // references take the ordinary or general path with the new value.
+        virtual void indexed(known_field, std::string_view name, std::string_view value)
         {
             field(name, value, false);
         }
@@ -80,13 +83,7 @@ public:
     };
 
     // A section is complete after its last reference is checked.
-    void decode(
-        std::string_view input,
-        prefix reference,
-        std::size_t bytes,
-        std::size_t field_count,
-        field_sink& sink
-    ) const;
+    void decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count, field_sink& sink);
     std::string encode(
         std::uint64_t stream,
         const http::header_map& fields,
@@ -112,7 +109,11 @@ private:
         std::string name, value;
         // Never-index is a field representation flag, not table metadata.
         bool ordinary_name = false;
+        // A name reference may reuse ordinary_name but never this value check.
+        std::optional<field_sink::known_field> checked{};
         std::size_t references = 0;
+
+        field_sink::known_field indexed_kind();
     };
 
     struct table
@@ -122,7 +123,7 @@ private:
         std::size_t size = 0;
         std::size_t capacity = 0;
 
-        const entry* lookup(std::uint64_t index) const noexcept;
+        entry* lookup(std::uint64_t index) noexcept;
         void evict(std::size_t target);
         void insert(http::header_field field, bool ordinary_name = false);
         bool can_insert(std::size_t bytes, std::uint64_t known) const;

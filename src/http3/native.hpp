@@ -117,7 +117,7 @@ struct decoded_request
     }
 
     void add(std::string_view name, std::string_view value, bool never_index);
-    void add_ordinary(std::string_view name, std::string_view value, bool never_index);
+    void add_ordinary(std::string_view name, std::string_view value, bool never_index, bool checked_value = false);
 
 private:
     void append_regular(std::string_view name, std::string_view value, bool never_index);
@@ -373,11 +373,21 @@ struct request_sink final : qpack::field_sink
         head.add_ordinary(name, value, never_index);
     }
 
-    void request_pseudo(known_field key, std::string_view name, std::string_view value) override
+    void indexed(known_field key, std::string_view name, std::string_view value) override
     {
-        // Only the individual value grammar is known. Ordering, duplicates
-        // and the relationships between fields still depend on this request.
-        static constexpr std::array slots{pseudo_index(":method"), pseudo_index(":scheme"), pseudo_index(":path")};
+        if (key == known_field::other)
+        {
+            head.add(name, value, false);
+            return;
+        }
+        if (key == known_field::ordinary)
+        {
+            head.add_ordinary(name, value, false, true);
+            return;
+        }
+        // Duplicate and ordering checks are specific to this request.
+        static constexpr std::array
+            slots{pseudo_index(":method"), pseudo_index(":scheme"), pseudo_index(":path"), pseudo_index(":authority")};
         const auto slot = slots[static_cast<unsigned>(key)];
         ++head.count;
         head.bytes += 32 + name.size() + value.size();
@@ -388,6 +398,10 @@ struct request_sink final : qpack::field_sink
         }
         head.seen |= 1U << slot;
         head.pseudo[slot] = value;
+        if (key == known_field::authority)
+        {
+            head.never_index_host = false;
+        }
     }
 };
 

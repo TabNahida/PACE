@@ -170,14 +170,25 @@ constexpr bool needs_request_context(std::string_view name)
     return name == "host" || name == "cookie" || name == "content-length" || name == "priority" || name == "te";
 }
 
-constexpr auto ordinary_static = []
+using indexed_kind = qpack::field_sink::known_field;
+
+// RFC 9204 Appendix A. Only :path "/", the seven methods and the
+// two schemes have complete, valid request pseudo-field values.
+constexpr auto indexed_static = []
 {
-    std::array<bool, static_table.size()> result{};
-    for (std::size_t i = 0; i < static_table.size(); ++i)
+    std::array<indexed_kind, static_table.size()> result{};
+    for (std::size_t i = 0; i < result.size(); ++i)
     {
         const auto name = static_table[i].name;
-        result[i] = !name.starts_with(':') && !needs_request_context(name);
+        result[i] =
+            !name.starts_with(':') && !needs_request_context(name) ? indexed_kind::ordinary : indexed_kind::other;
     }
+    result[1] = indexed_kind::path;
+    for (unsigned i = 15; i <= 21; ++i)
+    {
+        result[i] = indexed_kind::method;
+    }
+    result[22] = result[23] = indexed_kind::scheme;
     return result;
 }();
 
@@ -334,7 +345,7 @@ void qpack::peer_settings(std::uint64_t capacity, std::uint64_t blocked) noexcep
     peer_blocked_ = blocked;
 }
 
-const qpack::entry* qpack::table::lookup(std::uint64_t index) const noexcept
+qpack::entry* qpack::table::lookup(std::uint64_t index) noexcept
 {
     const auto first = count - entries.size();
     return index >= first && index < count ? &entries[static_cast<std::size_t>(index - first)] : nullptr;
@@ -452,7 +463,7 @@ bool qpack::read_encoder(std::string_view& input)
                 throw error(code);
             }
             field.name = static_table[static_cast<std::size_t>(value)].name;
-            ordinary = ordinary_static[static_cast<std::size_t>(value)];
+            ordinary = indexed_static[static_cast<std::size_t>(value)] == indexed_kind::ordinary;
         }
         else
         {
@@ -616,12 +627,31 @@ qpack::prefix qpack::read_prefix(std::string_view& input) const
     return {required, negative ? required - delta - 1 : required + delta};
 }
 
-http::header_map qpack::decode(
-    std::string_view input,
-    prefix reference,
-    std::size_t bytes,
-    std::size_t field_count
-) const
+qpack::field_sink::known_field qpack::entry::indexed_kind()
+{
+    // Only a complete reference needs a value check. Arbitrary bytes in the
+    // encoder stream remain legal QPACK inserts, including malformed fields.
+    if (!checked)
+    {
+        if (ordinary_name && http::multiplex_fields::valid_field_value(value))
+        {
+            checked = field_sink::known_field::ordinary;
+        }
+        else if (
+            name == ":authority" && !value.starts_with('[') && http::multiplex_fields::valid_authority_field(value)
+        )
+        {
+            checked = field_sink::known_field::authority;
+        }
+        else
+        {
+            checked = field_sink::known_field::other;
+        }
+    }
+    return *checked;
+}
+
+http::header_map qpack::decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count)
 {
     struct collect final : field_sink
     {
@@ -643,20 +673,20 @@ void qpack::decode(
     std::size_t bytes,
     std::size_t field_count,
     field_sink& sink
-) const
+)
 {
     constexpr auto code = error_code::decompression;
     if (reference.required > decoder_.count)
     {
         throw error(code);
     }
-    // Both views remain valid until field() returns.
+    // Both views remain valid until the sink call returns.
     std::array<char, 64> name_scratch{};
     std::array<char, 128> value_scratch{};
     std::string name_storage;
     std::string value_storage;
     std::uint64_t largest_reference = 0;
-    const auto dynamic_field = [&](index_type index, bool relative) -> const entry&
+    const auto dynamic_field = [&](index_type index, bool relative) -> entry&
     {
         if (relative)
         {
@@ -670,7 +700,7 @@ void qpack::decode(
         {
             index += reference.base;
         }
-        const auto* entry = index < reference.required ? decoder_.lookup(index) : nullptr;
+        auto* entry = index < reference.required ? decoder_.lookup(index) : nullptr;
         if (!entry)
         {
             throw error(code);
@@ -687,7 +717,7 @@ void qpack::decode(
         --field_count;
         bytes -= 32;
         const auto flags = static_cast<unsigned char>(input.front());
-        bool ordinary = false;
+        auto checked = indexed_kind::other;
         // An indexed field fitting the six-bit prefix carries no literals.
         // Check dynamic references against Base and the required insert count.
         if ((flags & 0x80U) && (flags & 0x3fU) != 0x3fU)
@@ -697,12 +727,13 @@ void qpack::decode(
             if (flags & 0x40U)
             {
                 field = static_table[offset];
+                checked = indexed_static[offset];
             }
             else
             {
-                const auto& entry = dynamic_field(offset, true);
+                auto& entry = dynamic_field(offset, true);
                 field = {entry.name, entry.value};
-                ordinary = entry.ordinary_name;
+                checked = entry.indexed_kind();
             }
             const auto size = field.name.size() + field.value.size();
             if (size > bytes)
@@ -711,24 +742,10 @@ void qpack::decode(
             }
             input.remove_prefix(1);
             bytes -= size;
-            // RFC 9204 Appendix A. Only :path "/", the seven methods and
-            // the two schemes are complete valid request pseudo-fields.
-            if ((flags & 0x40U) && (offset == 1 || (offset >= 15 && offset <= 23)))
-            {
-                using known = field_sink::known_field;
-                const auto key = offset == 1 ? known::path : offset <= 21 ? known::method : known::scheme;
-                sink.request_pseudo(key, field.name, field.value);
-            }
-            else if ((flags & 0x40U) ? ordinary_static[offset] : ordinary)
-            {
-                sink.ordinary(field.name, field.value, false);
-            }
-            else
-            {
-                sink.field(field.name, field.value, false);
-            }
+            sink.indexed(checked, field.name, field.value);
             continue;
         }
+        bool ordinary = false;
         const bool indexed = (flags & 0x80) != 0;
         const bool name_reference = (flags & 0xc0) == 0x40;
         const bool literal = (flags & 0xe0) == 0x20;
@@ -761,19 +778,22 @@ void qpack::decode(
                 }
                 const auto& entry = static_table[static_cast<std::size_t>(index)];
                 name = entry.name;
-                ordinary = ordinary_static[static_cast<std::size_t>(index)];
+                const auto kind = indexed_static[static_cast<std::size_t>(index)];
+                ordinary = kind == indexed_kind::ordinary;
                 if (indexed)
                 {
+                    checked = kind;
                     value = entry.value;
                 }
             }
             else
             {
-                const auto& entry = dynamic_field(index, indexed || name_reference);
+                auto& entry = dynamic_field(index, indexed || name_reference);
                 name = entry.name;
                 ordinary = entry.ordinary_name;
                 if (indexed || post_indexed)
                 {
+                    checked = entry.indexed_kind();
                     value = entry.value;
                 }
             }
@@ -792,7 +812,11 @@ void qpack::decode(
             throw error(error_code::field_limit);
         }
         bytes -= value.size();
-        if (ordinary)
+        if (indexed || post_indexed)
+        {
+            sink.indexed(checked, name, value);
+        }
+        else if (ordinary)
         {
             sink.ordinary(name, value, never_index);
         }

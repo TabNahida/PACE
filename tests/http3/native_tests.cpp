@@ -2254,6 +2254,56 @@ TEST_CASE("HTTP/3 rechecks values, ordering and context after every QPACK name r
     CHECK_THROWS_AS(read(hex("80"), {old, old}), qpack::error);
 }
 
+TEST_CASE("HTTP/3 rechecks replacements for indexed QPACK authority values")
+{
+    detail::engine_state state(true, {}, false, 8);
+    auto& table = state.compression;
+    const auto read = [&](std::string_view block, qpack::prefix reference)
+    {
+        decoded_request head;
+        state.read_request(block, reference, head);
+        return head;
+    };
+    constexpr auto authority = pseudo_index(":authority");
+    insert(table, hex("3f 61 c0 04") + "a:80");
+    auto indexed = read(hex("d1 d7 80 c1"), {1, 1});
+    CHECK_FALSE(indexed.invalid);
+    CHECK(indexed.count == 4);
+    CHECK(indexed.pseudo[authority] == "a:80");
+    CHECK_FALSE(indexed.never_index_host);
+    CHECK(read(hex("10"), {1, 0}).pseudo[authority] == "a:80");
+    CHECK(read(hex("80 80"), {1, 1}).invalid);
+    CHECK(read(hex("df 80"), {1, 1}).invalid);
+    CHECK(read(hex("40 02") + "a/", {1, 1}).invalid);
+    CHECK(read(hex("00 02") + "a ", {1, 0}).invalid);
+    auto changed = read(hex("60 01") + "b", {1, 1});
+    CHECK_FALSE(changed.invalid);
+    CHECK(changed.never_index_host);
+    CHECK(changed.pseudo[authority] == "b");
+
+    // A malformed value must still enter the compression table. Its
+    // replacement, even if the original was evicted, has its own grammar.
+    insert(table, hex("00 80 02") + "a/");
+    CHECK(table.insert_count() == 3);
+    CHECK_THROWS_AS(read(hex("80"), {1, 1}), qpack::error);
+    CHECK(read(hex("80"), {3, 3}).invalid);
+    CHECK(read(hex("10"), {3, 2}).invalid);
+    CHECK_THROWS_AS(read(hex("80 82"), {3, 3}), qpack::error);
+    CHECK_FALSE(read(hex("40 01") + "c", {3, 3}).invalid);
+    insert(table, hex("80 05") + "[::1]");
+    CHECK_FALSE(read(hex("80"), {4, 4}).invalid);
+    insert(table, hex("80 01") + "z");
+    CHECK(read(hex("80"), {5, 5}).pseudo[authority] == "z");
+    CHECK(indexed.pseudo[authority] == "a:80");
+
+    // Exercise multibyte relative and post-base references as well.
+    insert(table, hex("3f e1 1f") + std::string(63, '\0'));
+    CHECK(read(hex("bf 00"), {5, 68}).pseudo[authority] == "z");
+    CHECK(read(hex("1f 30"), {68, 4}).pseudo[authority] == "z");
+    CHECK(read(hex("4f 30 02") + "a/", {5, 68}).invalid);
+    CHECK(read(hex("0f 38 01") + "b", {68, 4}).never_index_host);
+}
+
 TEST_CASE("HTTP/3 classifies complete pseudo-field names before expanding regular fields")
 {
     decoded_request head;
