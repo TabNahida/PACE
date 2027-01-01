@@ -1306,7 +1306,10 @@ struct session
                 request.form = http::target_form::asterisk;
             }
             first_head_timer.cancel();
-            http::join_cookie_fields(request.headers);
+            if (state.merge_cookies)
+            {
+                http::join_cookie_fields(request.headers);
+            }
             state.flow = dispatch->select(request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
             if (state.flow && dispatch->connection && request.method != "CONNECT")
             {

@@ -238,6 +238,7 @@ struct stream : stream_state
     bool local_closed = false;
     bool remote_closed = false;
     bool received_head = false;
+    bool merge_cookies = false;
     bool deferred = false;
     bool data_finished = false;
     bool head_request = false;
@@ -749,7 +750,7 @@ struct engine_state
         std::string block;
         std::optional<std::uint64_t> content_length;
         http::priority_parameters priority;
-        bool end_stream = false, head_request = false, connect_request = false;
+        bool end_stream = false, head_request = false, connect_request = false, merge_cookies = false;
     } previous;
 
     std::string queued, input;
@@ -919,6 +920,7 @@ struct engine_state
     {
         using namespace http::multiplex_fields;
         bool regular = false;
+        bool saw_cookie = false;
         std::string_view host;
         std::array<std::string_view, hpack_name::pseudo.size()> values{};
         std::size_t position = 0;
@@ -986,7 +988,14 @@ struct engine_state
             {
                 return false;
             }
-            if (name == "priority")
+            // Only repeated Cookie fields need a second pass over the
+            // application's headers. The value was checked above.
+            if (name == "cookie")
+            {
+                state.merge_cookies = saw_cookie;
+                saw_cookie = true;
+            }
+            else if (name == "priority")
             {
                 requested_priority = http::parse_priority(value);
             }
@@ -1789,15 +1798,15 @@ private:
         {
             last_processed_stream = id;
         }
-        if (!deliver([&] { events_.on_headers_begin(id, state, kind, ended); }))
-        {
-            return;
-        }
-        if (!deliver([&] { events_.on_fields(id, state, fields, list_size); }))
-        {
-            return;
-        }
-        if (deliver([&] { events_.on_headers_end(id, state, kind, ended); }) && ended)
+        const auto delivered = deliver(
+            [&]
+            {
+                events_.on_headers_begin(id, state, kind, ended);
+                events_.on_fields(id, state, fields, list_size);
+                events_.on_headers_end(id, state, kind, ended);
+            }
+        );
+        if (delivered && ended)
         {
             state.remote_closed = true;
             if (state.local_closed)
@@ -1816,6 +1825,7 @@ private:
         if (cacheable && !previous.block.empty() && ended == previous.end_stream && previous.block == block)
         {
             state.received_head = true;
+            state.merge_cookies = previous.merge_cookies;
             state.head_request = previous.head_request;
             state.connect_request = previous.connect_request;
             state.content_length = previous.content_length;
@@ -1848,6 +1858,7 @@ private:
         {
             previous.block.assign(block);
             previous.end_stream = ended;
+            previous.merge_cookies = state.merge_cookies;
             previous.head_request = state.head_request;
             previous.connect_request = state.connect_request;
             previous.content_length = state.content_length;

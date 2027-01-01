@@ -2338,8 +2338,26 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                     const auto owned = std::string("\x86\x11\x07", 3) + "private" + std::string("\x84\x82", 2);
                     const auto extra =
                         owned + std::string("\x0f\x04\x03", 3) + "one" + std::string("\x0f\x04\x03", 3) + "two";
-                    const std::array<std::string_view, 8>
-                        blocks{rich, rich, host, host, late, basic_request, owned, extra};
+                    // Repeat a read-only field section, then switch to a single
+                    // cookie and a fully decoded section with a sensitive crumb.
+                    const auto single = basic_request + std::string("\x0f\x11\x03", 3) + "a=1";
+                    const auto pair =
+                        single + std::string("\x0f\x04\x03", 3) + "one" + std::string("\x0f\x11\x03", 3) + "b=2";
+                    const auto sensitive = pair + std::string("\x1f\x11\x03", 3) + "c=3";
+                    const std::array<std::string_view, 12> blocks{
+                        rich,
+                        rich,
+                        host,
+                        host,
+                        late,
+                        basic_request,
+                        owned,
+                        extra,
+                        pair,
+                        pair,
+                        single,
+                        sensitive
+                    };
                     unsigned id = 1;
                     for (const auto block : blocks)
                     {
@@ -2351,7 +2369,7 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                     co_await std::move(server);
                 }
             );
-            REQUIRE(requests.size() == 8);
+            REQUIRE(requests.size() == 12);
             for (std::size_t i = 0; i < 2; ++i)
             {
                 const auto& request = requests[i];
@@ -2390,6 +2408,17 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
             }
             CHECK(requests[7].headers[1].value == "one");
             CHECK(requests[7].headers[2].value == "two");
+            for (const auto i : {8U, 9U, 11U})
+            {
+                REQUIRE(requests[i].headers.size() == 3);
+                const auto& cookie = requests[i].headers[1];
+                CHECK(cookie.name == "cookie");
+                CHECK(cookie.value == (i == 11 ? "a=1; b=2; c=3" : "a=1; b=2"));
+                CHECK(cookie.never_index == (i == 11));
+                CHECK(requests[i].headers[2].value == "one");
+            }
+            REQUIRE(requests[10].headers.size() == 2);
+            CHECK(requests[10].headers[1].value == "a=1");
         }
     );
 }
