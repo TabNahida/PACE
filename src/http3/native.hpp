@@ -1419,7 +1419,8 @@ public:
             queue_head(id, frame, has_body);
             // Only reuse fully validated sections that cannot reference the dynamic table.
             // Do not retain sensitive, discarded or explicitly never-indexed fields.
-            if ((http::detail::cache_request_fields || extra) && (!extra || fields.size() == managed + extra->size())
+            if ((http::detail::cache_request_fields || (extra && http::detail::file_metadata_only(*extra)))
+                && (!extra || fields.size() == managed + extra->size())
                 && std::ranges::all_of(
                     fields,
                     [](const auto& field)

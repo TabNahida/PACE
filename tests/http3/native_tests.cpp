@@ -1102,6 +1102,11 @@ TEST_CASE("HTTP/3 reuses only matching static QPACK sections and rechecks late f
         submit(11, {{"set-cookie", "secret"}}, false);
         submit(12, {{"x-test", std::string(qpack::min_dynamic_value_size, 'x')}}, false);
     }
+    // A shared buffer may also hold application data. Its extra fields
+    // are not file metadata, even if they repeat exactly.
+    const pace::http::header_map custom{{"etag", "abc"}, {"x-note", "short"}};
+    submit(13, custom, false);
+    submit(13, custom, pace::http::detail::cache_request_fields);
     submit(42, file, false);
     submit(11, file, true);
     submit(42, file, true);

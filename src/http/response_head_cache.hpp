@@ -1,15 +1,42 @@
 #pragma once
 
+#include <pace/http/header_map.hpp>
+#include <pace/runtime/ascii.hpp>
 #include "runtime/idle_cache.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <utility>
 
 namespace pace::http::detail
 {
+// A shared body alone does not make application fields reusable file metadata.
+inline bool file_metadata_only(const header_map& supplied)
+{
+    static constexpr std::string_view metadata[]{
+        "etag",
+        "last-modified",
+        "accept-ranges",
+        "x-content-type-options",
+        "cache-control",
+        "content-encoding",
+        "vary"
+    };
+    return !supplied.empty()
+           && std::ranges::all_of(
+               supplied,
+               [](const auto& field)
+               {
+                   return !field.never_index
+                          && std::ranges::any_of(metadata, [&](auto name) { return ascii::iequals(field.name, name); });
+               }
+           );
+}
+
 // Shared bodies often alternate across streams. Length is only a hint:
 // callers still check every field and the compression state before reuse.
 // Bound the cost of collisions without retaining bodies or growing the table.

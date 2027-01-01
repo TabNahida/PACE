@@ -794,31 +794,6 @@ struct shared_head
         static thread_local http::detail::shared_head_cache<owner> heads;
         return heads.candidate(hint, [hint](const auto& entry) { return !entry || entry->hint == hint; });
     }
-
-    static bool metadata_only(const fields& supplied)
-    {
-        static constexpr std::string_view metadata[]{
-            "etag",
-            "last-modified",
-            "accept-ranges",
-            "x-content-type-options",
-            "cache-control",
-            "content-encoding",
-            "vary"
-        };
-        return !supplied.empty()
-               && std::ranges::all_of(
-                   supplied,
-                   [](const auto& field)
-                   {
-                       return !field.never_index
-                              && std::ranges::any_of(
-                                  metadata,
-                                  [&](auto name) { return ascii::iequals(field.name, name); }
-                              );
-                   }
-               );
-    }
 };
 
 // The stream table owns stable list nodes, including across index rebuilds.
@@ -1784,7 +1759,7 @@ struct session
             }
         }
         shared_head::owner* metadata = nullptr;
-        if (!hit && slot && length && !shared_head::metadata_only(result.headers))
+        if (!hit && slot && length && !http::detail::file_metadata_only(result.headers))
         {
             cacheable = http::detail::cache_request_fields;
         }
