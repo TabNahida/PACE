@@ -727,6 +727,50 @@ TEST_CASE("HTTP route hints remember only direct calls from an immutable router"
     CHECK(access::resolve(dynamic, req, scratch, &slot) == access::get(dynamic));
 }
 
+TEST_CASE("HTTP literal hints distinguish path boundaries, method and owning table")
+{
+    using h::detail::handler_access;
+    using h::detail::handler_base;
+    const auto make = [](const std::string& prefix)
+    {
+        h::router routes;
+        for (const auto* path : {"/a", "/ab", "/a/b"})
+        {
+            routes.get(path, [prefix, path](const h::request& req) { return h::text(prefix + path + req.target); });
+        }
+        routes.post("/a", [prefix](const h::request& req) { return h::text(prefix + "post" + req.body); });
+        return h::make_handler(std::move(routes));
+    };
+    const auto first = make("one");
+    const auto second = make("two");
+    handler_base::route_key key;
+    handler_base::route_hint hint{.exact = &key};
+    auto call = [&](const h::handler& root, std::string target, std::string method = "GET") -> std::string
+    {
+        h::request req{.method = std::move(method), .target = std::move(target), .body = "fresh"};
+        std::optional<h::response> reply;
+        const auto* selected = handler_access::resolve(root, req, reply, &hint);
+        if (reply)
+        {
+            return std::to_string(reply->status);
+        }
+        require(selected && selected->call_sync, "expected a synchronous callback");
+        return selected->call_sync(*selected, req).body;
+    };
+    CHECK(call(first, "/a") == "one/a/a");
+    CHECK(call(first, "/ab") == "one/ab/ab");
+    CHECK(call(first, "/a?q=1") == "one/a/a?q=1");
+    CHECK(call(first, "/ab?") == "one/ab/ab?");
+    CHECK(call(first, "/a/b") == "one/a/b/a/b");
+    CHECK(call(first, "/a/bc") == "404");
+    CHECK(call(first, "/") == "404");
+    CHECK(call(first, "/a?x", "POST") == "onepostfresh");
+    CHECK(call(first, "/a??x") == "one/a/a??x");
+    CHECK(call(second, "/ab") == "two/ab/ab");
+    CHECK(call(second, "/a?x", "POST") == "twopostfresh");
+    CHECK(call(first, "/a?x") == "one/a/a?x");
+}
+
 TEST_CASE("Synchronous buffered patterns preserve borrowed and saved request parameters")
 {
     using access = h::detail::handler_access;
@@ -875,6 +919,7 @@ TEST_CASE("streaming path lengths cover all sites and stay open to dynamic publi
     h::router exact;
     exact.get("/s", stream);
     exact.route("CONNECT", "/", stream);
+    CHECK_FALSE(selection::may_stream(selection::stream_lengths(plain), {.method = "GET", .target = "/plain"}));
     const auto lengths = selection::stream_lengths(plain) | selection::stream_lengths(exact);
     CHECK_FALSE(selection::may_stream(lengths, {.method = "GET", .target = "/plain"}));
     CHECK(selection::may_stream(lengths, {.method = "GET", .target = "/s?query"}));

@@ -55,7 +55,12 @@ public:
 
         [[nodiscard]] bool matches(const request& incoming) const noexcept
         {
-            return !incoming.matched_path && method == incoming.method && path == incoming.path();
+            // A literal route never contains '?'. Check its boundary before
+            // comparing the prefix, without scanning the target for a query.
+            const std::string_view target = incoming.target;
+            return !incoming.matched_path && method == incoming.method
+                   && (target.size() == path.size() || (target.size() > path.size() && target[path.size()] == '?'))
+                   && target.starts_with(path);
         }
     };
 
@@ -1337,9 +1342,9 @@ public:
 
     [[nodiscard]] static bool may_stream(std::uint64_t lengths, const request& incoming)
     {
-        if (lengths == router::all_lengths)
+        if (!lengths || lengths == router::all_lengths)
         {
-            return true;
+            return lengths != 0;
         }
         return (lengths & router::stream_bit(router::stream_path(incoming))) != 0;
     }
