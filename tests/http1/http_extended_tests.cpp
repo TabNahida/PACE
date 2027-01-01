@@ -2785,6 +2785,64 @@ TEST_CASE("TCP request/write deadlines and keep-alive timer cancellation")
     run_test(deadline_scenarios<pace::tcp::stream>);
 }
 
+TEST_CASE("HTTP/1 keeps independent deadlines after an earlier connection leaves")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using stream = pace::tcp::stream;
+            auto patient = start_admitted_server<stream>(io, 5s);
+            auto short_lived = start_admitted_server<stream>(io, 25ms);
+            auto waiting = start_admitted_server<stream>(io, 120ms);
+
+            // Arm the latest deadline first, then insert an earlier one.
+            auto kept = co_await admitted_connect<stream>(io, patient);
+            co_await kept.write_all(pace::as_bytes("GET /ok HTTP/1.1\r\nHo"));
+            auto first = co_await admitted_connect<stream>(io, short_lived);
+            co_await first.write_all(pace::as_bytes("GET /ok HTTP/1.1\r\n"));
+            std::vector<stream> stalled;
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                auto peer = co_await admitted_connect<stream>(io, waiting);
+                co_await peer.write_all(pace::as_bytes("GET /ok HTTP/1.1\r\n"));
+                stalled.push_back(std::move(peer));
+            }
+            // Remove the front and one interior entry. Their old wakeups
+            // must neither close the survivor nor lose another deadline.
+            first.close();
+            stalled[1].close();
+            std::array<char, 128> block{};
+            for (auto& peer : stalled)
+            {
+                if (!peer.is_open())
+                {
+                    continue;
+                }
+                bool closed = false;
+                try
+                {
+                    closed = co_await peer.read_some(pace::as_writable_bytes(block)) == 0;
+                }
+                catch (const std::system_error&)
+                {
+                    closed = true;
+                }
+                require(closed, "a stalled HTTP connection lost its deadline");
+            }
+            co_await kept.write_all(pace::as_bytes("st: localhost\r\nConnection: close\r\n\r\n"));
+            std::string reply;
+            while (const auto count = co_await kept.read_some(pace::as_writable_bytes(block)))
+            {
+                reply.append(block.data(), count);
+            }
+            require(
+                reply.starts_with("HTTP/1.1 200 ") && waiting.state->handled == 0,
+                "a departed connection changed another HTTP deadline"
+            );
+        }
+    );
+}
+
 TEST_CASE("TCP context stop cancels streamed response")
 {
     auto stopped = std::make_shared<producer_state>();

@@ -30,6 +30,7 @@
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
 #include "runtime/idle_cache.hpp"
+#include "runtime/indexed_timer_queue.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
@@ -2656,17 +2657,27 @@ task<void> read_response(
     }
 }
 
-// A deadline over one phase of a connection: receiving a head or a request, or writing a response. It owns one
-// runtime timer that is re-armed lazily: starting a later phase only records its end, and a timer that fires early
-// re-arms itself, so a fast keep-alive connection arms about one timer per timeout period instead of one per request.
-class phase_deadline
+// The same indexed queue also stores the reactor's sleeping tasks.
+struct phase_alarm
+{
+    std::chrono::steady_clock::time_point deadline{};
+    std::size_t heap_index = std::numeric_limits<std::size_t>::max();
+};
+
+// A phase deadline covers a head, request or response. Starting a later
+// phase need only update its end. A wakeup for an earlier phase then
+// schedules the new deadline without timing out the current request.
+class phase_deadline : private phase_alarm
 {
 public:
     phase_deadline() = default;
 
     template <class Transport>
     phase_deadline(Transport& stream, std::optional<std::chrono::milliseconds> duration)
+        : phase_deadline()
     {
+        // If the reactor stops between inserting this node and arming its
+        // callback, construction must unwind through detach().
         start(stream, duration);
     }
 
@@ -2701,16 +2712,19 @@ public:
         end_ = duration >= std::chrono::duration_cast<std::chrono::milliseconds>(room)
                    ? std::chrono::steady_clock::time_point::max()
                    : now + duration;
-        io_ = &stream.context();
         if (duration.count() <= 0)
         {
-            resume();
-            return;
+            check();
         }
-        // A positive duration has not run out at `now`.
         active_ = true;
-        if (!armed_ || armed_at_ > end_)
+        if (!armed() || deadline > end_)
         {
+            // A session stays on its reactor. An idle TCP handoff starts
+            // a fresh session after this one has been destroyed.
+            if (!timers_)
+            {
+                timers_ = queue::of(stream.context());
+            }
             arm(end_);
         }
     }
@@ -2728,7 +2742,7 @@ public:
         }
         check();
         active_ = true;
-        if (!armed_ || armed_at_ > end_)
+        if (!armed() || deadline > end_)
         {
             arm(end_);
         }
@@ -2736,7 +2750,11 @@ public:
 
     phase_deadline(const phase_deadline&) = delete;
     phase_deadline& operator=(const phase_deadline&) = delete;
-    ~phase_deadline() = default;
+
+    ~phase_deadline()
+    {
+        detach();
+    }
 
     [[nodiscard]] bool expired() const noexcept
     {
@@ -2747,7 +2765,7 @@ public:
     // timer only if we would not add one solely to monitor this write.
     [[nodiscard]] bool can_watch_write(std::optional<std::chrono::milliseconds> limit) const noexcept
     {
-        return !limit || armed_;
+        return !limit || armed();
     }
 
     void finish_write()
@@ -2771,16 +2789,104 @@ public:
     }
 
 private:
-    void arm(std::chrono::steady_clock::time_point when)
+    using time_point = std::chrono::steady_clock::time_point;
+    using heap = pace::detail::indexed_timer_queue<phase_deadline>;
+    friend heap;
+
+    // Each context arms a single callback for the earliest HTTP/1 phase.
+    // Handling one entry per callback preserves the reactor's limit on
+    // the number of deadlines dispatched per turn.
+    struct queue
     {
-        armed_ = true;
-        armed_at_ = when;
-        timer_ = io_->call_at(when, [this] { fire(); });
+        explicit queue(io_context& context) noexcept
+            : io(context)
+        {
+        }
+
+        static std::shared_ptr<queue> of(io_context& io)
+        {
+            static const std::shared_ptr<const int> key = std::make_shared<int>(0);
+            return std::static_pointer_cast<queue>(io.local_state(key, [&io] { return std::make_shared<queue>(io); }));
+        }
+
+        void schedule()
+        {
+            const auto earliest = entries.top()->deadline;
+            if (!scheduled || earliest < armed_at)
+            {
+                timer = io.call_at(earliest, [this] { dispatch(); });
+                armed_at = earliest;
+                scheduled = true;
+            }
+        }
+
+        void dispatch()
+        {
+            // Removing the previous front may leave an earlier wakeup.
+            // Recheck the exact time before taking the new front.
+            scheduled = false;
+            auto* due = entries.top();
+            if (due->deadline > armed_at)
+            {
+                schedule();
+                return;
+            }
+            entries.pop();
+            if (!entries.empty())
+            {
+                schedule();
+            }
+            else
+            {
+                release_idle();
+            }
+            // Closing a transport may remove this or other sessions.
+            due->fire();
+        }
+
+        void release_idle() noexcept
+        {
+            if (entries.heap.capacity() > 256)
+            {
+                entries = {};
+            }
+        }
+
+        io_context& io;
+        heap entries;
+        io_context::timer_handle timer;
+        time_point armed_at{};
+        bool scheduled = false;
+    };
+
+    bool armed() const noexcept
+    {
+        return heap_index != std::numeric_limits<std::size_t>::max();
+    }
+
+    void detach() noexcept
+    {
+        if (armed() && timers_->entries.erase(this) && timers_->entries.empty())
+        {
+            timers_->timer.cancel();
+            timers_->scheduled = false;
+            timers_->release_idle();
+        }
+    }
+
+    void arm(time_point when)
+    {
+        if (armed())
+        {
+            (void)timers_->entries.erase(this);
+        }
+        deadline = when;
+        timers_->entries.push(this);
+        timers_->schedule();
     }
 
     void fire()
     {
-        armed_ = false;
         if (!active_ || !close_)
         {
             return;
@@ -2806,10 +2912,9 @@ private:
     void (*close_)(void*) = nullptr;
     void* target_ = nullptr;
     cancellation_source* stop_ = nullptr;
-    io_context* io_ = nullptr;
-    std::chrono::steady_clock::time_point end_{}, armed_at_{};
-    bool active_ = false, armed_ = false, expired_ = false;
-    io_context::timer_handle timer_;
+    time_point end_{};
+    bool active_ = false, expired_ = false;
+    std::shared_ptr<queue> timers_;
 };
 
 class send_stall;

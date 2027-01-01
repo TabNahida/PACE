@@ -4,6 +4,7 @@
 #include <pace/runtime/io_context.hpp>
 #include "runtime/active_context.hpp"
 #include "runtime/descriptor_map.hpp"
+#include "runtime/indexed_timer_queue.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/profiling.hpp"
 #include "runtime/reactor_allocator.hpp"
@@ -533,91 +534,7 @@ struct io_context::implementation
     // The slot token of each descriptor with a record; 0 for none (a token's generation is never 0).
     descriptor_map<std::uint64_t> tokens;
 
-    // Cancellation can remove any sleeper, including thousands at once. Keep
-    // its slot in the coroutine frame to avoid a scan and heap rebuild.
-    struct timer_queue
-    {
-        std::vector<timer_awaiter*> heap;
-
-        bool empty() const noexcept
-        {
-            return heap.empty();
-        }
-
-        timer_awaiter* top() const noexcept
-        {
-            return heap.front();
-        }
-
-        void place(std::size_t slot, timer_awaiter* timer) noexcept
-        {
-            heap[slot] = timer;
-            timer->heap_index = slot;
-        }
-
-        void sift_up(std::size_t slot, timer_awaiter* timer) noexcept
-        {
-            while (slot)
-            {
-                const auto parent = (slot - 1) / 2;
-                if (heap[parent]->deadline <= timer->deadline)
-                {
-                    break;
-                }
-                place(slot, heap[parent]);
-                slot = parent;
-            }
-            place(slot, timer);
-        }
-
-        void push(timer_awaiter* timer)
-        {
-            heap.push_back(timer);
-            sift_up(heap.size() - 1, timer);
-        }
-
-        bool erase(timer_awaiter* timer) noexcept
-        {
-            auto slot = timer->heap_index;
-            if (slot >= heap.size() || heap[slot] != timer)
-            {
-                return false;
-            }
-            auto* last = heap.back();
-            heap.pop_back();
-            timer->heap_index = static_cast<std::size_t>(-1);
-            if (slot == heap.size())
-            {
-                return true;
-            }
-            if (slot && last->deadline < heap[(slot - 1) / 2]->deadline)
-            {
-                sift_up(slot, last);
-                return true;
-            }
-            while (slot < heap.size() / 2)
-            {
-                auto child = 2 * slot + 1;
-                if (child + 1 < heap.size() && heap[child + 1]->deadline < heap[child]->deadline)
-                {
-                    ++child;
-                }
-                if (last->deadline <= heap[child]->deadline)
-                {
-                    break;
-                }
-                place(slot, heap[child]);
-                slot = child;
-            }
-            place(slot, last);
-            return true;
-        }
-
-        void pop() noexcept
-        {
-            erase(top());
-        }
-    } timers;
+    detail::indexed_timer_queue<timer_awaiter> timers;
 
     std::shared_ptr<callback_timers> callbacks;
 
