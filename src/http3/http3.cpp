@@ -2151,7 +2151,7 @@ struct session
         blocked_outputs.resize(waiting);
     }
 
-    void finish_output(transport_map::iterator it)
+    void finish_output(transport_map::iterator it, std::size_t written, std::size_t body)
     {
         auto& [id, transport] = *it;
         transport.write_fin = true;
@@ -2169,7 +2169,7 @@ struct session
             if (const auto owner = streams.find(id); owner != streams.end() && owner->second.can_release_response())
             {
                 // QUIC copied or pinned the body. Drop the wire views before their backing storage.
-                engine.close(id, wire::no_error);
+                engine.close_buffered(id, body);
                 if (dispatch)
                 {
                     auto& request = owner->second.server().request;
@@ -2186,6 +2186,7 @@ struct session
                 return;
             }
         }
+        engine.advance(id, written);
         engine.block(id, true);
     }
 
@@ -2276,17 +2277,16 @@ struct session
                     }
                 }
             }
-            engine.advance(output.id, written);
-            progress = progress || written != 0;
             if (all && output.fin)
             {
-                finish_output(it);
+                finish_output(it, written, body.size());
                 progress = true;
+                continue;
             }
-            else if (
-                !written
-                || (partial_body && driver::retry_status(transport.stream) == driver::write_retry::queue_limited)
-            )
+            engine.advance(output.id, written);
+            progress = progress || written != 0;
+            if (!written
+                || (partial_body && driver::retry_status(transport.stream) == driver::write_retry::queue_limited))
             {
                 // A short immutable write can fill the local send buffer.
                 // Skip the empty retry, but let QUIC report a new peer limit.

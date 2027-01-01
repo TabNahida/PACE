@@ -311,6 +311,17 @@ struct output_stream
     bool large_frames = false;
     // Further 16 KiB service slices covered by the current DATA header.
     std::uint8_t continuations = 0;
+
+    output offer(stream_id id) const
+    {
+        const auto count = body_slice_remaining;
+        return {
+            {framing.bytes().substr(offset), body.substr(0, count)},
+            id,
+            fin && count == body.size(),
+            count ? backing : nullptr,
+        };
+    }
 };
 
 // Both halves have the same lifetime. The scheduler may hold a pointer until close removes the stream.
@@ -1200,11 +1211,48 @@ struct engine_state
         }
     }
 
+    void charge_body(stream_id id, wire_stream& stream, std::size_t body)
+    {
+        stream.output.last_service = ++clock;
+        if (body > detail::fair_interval)
+        {
+            // Extra full turns were only joined from an aligned boundary
+            // with no competing stream. A short write may stop in any turn.
+            fair_at = sent_body_bytes + (body - 1) / detail::fair_interval * detail::fair_interval;
+        }
+        else if (sent_body_bytes - fair_at >= detail::fair_interval)
+        {
+            fair_at = sent_body_bytes;
+        }
+        sent_body_bytes += body;
+        if (stream.has_input)
+        {
+            const auto urgency = stream.input.priority.urgency;
+            last_incremental[urgency] = id;
+        }
+    }
+
     void close(stream_id id, std::uint64_t code)
+    {
+        retire(id, code, 0);
+    }
+
+    // QUIC accepted the complete buffered reply, including FIN. No sender
+    // will resume this stream, but the last body bytes still use a fair turn.
+    void close_buffered(stream_id id, std::size_t final_body)
+    {
+        retire(id, no_error, final_body);
+    }
+
+    void retire(stream_id id, std::uint64_t code, std::size_t final_body)
     {
         auto removed = in_order && first_ready->first == id ? first_ready : streams.find(id);
         if (removed != streams.end())
         {
+            if (final_body)
+            {
+                charge_body(id, removed->second, final_body);
+            }
             auto& input = removed->second.input;
             unschedule(id, input);
             if (input.blocked_prefix)
@@ -1289,6 +1337,7 @@ public:
     using engine_state::block;
     using engine_state::blocked_input;
     using engine_state::close;
+    using engine_state::close_buffered;
     using engine_state::control_pending;
     using engine_state::datagrams;
     using engine_state::enable_webtransport;
@@ -1508,12 +1557,15 @@ public:
 
     output write()
     {
-        for (const auto id : local)
+        if (control_pending())
         {
-            auto* bytes = control_buffer(id);
-            if (bytes && !bytes->empty() && !streams[id].send().blocked)
+            for (const auto id : local)
             {
-                return {{*bytes}, id, false};
+                auto* bytes = control_buffer(id);
+                if (bytes && !bytes->empty() && !streams[id].send().blocked)
+                {
+                    return {{*bytes}, id, false};
+                }
             }
         }
         while (true)
@@ -1524,6 +1576,13 @@ public:
                 return {};
             }
             auto& item = selected->output;
+            // A buffered DATA slice is already framed. A short write must
+            // present exactly its remaining prefix and body on the next turn.
+            if (item.body_slice_remaining)
+            {
+                item.head_pending = false;
+                return item.offer(id);
+            }
             try
             {
                 if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
@@ -1542,7 +1601,7 @@ public:
                     unschedule(id, selected->input);
                     continue;
                 }
-                if (!item.body.empty() && !item.body_slice_remaining)
+                if (!item.body.empty())
                 {
                     auto limit = detail::data_chunk_size;
                     if (item.large_frames && !selected->input.priority.incremental
@@ -1586,13 +1645,7 @@ public:
                 {
                     continue;
                 }
-                const auto count = item.body_slice_remaining;
-                return {
-                    {item.framing.bytes().substr(item.offset), item.body.substr(0, count)},
-                    id,
-                    item.fin && count == item.body.size(),
-                    count ? item.backing : nullptr
-                };
+                return item.offer(id);
             }
             catch (const stream_error& error)
             {
@@ -1689,23 +1742,7 @@ public:
         item.body_slice_remaining -= body;
         if (body)
         {
-            item.last_service = ++clock;
-            if (body > detail::fair_interval)
-            {
-                // Extra full turns were only joined from an aligned boundary
-                // with no competing stream. A short write may stop in any turn.
-                fair_at = sent_body_bytes + (body - 1) / detail::fair_interval * detail::fair_interval;
-            }
-            else if (sent_body_bytes - fair_at >= detail::fair_interval)
-            {
-                fair_at = sent_body_bytes;
-            }
-            sent_body_bytes += body;
-            if (stream.has_input)
-            {
-                const auto urgency = stream.input.priority.urgency;
-                last_incremental[urgency] = id;
-            }
+            charge_body(id, stream, body);
             if (item.notify)
             {
                 events_.on_output_consumed(id, body);

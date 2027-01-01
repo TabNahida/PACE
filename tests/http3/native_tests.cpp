@@ -1672,6 +1672,107 @@ TEST_CASE("HTTP/3 larger buffered DATA frames preserve partial writes and the ne
     CHECK(conn.write().id == 4);
 }
 
+TEST_CASE("HTTP/3 credits the last buffered DATA slice before choosing a fairness turn")
+{
+    events calls;
+    const std::string body(std::size_t{64} * 1024, 'a');
+    calls.body = body;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    (void)conn.read(2, hex("000400"), false);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4, 8})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+    const auto update = [&](stream_id id, std::string_view value)
+    {
+        std::string bytes;
+        write_varint(bytes, id);
+        bytes.append(value);
+        (void)conn.read(2, frame(0xf0700, bytes), false);
+    };
+
+    SUBCASE("the final byte after a short write starts a new fairness turn")
+    {
+        update(0, "u=7");
+        update(4, "u=0");
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const auto part = conn.write();
+            REQUIRE(part.id == 4);
+            REQUIRE(part.chunks[1].size() == 16 * 1024);
+            REQUIRE(part.fin == (i == 3));
+            conn.advance(part.id, part.chunks[0].size() + part.chunks[1].size() - (i == 3 ? 1 : 0));
+        }
+        const auto final = conn.write();
+        REQUIRE(final.id == 4);
+        REQUIRE(final.fin);
+        CHECK(final.chunks[0].empty());
+        REQUIRE(final.chunks[1] == "a");
+        conn.close_buffered(final.id, final.chunks[1].size());
+        const auto next = conn.write();
+        REQUIRE(next.id == 0);
+        conn.advance(0, next.chunks[0].size() + 1);
+        CHECK(conn.write().id == 8);
+    }
+
+    SUBCASE("finishing an incremental response keeps the rotation cursor")
+    {
+        calls.body = "reply";
+        for (const auto id : {0, 4, 8})
+        {
+            update(id, "u=1, i");
+        }
+        conn.block(0, true);
+        const auto first = conn.write();
+        REQUIRE(first.id == 4);
+        REQUIRE(first.fin);
+        REQUIRE(first.chunks[1] == "reply");
+        conn.close_buffered(first.id, first.chunks[1].size());
+        conn.block(0, false);
+        CHECK(conn.write().id == 8);
+    }
+}
+
+TEST_CASE("HTTP/3 buffered slices still yield to control output and resume at the exact cursor")
+{
+    events calls;
+    calls.body = "abcdef";
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    conn.submit(0, {{":status", "200"}}, true);
+    const auto first = conn.write();
+    REQUIRE(first.id == 0);
+    REQUIRE(first.fin);
+    REQUIRE(first.chunks[0].size() > 1);
+    const auto prefix = std::string(first.chunks[0].substr(1));
+    conn.advance(0, 1);
+    conn.submit_goaway(4);
+    const auto control = conn.write();
+    REQUIRE(control.id == 3);
+    conn.advance(3, control.chunks[0].size());
+    const auto rest = conn.write();
+    CHECK(rest.id == 0);
+    CHECK(rest.chunks[0] == prefix);
+    CHECK(rest.chunks[1] == "abcdef");
+    conn.advance(0, prefix.size() + 2);
+    conn.block(0, true);
+    CHECK(conn.write().id < 0);
+    conn.block(0, false);
+    const auto end = conn.write();
+    REQUIRE(end.id == 0);
+    REQUIRE(end.fin);
+    CHECK(end.chunks[0].empty());
+    CHECK(end.chunks[1] == "cdef");
+    conn.close_buffered(end.id, end.chunks[1].size());
+    CHECK_FALSE(conn.has_scheduled_output());
+    CHECK(conn.write().id < 0);
+}
+
 TEST_CASE("HTTP/3 priority updates reserve a turn for waiting lower-priority streams")
 {
     events calls;
