@@ -20,6 +20,8 @@
 #include "tls/protocol_driver.hpp"
 #endif
 #ifdef PACE_HAS_HTTP2
+#include "http/field_scan.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http2/native.hpp"
 
 #include <algorithm>
@@ -573,21 +575,7 @@ void wake_driver(io_context& io, Driver& driver)
 
 bool valid_value(std::string_view value)
 {
-    return std::all_of(value.begin(), value.end(), [](unsigned char c) { return c == '\t' || (c >= 32 && c != 127); });
-}
-
-bool valid_name(std::string_view value)
-{
-    return !value.empty()
-           && std::all_of(
-               value.begin(),
-               value.end(),
-               [](unsigned char c)
-               {
-                   return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-                          || std::string_view("!#$%&'*+-.^_`|~").find(static_cast<char>(c)) != std::string_view::npos;
-               }
-           );
+    return http::field_scan::valid_value(value);
 }
 
 bool forbidden(std::string_view name)
@@ -605,9 +593,18 @@ enum class field_kind
     trailer
 };
 
-void validate_outbound_field(std::string_view name, std::string_view value, field_kind kind)
+void normalize_outbound_field(std::string& name, std::string_view value, field_kind kind)
 {
-    if (!valid_name(name) || !valid_value(value) || forbidden(name)
+    // Validate each name while folding it into the HTTP/2 wire spelling.
+    for (auto& c : name)
+    {
+        c = ascii::to_lower(c);
+        if (!http::multiplex_fields::field_characters[static_cast<unsigned char>(c)])
+        {
+            throw std::invalid_argument("invalid HTTP/2 header");
+        }
+    }
+    if (name.empty() || !valid_value(value) || forbidden(name)
         || (name == "te" && (kind != field_kind::request || !ascii::iequals(value, "trailers")))
         || (kind == field_kind::trailer && (name == "content-length" || name == "host")))
     {
@@ -640,8 +637,8 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
     bool dated = false;
     for (const auto& item : source)
     {
-        auto name = ascii::to_lower(item.name);
-        validate_outbound_field(name, item.value, kind);
+        auto name = item.name;
+        normalize_outbound_field(name, item.value, kind);
         // The caller sends these itself; a response's Content-Type field replaces response::content_type there.
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
         {
@@ -705,13 +702,10 @@ void take_trailers(fields& target, fields& source, const limits& bounds, const f
     check_combined_headers(headers, source, bounds);
     for (auto& field : source)
     {
-        for (auto& c : field.name)
-        {
-            c = ascii::to_lower(c);
-        }
-        validate_outbound_field(field.name, field.value, field_kind::trailer);
+        normalize_outbound_field(field.name, field.value, field_kind::trailer);
     }
-    target = std::exchange(source, {});
+    target = std::move(source);
+    source = {};
 }
 
 struct request_fields
@@ -1617,9 +1611,10 @@ struct session
         const bool connect = request.method == "CONNECT";
         const bool extended = connect && !request.connect_protocol.empty();
         const bool classic = connect && !extended;
-        if (request.method.empty() || !valid_name(ascii::to_lower(request.method))
+        if (!http::multiplex_fields::valid_token(request.method)
             || (connect
-                && (!flow || flow->declared || (extended && !valid_name(ascii::to_lower(request.connect_protocol)))))
+                && (!flow || flow->declared
+                    || (extended && !http::multiplex_fields::valid_token(request.connect_protocol))))
             || (!connect && !request.connect_protocol.empty())
             || (classic && !http::http_url::valid_connect_authority(authority))
             || (!classic
