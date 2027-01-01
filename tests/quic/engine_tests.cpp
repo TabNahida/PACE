@@ -1510,7 +1510,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
     using pace::crypto::direction;
     for (auto suite : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
     {
-        const buffer cid(12, std::byte{0x28});
+        constexpr std::array<std::size_t, 4> cid_lengths{0, 7, 12, 20};
         const buffer secret(suite == cipher::aes_256_gcm ? 48 : 32, std::byte{0x34});
         const buffer next_secret(secret.size(), std::byte{0x72});
         const buffer body(1427, std::byte{0x67});
@@ -1522,6 +1522,8 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
             protection seal(v1, suite, direction::encrypt, key, key);
             for (unsigned i = 0; i < 9; ++i)
             {
+                // Vary the packet-number offset within one batch, including unaligned headers.
+                const buffer cid(cid_lengths[i % cid_lengths.size()], std::byte{0x28});
                 const auto number = 0x123456789ULL + i + generation * 9;
                 const auto flags = static_cast<std::byte>((generation * 4) | ((i % 2) << 6));
                 auto header = prefix(kind::application, v1, cid, {});

@@ -712,29 +712,38 @@ std::size_t local_port::complete_application_prefix(std::size_t count)
 void local_port::protect_front(std::size_t offset)
 {
     constexpr std::size_t max_headers = 64;
+    // The queue is stable until the provider returns. Gather the matching
+    // slots with the samples to avoid a second traversal of the transmit pages.
     std::array<std::array<std::byte, 16>, max_headers> samples{};
+    std::array<outgoing_packet*, max_headers> slots{};
     const auto& key = packets[offset].route->header_key;
     std::size_t count = 0;
     while (offset + count < packets.size() && count < samples.size())
     {
-        const auto& packet = packets[offset + count];
+        auto& packet = packets[offset + count];
         if (!packet.number_offset || packet.route->header_key != key)
         {
             break;
         }
+        slots[count] = &packet;
         std::ranges::copy(packet.payload().subspan(packet.number_offset + 4).first<16>(), samples[count++].begin());
     }
     crypto::packet_cipher::masks(*key, std::span(samples).first(count));
     for (std::size_t i = 0; i < count; ++i)
     {
-        auto& packet = packets[offset + i];
+        auto& packet = *slots[i];
         auto data = packet.region.empty() ? std::span(packet.data) : packet.region;
         const auto& mask = samples[i];
         data[0] ^= mask[0] & std::byte{31};
-        for (std::size_t j = 0; j < 4; ++j)
-        {
-            data[packet.number_offset + j] ^= mask[1 + j];
-        }
+        // The packet number is four unaligned wire bytes. Both words are
+        // native-endian, so XOR applies the original mask byte for byte.
+        auto* number = data.data() + packet.number_offset;
+        std::uint32_t value{};
+        std::uint32_t bits{};
+        std::memcpy(&value, number, sizeof(value));
+        std::memcpy(&bits, mask.data() + 1, sizeof(bits));
+        value ^= bits;
+        std::memcpy(number, &value, sizeof(value));
         packet.number_offset = 0;
     }
 }
