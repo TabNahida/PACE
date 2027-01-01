@@ -196,6 +196,34 @@ bool receive_window::release_credit(std::uint64_t blocked_limit)
     return true;
 }
 
+bool connection_state::yield_stream_credit()
+{
+    const auto previous_limit = std::exchange(credit_turn_limit, 0);
+    const auto& app = space(kind::application);
+    if (peer_opened[0] >= previous_limit || incoming.empty() || app.pending.size() != 1 || !confirmed || closing
+        || candidate || !paths.empty() || pending_pto || output_blocked || send_retry_at != never
+        || app.ack_at == never)
+    {
+        return false;
+    }
+    const auto& frame = *app.pending.front();
+    if (frame.done || frame.transmitted() || frame.shared_payload || frame.data.empty()
+        || frame.data.front() != std::byte{wire::max_streams_frame::first})
+    {
+        return false;
+    }
+    const auto time = now();
+    if (app.ack_at <= time || expiry <= time || pmtu.due <= time)
+    {
+        return false;
+    }
+    // The IO host drains posts before the stream continuations they woke.
+    // Let one batch of those continuations run before sending this grant.
+    // Repost even if the application never accepts or answers the stream.
+    schedule();
+    return queued;
+}
+
 void connection_state::advertise_stream_credit(bool uni, bool blocked)
 {
     auto& limit = uni ? local.max_uni : local.max_bidi;
@@ -218,7 +246,11 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
         wire::max_streams_frame{next, uni}.write(data);
         if (!replace)
         {
+            // Only a fresh grant with unused bidirectional slots may yield.
+            // Never hold a blocked peer or delay an existing flight.
+            const bool offer = !uni && !blocked && limit > peer_opened[0] && pending.empty() && !queued;
             enqueue(kind::application, std::move(fresh));
+            credit_turn_limit = offer && queued ? limit : 0;
         }
         limit = next;
         released = 0;

@@ -2163,6 +2163,9 @@ struct connection_state
     // Highest stream count used by the peer and closed slots awaiting a MAX_STREAMS update, by direction.
     std::array<std::uint64_t, 2> peer_opened{}, released_slots{};
     void advertise_stream_credit(bool uni, bool blocked = false);
+    // A fresh grant may wait one dispatch turn only while the previous limit still has spare slots.
+    std::uint64_t credit_turn_limit{};
+    bool yield_stream_credit();
     std::array<std::map<std::uint64_t, std::uint64_t>, 4> closed_streams;
     std::uint64_t buffered_send{};
 
@@ -2277,6 +2280,10 @@ struct connection_state
         {
             try
             {
+                if (credit_turn_limit && yield_stream_credit())
+                {
+                    return;
+                }
                 assemble();
                 notify();
             }

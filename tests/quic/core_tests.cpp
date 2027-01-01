@@ -4171,6 +4171,79 @@ TEST_CASE("QUIC recycles private queue storage without retaining unsent STREAM f
     CHECK(backlog::storage::retained() == 0);
 }
 
+TEST_CASE("QUIC offers spare MAX_STREAMS credit one dispatch turn to join a response")
+{
+    pair test(37, {.initial_max_streams_bidi = 8});
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& c = *test.server;
+    auto& app = c.space(kind::application);
+
+    // Retire one earlier stream. The next open reaches half the limit.
+    const auto previous = c.stream_for(0, true);
+    previous->final_size = 0;
+    previous->finish = previous->fin_acked = true;
+    c.release(*previous);
+    REQUIRE(app.pending.empty());
+    const auto limit = c.local.max_bidi;
+    const auto request = [&](std::uint64_t ordinal)
+    {
+        c.receive_stream(ordinal * 4, 0, pace::as_bytes("ready"), true, {}, false);
+        REQUIRE(c.incoming.size() == 1);
+        REQUIRE(c.local.max_bidi == limit + 1);
+        REQUIRE(app.pending.size() == 1);
+        REQUIRE(c.queued);
+        app.ack_at = c.now() + 20ms;
+    };
+    unsigned flushes = 0;
+    const auto run = [&] { c.run_scheduled([&] { ++flushes; }); };
+    SUBCASE("a peer using its last slot gets credit immediately")
+    {
+        request(7);
+    }
+    SUBCASE("a peer with spare slots")
+    {
+        request(3);
+        SUBCASE("an immediate ACK cannot wait")
+        {
+            app.ack_at = c.now();
+        }
+        SUBCASE("another open used the last previously advertised slot before dispatch")
+        {
+            c.receive_stream((limit - 1) * 4, 0, pace::as_bytes("last"), true, {}, false);
+        }
+        SUBCASE("an explicit blocked notice cannot wait")
+        {
+            auto payload = wire::encode(wire::streams_blocked_frame{limit, false});
+            c.frames<false>(kind::application, {std::move(payload), app.expected(), 0}, 64, {c.primary_port(), c.peer});
+            app.ack_at = c.now() + 20ms;
+        }
+        SUBCASE("an existing response goes out on the first turn")
+        {
+            c.send_stream(c.incoming.front(), pace::as_bytes("reply"), true);
+        }
+        SUBCASE("a waiting application can add its response without another flight")
+        {
+            run();
+            CHECK(flushes == 0);
+            REQUIRE(c.queued);
+            auto stream = accept_stream(test.server);
+            REQUIRE(stream);
+            c.send_stream(stream->data, pace::as_bytes("reply"), true);
+            REQUIRE(app.pending.size() == 2);
+        }
+        SUBCASE("an absent application cannot defer the grant again")
+        {
+            run();
+            CHECK(flushes == 0);
+            REQUIRE(c.queued);
+        }
+    }
+    run();
+    CHECK(flushes == 1);
+    CHECK_FALSE(c.queued);
+}
+
 TEST_CASE("QUIC stream credit leaves a retained STREAM prefix resembling MAX_STREAMS intact")
 {
     pair test;

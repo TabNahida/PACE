@@ -388,6 +388,7 @@ void connection_state::on_frame(frame_context&, const wire::streams_blocked_fram
     {
         throw wire::error(7, "excessive STREAMS_BLOCKED");
     }
+    credit_turn_limit = 0;
     if (frame.limit == (frame.unidirectional ? local.max_uni : local.max_bidi))
     {
         advertise_stream_credit(frame.unidirectional, true);
