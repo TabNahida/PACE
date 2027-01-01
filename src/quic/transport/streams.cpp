@@ -21,12 +21,6 @@ driver::signal_watch driver::watch_signals(const stream& handle) noexcept
     return {handle.state_->data.get()};
 }
 
-bool driver::signal_watch::quiet(const stream_buffer& s) noexcept
-{
-    const auto signals = end_signals(s);
-    return !signals.reset_or_stop && !signals.write_fin_acked;
-}
-
 driver::input_status driver::inspect_signals(const stream& handle) noexcept
 {
     return end_signals(*handle.state_->data);

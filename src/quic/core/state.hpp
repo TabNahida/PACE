@@ -5,6 +5,7 @@
 #include "quic/core/qlog.hpp"
 #include "quic/core/sent_history.hpp"
 #include "quic/core/stream_chunk.hpp"
+#include "quic/core/stream_signals.hpp"
 #include "quic/native/frames.hpp"
 
 #include <algorithm>
@@ -351,7 +352,7 @@ private:
     void consume_prefix(std::size_t length);
 };
 
-struct stream_buffer
+struct stream_buffer : stream_end_flags
 {
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
     assembler fragments;
@@ -397,8 +398,7 @@ struct stream_buffer
     // Set from the configuration as the stream opens.
     receive_window window{std::uint64_t{256} * 1024, std::uint64_t{256} * 1024};
     std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
-    bool finish{}, fin_acked{}, reset{}, send_reset{}, receive_reset{}, read_stopped{}, early{}, released{},
-        announced{};
+    bool finish{}, reset{}, read_stopped{}, early{}, released{}, announced{};
     // Released without ending it (driver::park): no RESET_STREAM or STOP_SENDING, later input is discarded.
     bool parked{};
 };

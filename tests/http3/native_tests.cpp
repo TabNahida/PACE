@@ -156,6 +156,25 @@ std::string drain(engine<Handler>& connection, stream_id id)
 }
 } // namespace
 
+TEST_CASE("HTTP/3 completed input stays quiet only while all end signals are clear")
+{
+    using pace::quic::detail::driver;
+    pace::quic::detail::stream_end_flags flags;
+    const driver::signal_watch watch{&flags};
+    CHECK(watch.quiet());
+    for (unsigned mask = 0; mask < 8; ++mask)
+    {
+        flags.fin_acked = (mask & 1) != 0;
+        flags.send_reset = (mask & 2) != 0;
+        flags.receive_reset = (mask & 4) != 0;
+        CHECK(watch.quiet() == (mask == 0));
+        flags.fin_acked = true;
+        CHECK_FALSE(watch.quiet());
+        CHECK(flags.send_reset == ((mask & 2) != 0));
+        CHECK(flags.receive_reset == ((mask & 4) != 0));
+    }
+}
+
 TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing for input")
 {
     using pace::quic::detail::driver;
@@ -216,7 +235,13 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             CHECK(driver::inspect_input(receive).readable);
             const auto receive_end = driver::watch_signals(receive);
             CHECK(receive_end.quiet());
+            // A local reset wakes the conservative scan, without becoming
+            // a RESET_STREAM or STOP_SENDING from the peer.
+            const auto sender_end = driver::watch_signals(send);
+            CHECK(sender_end.quiet());
             send.reset(request_cancelled);
+            CHECK_FALSE(sender_end.quiet());
+            CHECK_FALSE(driver::inspect_signals(send).reset_or_stop);
             while (!driver::peer_reset(receive))
             {
                 co_await driver::wait_events(receive);

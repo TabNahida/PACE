@@ -1,11 +1,10 @@
 #pragma once
 #include <pace/quic/connection.hpp>
 #include "quic/core/stream_chunk.hpp"
+#include "quic/core/stream_signals.hpp"
 
 namespace pace::quic::detail
 {
-struct stream_buffer;
-
 // Internal transport operations for multiplexed application protocols.
 struct driver
 {
@@ -98,15 +97,12 @@ struct driver
     // attached. A missing view must always fall back to inspecting the stream.
     struct signal_watch
     {
-        const stream_buffer* data = nullptr;
+        const stream_end_flags* data = nullptr;
 
         bool quiet() const noexcept
         {
-            return data && quiet(*data);
+            return data && !data->fin_acked && !data->send_reset && !data->receive_reset;
         }
-
-    private:
-        static bool quiet(const stream_buffer&) noexcept;
     };
 
     static signal_watch watch_signals(const stream&) noexcept;
