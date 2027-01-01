@@ -2,6 +2,69 @@
 
 ## Unreleased
 
+## 1.5.0-beta.1 — 2027-01-01
+
+The first 1.5 beta adds a build option for independent HTTP message processing and
+changes how the servers schedule replies, retain buffers and report errors.
+**Rebuild PACE and all consumers together**, including applications built with alpha.2.
+See the [migration guide](docs/migration/1.4-to-1.5.md) and its
+[Chinese translation](docs/migration/1.4-to-1.5.zh.md).
+
+### HTTP and gateways
+
+- Add the [`--http_request_cache` build option](docs/reference/build-options.md). The default
+  of `y` keeps field reuse enabled. With `n`, parse each HTTP/1 request and decode each HTTP/2
+  and HTTP/3 field section independently. Generate lengths and framing for each reply.
+  HPACK and QPACK tables, constant fields, Date, scratch buffers, route hints and static file
+  data and metadata remain reusable.
+- Read complete HTTP/1 pipelines from the TCP receive window and send ready replies in order
+  from the connection task. Allocate auxiliary deadlines and relay storage on demand.
+  Report stalled batch writes as timeouts on both readiness and early flush paths.
+- Check fresh methods and paths before reusing an exact route. Await eligible asynchronous
+  handlers directly while keeping path parameters valid across suspension.
+- Dispatch ready HTTP/2 streams in order and unlink cancelled requests. Group eligible small
+  replies within TLS write limits, keep HPACK and DATA in service order and revisit blocked
+  streams after credit changes.
+- Frame HTTP/2 provider views without a persistent 16 KiB staging array per connection.
+  Reserve space for record framing in bulk TLS batches. Reject outgoing values with leading
+  or trailing whitespace. Reuse the current HPACK dynamic table for eligible trailers.
+- Reuse bounded storage for HTTP/2 and HTTP/3 request fields and targets. Validate pseudo-fields
+  against their protocol rules and reject malformed HTTP/3 response field sections.
+  Write validated HTTP/2 fields directly into request storage. Account for combined
+  header and trailer limits before encoding.
+- Let QUIC retain the bytes of completed buffered HTTP/3 replies while the server releases
+  request state. Track late resets and ACK gaps until transport retirement. Combine contiguous
+  immutable DATA slices within flow control, batch and fairness limits.
+- Recycle vacant HTTP/3 stream nodes in a bounded worker pool and trim idle pools.
+  Keep file metadata distinct when reusing header encodings for equal-sized resources.
+
+### QUIC and UDP
+
+- When Linux listeners enable `balance_initial` and eBPF is unavailable, try classic
+  reuseport socket selection. Honor the destination connection ID after a listener closes
+  and retain the existing in-process fallback.
+- Defer individual STREAM records for queued runs of shared data. Fill eligible packet tails
+  from contiguous slices of the same body and retain the backing storage through retransmission.
+  Share temporary blocks across deep STREAM queues when the worker pool is busy.
+  Release these blocks as the queued writes complete and trim surplus frame storage after bursts.
+- Compact stream and recovery indexes, track the first out-of-order ACK range inline and
+  reclaim spare send storage on idle workers. Reply to fresh delivery probes after the send
+  queue drains.
+- Reuse Linux UDP batch storage and submit the first segmentation group earlier for eligible
+  window-limited transfers. Preserve unsent packets on partial submissions. Recheck queue
+  capacity and charge the final datagram size after a packet transform.
+
+### Runtime, WebSocket and TLS
+
+- Index submitted socket operations per reactor and shrink idle indexes. Share HTTP/1
+  cancellation watches within a listener group. Schedule HTTP/1 phase deadlines in an
+  indexed queue per reactor and copy buffered HTTPS uploads directly from verified records.
+- Process complete short WebSocket messages in place within the batch budget. Report abnormal
+  EOF and truncated frames through `receive_batch(as_result, ...)` as `std::errc::protocol_error`
+  after attempting a Close frame.
+- Allow AWS-LC builds to seal eligible large, unpadded TLS 1.3 application records directly
+  from the caller's buffers.
+
 ## 1.5.0-alpha.2 — 2026-12-31
 
 This second preview focuses on HTTP serving, QUIC scheduling and memory use during bursts.
