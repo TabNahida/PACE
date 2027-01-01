@@ -4953,10 +4953,14 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
             auto handler = [](const pace::http::request& request)
             {
                 pace::http::response reply{.content_type = "text/plain"};
-                const bool second = request.target == "/b";
+                const bool second = request.target.starts_with("/b");
                 reply.shared_body = std::make_shared<const std::string>(second ? "bb" : "aa");
-                reply.headers.push_back({"ETag", second ? "\"b\"" : "\"a\"", request.target == "/private"});
-                reply.headers.push_back({"Vary", "Accept-Encoding"});
+                reply.headers.push_back(
+                    {second ? "eTaG" : "ETag", second ? "\"b\"" : "\"a\"", request.target.ends_with("private")}
+                );
+                reply.headers.push_back(
+                    {"Vary", request.target == "/b-alt" ? "Accept-Encoding, Origin" : "Accept-Encoding"}
+                );
                 reply.headers.push_back({"Cache-Control", "max-age=90"});
                 reply.headers.push_back({"Accept-Ranges", "bytes"});
                 return reply;
@@ -4974,13 +4978,17 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                     {
                         const auto response = co_await client.request({.method = "GET", .target = path});
                         REQUIRE(response.status == 200);
-                        CHECK(response.body == (path == "/b" ? "bb" : "aa"));
-                        CHECK(response.header("etag") == (path == "/b" ? "\"b\"" : "\"a\""));
+                        CHECK(response.body == (path.starts_with("/b") ? "bb" : "aa"));
+                        CHECK(response.header("etag") == (path.starts_with("/b") ? "\"b\"" : "\"a\""));
+                        CHECK(
+                            response.header("vary")
+                            == (path == "/b-alt" ? "Accept-Encoding, Origin" : "Accept-Encoding")
+                        );
                         CHECK(response.header("content-length") == "2");
                         CHECK_FALSE(response.header("date").empty());
                         const auto* tag = response.headers.find("etag");
                         REQUIRE(tag != response.headers.end());
-                        CHECK(tag->never_index == (path == "/private"));
+                        CHECK(tag->never_index == (path.ends_with("private")));
                     };
                     for (int i = 0; i < 3; ++i)
                     {
@@ -4990,6 +4998,11 @@ TEST_CASE("HTTP/2 shared file metadata respects each connection's HPACK state an
                     pace::http2::connection b(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
                     co_await check(b, "/a");
                     co_await check(b, "/b");
+                    // The same length and ETag do not imply identical Vary or indexing policy.
+                    co_await check(b, "/b-alt");
+                    co_await check(b, "/b-private");
+                    co_await check(b, "/b");
+                    co_await check(a, "/b");
                     co_await check(a, "/a");
                     co_await check(a, "/private");
                     co_await check(b, "/a");

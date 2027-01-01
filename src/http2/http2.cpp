@@ -28,6 +28,7 @@
 #include <charconv>
 #include <climits>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -697,6 +698,7 @@ struct response_head
 {
     unsigned status = 0;
     unsigned extra = 0;
+    std::uint64_t hint = 0;
     std::optional<std::uint64_t> length;
     fields headers;
     std::string date;
@@ -723,7 +725,13 @@ struct response_head
         {
             const auto& expected = headers[start + i];
             const auto& field = supplied[i];
-            if (field.never_index || field.value != expected.value || !ascii::iequals(field.name, expected.name))
+            // add_headers already normalized the stored name.
+            if (field.never_index || field.value != expected.value
+                || !std::ranges::equal(
+                    field.name,
+                    expected.name,
+                    [](char incoming, char canonical) { return ascii::to_lower(incoming) == canonical; }
+                ))
             {
                 return false;
             }
@@ -759,10 +767,10 @@ struct shared_head
 
     // Consult the worker only on a connection-local miss. Changing a head
     // never invalidates another connection's fields or HPACK indices.
-    static owner& candidate(std::uint64_t length)
+    static owner& candidate(std::uint64_t hint)
     {
         static thread_local http::detail::shared_head_cache<owner> heads;
-        return heads.candidate(length, [length](const auto& entry) { return !entry || entry->length == length; });
+        return heads.candidate(hint, [hint](const auto& entry) { return !entry || entry->hint == hint; });
     }
 
     static bool metadata_only(const fields& supplied)
@@ -1730,14 +1738,29 @@ struct session
             share = shared && !result.headers.empty();
             cacheable = cacheable && (share || result.headers.empty());
         }
-        const auto compatible = [length](const shared_head& prior)
-        { return !prior.head || prior.head->length == length; };
-        auto* slot = cacheable && share && length ? &shared_heads.candidate(*length, compatible) : nullptr;
+        auto hint = length.value_or(0);
+        const auto compatible = [&hint](const shared_head& prior) { return !prior.head || prior.head->hint == hint; };
+        auto* slot = cacheable && share && length ? &shared_heads.candidate(hint, compatible) : nullptr;
         const auto date = dated ? std::string_view{} : http::date_field::value();
         const auto matches = [&](const response_head* head)
         { return head && head->matches(result.status, length, type, date, result.headers); };
         const auto* cached = slot ? slot->head.get() : &last_head;
         bool hit = cacheable && matches(cached);
+        // Keep the usual single lookup for distinct sizes. Two files of equal
+        // length can alternate on one connection. Probe a second slot only
+        // on a conflicting validator, then compare the entire current head.
+        if (!hit && slot && cached && cached->length == length)
+        {
+            const auto* tag = result.headers.find("etag");
+            if (tag != result.headers.end() && !tag->never_index && !tag->value.empty() && tag->value.size() <= 128
+                && tag->value != cached->headers.get("etag"))
+            {
+                hint ^= std::hash<std::string_view>{}(tag->value);
+                slot = &shared_heads.candidate(hint, compatible);
+                cached = slot->head.get();
+                hit = matches(cached);
+            }
+        }
         shared_head::owner* metadata = nullptr;
         if (!hit && slot && length && !shared_head::metadata_only(result.headers))
         {
@@ -1745,7 +1768,7 @@ struct session
         }
         else if (!hit && slot && length)
         {
-            metadata = &shared_head::candidate(*length);
+            metadata = &shared_head::candidate(hint);
             if (matches(metadata->get()))
             {
                 // The producing connection may allow larger field sections.
@@ -1794,6 +1817,7 @@ struct session
                 next.headers = std::exchange(temporary, {});
                 if (slot)
                 {
+                    next.hint = hint;
                     slot->head = std::move(fresh);
                     cached = slot->head.get();
                     if (metadata)
