@@ -5497,13 +5497,14 @@ task<void> run_session(
         try
         {
             session.idle = count != 0;
-            // A pipelined head already in read-ahead needs no socket task.
-            // Keep first-head deadlines and all incomplete/oversize reads on
-            // the ordinary path. The same parser consumes either result.
-            if (count && !pending.empty())
+            // The protocol probe can already hold an entire first request.
+            // No read, timer or child task is needed for a complete head
+            // within its absolute budget. Let the regular reader report an
+            // expired first deadline, a partial head or a size violation.
+            if (!pending.empty() && (count || std::is_same_v<Transport, tcp::stream>))
             {
                 const auto end = header_scan::find_fields_end(pending);
-                if (end != std::string::npos && end + 4 <= bounds.max_header_bytes)
+                if (end != std::string::npos && end + 4 <= bounds.max_header_bytes && !head_deadline.expired())
                 {
                     session.cancellation.throw_if_cancelled();
                     head_request = pending.starts_with("HEAD ");

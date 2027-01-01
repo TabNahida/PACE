@@ -472,6 +472,52 @@ TEST_CASE("HTTP socket watch releases an earlier phase budget and re-arms when a
     );
 }
 
+TEST_CASE("a complete prefetched HTTP/1 head respects the absolute first-head deadline")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            unsigned calls = 0;
+            const h::handler route = [&](const h::request& req)
+            {
+                ++calls;
+                return h::text(req.target);
+            };
+            const h1::server_options options;
+            for (const bool expired : {true, false})
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto peer = co_await listener.accept();
+                const auto end = deadline::after(expired ? -1s : 2s);
+                std::error_code failure;
+                try
+                {
+                    co_await h1::serve_prefixed_http1(
+                        peer,
+                        route,
+                        options,
+                        "GET /probe HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n",
+                        end
+                    );
+                }
+                catch (const std::system_error& error)
+                {
+                    failure = error.code();
+                }
+                if (expired)
+                {
+                    require(failure == std::errc::timed_out && calls == 0, "expired prefetched head was dispatched");
+                    continue;
+                }
+                require(!failure && calls == 1, "fresh prefetched head was rejected");
+                require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "prefetched head status");
+                require(as_string_view(co_await client.read_exact(6)) == "/probe", "prefetched request target");
+            }
+        }
+    );
+}
+
 TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTTP/2 frames following the preface")
 {
     pace::run(
