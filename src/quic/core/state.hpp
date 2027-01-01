@@ -2162,6 +2162,17 @@ struct connection_state
     std::array<std::uint64_t, 2> opened{};
     // Highest stream count used by the peer and closed slots awaiting a MAX_STREAMS update, by direction.
     std::array<std::uint64_t, 2> peer_opened{}, released_slots{};
+
+    // Stream IDs never repeat. Above every FIN ACK or reset seen so far,
+    // attached streams still have clear end flags. This is a conservative
+    // bound across all four ID spaces, never a consumable notification.
+    std::uint64_t signalled_end{};
+
+    void note_end_signal(const stream_buffer& stream) noexcept
+    {
+        signalled_end = std::max(signalled_end, stream.id + 1);
+    }
+
     void advertise_stream_credit(bool uni, bool blocked = false);
     // A fresh grant may wait one dispatch turn only while the previous limit still has spare slots.
     std::uint64_t credit_turn_limit{};

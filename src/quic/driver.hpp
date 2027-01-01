@@ -105,6 +105,9 @@ struct driver
         }
     };
 
+    // End flags cannot be set on stream IDs at or above this limit.
+    // Query on the owning reactor immediately before examining a run.
+    static std::uint64_t signal_limit(const connection_base&) noexcept;
     static signal_watch watch_signals(const stream&) noexcept;
 
     static bool try_read_chunk(stream&, std::span<std::byte> scratch, stream_input&);

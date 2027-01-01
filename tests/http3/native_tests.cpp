@@ -202,6 +202,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             CHECK_FALSE(driver::signal_watch{}.quiet());
             const auto request_end = driver::watch_signals(request);
             CHECK(request_end.quiet());
+            CHECK(driver::signal_limit(caller) <= request.id());
             request.finish_write();
             auto response = co_await peer.accept_stream();
             std::array<std::byte, 1> scratch{};
@@ -219,6 +220,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             }
             CHECK(driver::inspect_signals(request).write_fin_acked);
             CHECK_FALSE(request_end.quiet());
+            CHECK(driver::signal_limit(caller) > request.id());
 
             // Even after the request FIN, the caller can cancel the response with code zero.
             request.stop_sending(0);
@@ -228,6 +230,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             }
             CHECK(driver::inspect_signals(response).reset_or_stop);
             CHECK_FALSE(response_end.quiet());
+            CHECK(driver::signal_limit(peer) > response.id());
             CHECK(driver::peer_stop(response) == 0U);
 
             // A receive-only stream can observe RESET_STREAM without STOP_SENDING.
@@ -244,6 +247,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             CHECK(sender_end.quiet());
             send.reset(request_cancelled);
             CHECK_FALSE(sender_end.quiet());
+            CHECK(driver::signal_limit(caller) > send.id());
             CHECK_FALSE(driver::inspect_signals(send).reset_or_stop);
             while (!driver::peer_reset(receive))
             {
@@ -251,6 +255,7 @@ TEST_CASE("HTTP/3 observes STOP, RESET and FIN acknowledgements without probing 
             }
             CHECK(driver::inspect_signals(receive).reset_or_stop);
             CHECK_FALSE(receive_end.quiet());
+            CHECK(driver::signal_limit(peer) > receive.id());
             CHECK(driver::peer_reset(receive) == request_cancelled);
             CHECK_FALSE(driver::peer_stop(receive));
         }
@@ -698,6 +703,81 @@ TEST_CASE("HTTP/3 batch retirement preserves signal watches, gaps and rows acros
     CHECK(streams.find(28) == survivor);
     CHECK(streams.try_emplace(64).second);
     CHECK(streams.find(64) != streams.end());
+}
+
+TEST_CASE("HTTP/3 skips only explicitly watched rows above every end signal")
+{
+    using table = pace::http3::stream_table<unsigned, bool>;
+    pace::http3::stream_nodes nodes(8);
+    table streams{nodes};
+    for (stream_id id : {0, 4, 8, 12, 16, 20, 24, 28})
+    {
+        streams.try_emplace(id);
+    }
+    const auto mark = [&]
+    {
+        std::size_t offset = 0;
+        for (auto it = streams.begin(); it != streams.end(); ++it, ++offset)
+        {
+            if (it->first != 28)
+            {
+                streams.set_hint(it, offset, true);
+            }
+        }
+    };
+    std::vector<stream_id> checked;
+    const auto scan = [&](stream_id limit, stream_id signal = -1)
+    {
+        checked.clear();
+        std::size_t offset = 0;
+        const auto it = streams.skip_while(
+            streams.begin(),
+            offset,
+            [&](auto row, bool watched)
+            {
+                checked.push_back(row->first);
+                return watched && row->first != signal;
+            },
+            limit
+        );
+        CHECK(offset == static_cast<std::size_t>(std::distance(streams.begin(), it)));
+        return it == streams.end() ? stream_id{-1} : it->first;
+    };
+    mark();
+    CHECK(scan(0) == 28);
+    CHECK(checked == std::vector<stream_id>{28});
+    CHECK(scan(13, 4) == 4);
+    CHECK(scan(13, 12) == 12);
+    CHECK(scan(13) == 28);
+    CHECK(checked == std::vector<stream_id>{0, 4, 8, 12, 28});
+
+    // Erasing both ends preserves the run. Inserting in a gap does not.
+    streams.erase(0);
+    streams.erase(24);
+    CHECK(scan(0) == 28);
+    CHECK(checked == std::vector<stream_id>{28});
+    const auto extra = streams.try_emplace(6).first;
+    CHECK(scan(0) == 6);
+    mark();
+    CHECK(scan(0) == 28);
+    streams.erase(extra);
+    CHECK(scan(0) == 28);
+
+    // Tree promotion drops hints. Rebuilding the compact index cannot
+    // restore coverage until the remaining rows are marked again.
+    for (stream_id id = 32; id < 1000; id += 4)
+    {
+        streams.try_emplace(id);
+    }
+    CHECK(scan(0) == 4);
+    for (stream_id id = 32; id < 1000; id += 4)
+    {
+        streams.erase(id);
+    }
+    CHECK(scan(0) == 4);
+    mark();
+    CHECK(scan(0) == 28);
+    CHECK(checked == std::vector<stream_id>{28});
 }
 
 TEST_CASE("HTTP/3 stream scan preserves order across erases, late arrivals and tree fallback")

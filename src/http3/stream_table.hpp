@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <list>
 #include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -104,12 +106,39 @@ public:
     // list nodes. An erase can shift the current offset and a burst can move
     // the table to a tree. Always fall back to the stable row in those cases.
     template <class Predicate>
-    iterator skip_while(iterator first, std::size_t& offset, Predicate skip)
+    iterator skip_while(
+        iterator first,
+        std::size_t& offset,
+        Predicate skip,
+        stream_id quiet_from = std::numeric_limits<stream_id>::max()
+    )
     {
         const auto live = std::span(slots_).subspan(first_);
         if (offset >= live.size() || live[offset].row != first)
         {
             return first;
+        }
+        // A suffix of the watched run may be known quiet. Inspect the
+        // older rows normally, including any out-of-order end signals.
+        if constexpr (has_hints)
+        {
+            const auto start = std::max(quiet_from, watched_.first);
+            if (start <= watched_.last)
+            {
+                while (offset < live.size() && live[offset].id < start)
+                {
+                    if (!skip(live[offset].row, live[offset].hint))
+                    {
+                        return live[offset].row;
+                    }
+                    ++offset;
+                }
+                if (offset < live.size() && live[offset].id <= watched_.last)
+                {
+                    const auto pos = position(watched_.last);
+                    offset = pos - first_ + (pos < slots_.size() && slots_[pos].id == watched_.last);
+                }
+            }
         }
         while (offset < live.size() && skip(live[offset].row, live[offset].hint))
         {
@@ -124,6 +153,16 @@ public:
         if (offset < live.size() && live[offset].row == row)
         {
             live[offset].hint = hint;
+            // Only extend through an already marked predecessor. Removing
+            // rows preserves coverage, even if either endpoint disappears.
+            if constexpr (has_hints)
+            {
+                if (!offset || live[offset - 1].id < watched_.first || live[offset - 1].id > watched_.last)
+                {
+                    watched_.first = live[offset].id;
+                }
+                watched_.last = live[offset].id;
+            }
         }
     }
 
@@ -167,6 +206,13 @@ public:
                 }
                 const auto next = i == slots_.size() ? end() : slots_[i].row;
                 const auto added = insert(next, id, std::forward<Args>(args)...);
+                if constexpr (has_hints)
+                {
+                    if (id <= watched_.last)
+                    {
+                        watched_ = {};
+                    }
+                }
                 if (i == slots_.size())
                 {
                     slots_.push_back({id, added});
@@ -183,6 +229,10 @@ public:
                 tree->emplace_hint(tree->end(), item.id, item.row);
             }
             slots_.clear();
+            if constexpr (has_hints)
+            {
+                watched_ = {};
+            }
             tree_ = std::move(tree);
         }
 
@@ -298,6 +348,16 @@ private:
     storage rows_;
     std::vector<slot> slots_;
     std::size_t first_ = 0;
+
+    // IDs of one consecutive set of explicitly hinted rows. Never
+    // infer a hint from the stream type, ID spacing or arrival order.
+    struct hint_run
+    {
+        stream_id first = 0, last = -1;
+    };
+
+    static constexpr bool has_hints = !std::is_same_v<Hint, no_stream_hint>;
+    [[no_unique_address]] std::conditional_t<has_hints, hint_run, no_stream_hint> watched_{};
     std::unique_ptr<index> tree_;
 
     template <class Self>

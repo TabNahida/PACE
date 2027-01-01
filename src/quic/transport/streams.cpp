@@ -16,6 +16,11 @@ driver::input_status end_signals(const stream_buffer& s) noexcept
 }
 } // namespace
 
+std::uint64_t driver::signal_limit(const connection_base& handle) noexcept
+{
+    return handle.state_->signalled_end;
+}
+
 driver::signal_watch driver::watch_signals(const stream& handle) noexcept
 {
     return {handle.state_->data.get()};
@@ -399,6 +404,7 @@ void stream::reset(std::uint64_t application_error) noexcept
                 c.reset_sending(s, application_error, 0);
             }
             s.send_reset = true;
+            c.note_end_signal(s);
             if (!s.read_stopped && (!is_unidirectional() || !is_local()))
             {
                 c.enqueue(kind::application, wire::encode(wire::stop_sending_frame{id(), application_error}));

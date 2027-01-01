@@ -397,6 +397,7 @@ bool connection_state::receive_stream(
             // Reads fail from now on and the credit returns to the connection below, so the
             // unread payload must not stay resident until the application drops its handle.
             s->receive_reset = true;
+            note_end_signal(*s);
             s->peer_reset = reset;
             s->reset_at.reset();
             s->clear_receive();
@@ -510,6 +511,7 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
 void connection_state::reset_received(stream_buffer& s, std::uint64_t code)
 {
     s.receive_reset = true;
+    note_end_signal(s);
     s.peer_reset = code;
     s.reset_at.reset();
     s.clear_receive();
@@ -529,6 +531,7 @@ void connection_state::reset_sending(stream_buffer& s, std::uint64_t code, std::
         code = s.reset_code;
     }
     s.send_reset = true;
+    note_end_signal(s);
     s.reset_code = code;
     if (reliable)
     {
@@ -952,7 +955,11 @@ void connection_state::settle(const item& content)
     if (stream)
     {
         stream->acknowledge(content->offset, content->bytes);
-        stream->fin_acked |= content->fin;
+        if (content->fin)
+        {
+            stream->fin_acked = true;
+            note_end_signal(*stream);
+        }
         if (stream->released)
         {
             // This can retire the last owner. Do not use the borrowed pointer below.

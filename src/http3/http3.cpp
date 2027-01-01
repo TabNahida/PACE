@@ -1973,7 +1973,8 @@ struct session
                             consider_retirement(row);
                         }
                         return true;
-                    }
+                    },
+                    static_cast<wire::stream_id>(quic::detail::driver::signal_limit(connection))
                 );
                 if (it == transports.end())
                 {
@@ -2105,7 +2106,10 @@ struct session
                 if (chunk.fin)
                 {
                     transport.read_fin = true;
-                    transports.set_hint(current, offset, quic::detail::driver::watch_signals(transport.stream));
+                    if (const auto watch = quic::detail::driver::watch_signals(transport.stream); watch.data)
+                    {
+                        transports.set_hint(current, offset, watch);
+                    }
                     consider_retirement(current);
                 }
                 // A RESET_STREAM_AT reaches the stream once its Reliable Size has been read: the next pass handles the
