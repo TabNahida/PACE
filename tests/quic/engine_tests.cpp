@@ -6034,6 +6034,59 @@ TEST_CASE("native QUIC reset returns connection credit while finished stream han
     );
 }
 
+TEST_CASE("native ECN reads the clock only for active trials and rechecks the socket policy")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            struct timed_engine : engine
+            {
+                using engine::engine;
+                mutable unsigned reads{};
+                stamp current{1s};
+
+                stamp now() const override
+                {
+                    ++reads;
+                    return current;
+                }
+            };
+            auto owner = std::make_shared<timed_engine>(
+                io,
+                pace::udp::endpoint{"127.0.0.1", 0},
+                std::make_shared<configuration>(pace::tls::config{}, quic::detail::role::client),
+                quic::detail::engine_access::factory<fixed_policies>()
+            );
+            connection_state c(owner);
+            local_port port;
+            port.marks_ecn = [](void*) { return true; };
+            c.set_ecn(0, quic::ecn_state::testing, "new_path");
+            owner->reads = 0;
+            CHECK(c.mark_ecn(0, port));
+            CHECK(owner->reads == 0);
+            c.sent_marked();
+            REQUIRE(c.ecn_deadline != never);
+            owner->current = c.ecn_deadline;
+            CHECK_FALSE(c.mark_ecn(0, port));
+            CHECK(c.ecn == quic::ecn_state::unknown);
+            REQUIRE(c.ecn_deadline > owner->current);
+            owner->current = c.ecn_deadline;
+            CHECK_FALSE(c.mark_ecn(0, port));
+            CHECK(c.ecn == quic::ecn_state::failed);
+
+            c.set_ecn(0, quic::ecn_state::capable, "validated");
+            owner->reads = 0;
+            CHECK(c.mark_ecn(0, port));
+            port.marks_ecn = [](void*) { return false; };
+            CHECK_FALSE(c.mark_ecn(0, port));
+            CHECK(c.ecn == quic::ecn_state::failed);
+            CHECK(owner->reads == 0);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("native ECN allows an application ACK delay before handshake confirmation")
 {
     using namespace quic::detail;

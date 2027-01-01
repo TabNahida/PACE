@@ -87,7 +87,12 @@ bool connection_state::mark_ecn(std::uint32_t id, const local_port& port)
     {
         set_ecn(id, ecn_state::failed, "socket_ecn_unavailable");
     }
-    check_ecn_timer(id, now());
+    // A validated path has no trial timer. The socket policy above can still
+    // turn off marking between packets in the same batch.
+    if (r.ecn_deadline != never)
+    {
+        check_ecn_timer(id, now());
+    }
     return r.ecn == ecn_state::testing || r.ecn == ecn_state::capable;
 }
 
