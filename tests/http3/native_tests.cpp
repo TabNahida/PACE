@@ -1982,6 +1982,37 @@ TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path
     CHECK(options.pseudo[3] == "*");
 }
 
+TEST_CASE("HTTP/3 reuses empty path storage after validating each new target")
+{
+    using targets = pace::http::detail::idle_targets;
+    auto& pool = targets::local();
+    constexpr auto path_index = pseudo_index(":path");
+    if (pool.count == targets::slots)
+    {
+        decoded_request other;
+        other.add(":path", "/" + std::string(70, 'y'), false);
+    }
+    auto path = "/private?key=" + std::string(128, 'x');
+    const auto copy = path;
+    const auto before = pool.count;
+    targets::release(path, pace::resource_profile::balanced);
+    REQUIRE(pool.count == before + 1);
+    decoded_request invalid;
+    invalid.add(":path", "/bad%X!" + std::string(70, 'x'), false);
+    CHECK(invalid.invalid);
+    CHECK(pool.count == before + 1);
+    decoded_request decoded;
+    const auto target = "/other?a=" + std::string(81, 'z');
+    decoded.add(":path", target, false);
+    CHECK_FALSE(decoded.invalid);
+    CHECK(pool.count == before);
+    CHECK(decoded.pseudo[path_index] == target);
+    decoded.add(":path", "/different", false);
+    CHECK(decoded.invalid);
+    CHECK(decoded.pseudo[path_index] == target);
+    CHECK(copy == "/private?key=" + std::string(128, 'x'));
+}
+
 TEST_CASE("HTTP/3 overwrites every member of a recycled first request field")
 {
     auto& pool = pace::http::detail::idle_headers::local();

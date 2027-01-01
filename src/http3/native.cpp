@@ -62,7 +62,14 @@ void decoded_request::add(std::string_view name, std::string_view value, bool ne
         return;
     }
     seen |= 1U << index;
-    pseudo[index] = value;
+    if (index == pseudo_index(":path"))
+    {
+        http::detail::idle_targets::assign(pseudo[index], value);
+    }
+    else
+    {
+        pseudo[index] = value;
+    }
     if (index == authority)
     {
         never_index_host = never_index;

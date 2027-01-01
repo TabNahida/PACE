@@ -2118,12 +2118,15 @@ struct session
             {
                 // QUIC copied or pinned the body. Drop the wire views before their backing storage.
                 engine.close(id, wire::no_error);
-                if (dispatch && owner->second.server().request.headers.size() > 1)
+                if (dispatch)
                 {
-                    http::detail::idle_headers::local().put(
-                        owner->second.server().request.headers,
-                        dispatch->io.profile()
-                    );
+                    auto& request = owner->second.server().request;
+                    const auto profile = dispatch->io.profile();
+                    http::detail::idle_targets::release(request.target, profile);
+                    if (request.headers.size() > 1)
+                    {
+                        http::detail::idle_headers::local().put(request.headers, profile);
+                    }
                 }
                 streams.erase(owner);
                 transport.request = request_phase::transport_only;
