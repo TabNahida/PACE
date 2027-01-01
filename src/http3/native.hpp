@@ -422,6 +422,8 @@ struct engine_state
         qpack::prefix reference;
         std::uint64_t evicted;
         decoded_request fields;
+
+        void copy_to(decoded_request& head) const;
     };
 
     std::unique_ptr<remembered_request> previous_request;
@@ -436,7 +438,7 @@ struct engine_state
             && previous_request->block == block && previous_request->fields.count <= bounds.max_header_fields
             && previous_request->fields.bytes <= bounds.max_header_bytes)
         {
-            head = previous_request->fields;
+            previous_request->copy_to(head);
             return;
         }
         request_sink sink(head);

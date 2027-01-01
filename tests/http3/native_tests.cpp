@@ -2693,6 +2693,48 @@ TEST_CASE("HTTP/3 request reuse compares absolute QPACK references and applies c
     CHECK(read({2, 2}).pseudo[2] == "two");
 }
 
+TEST_CASE("HTTP/3 repeated requests own their recycled field arrays")
+{
+    detail::engine_state state(true, {}, false, 8);
+    const auto block = hex("d1 d7 c1 50 03") + "www" + hex("5f 50 03") + "new";
+    const auto read = [&]
+    {
+        decoded_request head;
+        state.read_request(block, {}, head);
+        return head;
+    };
+    auto first = read();
+    auto second = read();
+    CHECK(static_cast<bool>(state.previous_request) == pace::http::detail::cache_request_fields);
+    auto& pool = pace::http::detail::idle_headers::local();
+    if (!pool.count)
+    {
+        pace::http::header_map old{{"x-old", std::string(48, 'x')}, {"host", "old.example"}};
+        pool.put(old, pace::resource_profile::balanced);
+    }
+    const auto before = pool.count;
+    REQUIRE(before != 0);
+    auto third = read();
+    CHECK(pool.count + 1 == before);
+    REQUIRE(third.fields.size() == 1);
+    CHECK(third.fields.front().name == "user-agent");
+    CHECK(third.fields.front().value == "new");
+    CHECK_FALSE(third.fields.front().never_index);
+    CHECK(third.unchecked().empty());
+    CHECK(third.bytes == first.bytes);
+    CHECK(third.count == first.count);
+    CHECK(third.pseudo == first.pseudo);
+    third.fields.front().value = "changed";
+    third.fields.push_back({"host", "www"});
+    CHECK(first.fields.front().value == "new");
+    CHECK(second.fields.front().value == "new");
+    auto fourth = read();
+    REQUIRE(fourth.fields.size() == 1);
+    CHECK(fourth.fields.front().value == "new");
+    state.bounds.max_header_bytes = first.bytes - 1;
+    CHECK_THROWS_AS(read(), const qpack::error&);
+}
+
 TEST_CASE("HTTP/3 request reuse checks all encoded bytes across out-of-order streams")
 {
     struct receiver : events

@@ -30,6 +30,26 @@ bool valid_request_pseudo(std::size_t index, std::string_view value)
 }
 } // namespace
 
+void detail::engine_state::remembered_request::copy_to(decoded_request& head) const
+{
+    // An authority and one non-Host field already use an array to make
+    // room for Host. Reuse a retired request's capacity for the copy.
+    const auto& headers = fields.fields;
+    if (head.fields.empty()
+        && (headers.size() > 1
+            || (!headers.empty() && !fields.pseudo[pseudo_index(":authority")].empty()
+                && headers.front().name != "host")))
+    {
+        auto& pool = http::detail::idle_headers::local();
+        if (pool.count)
+        {
+            pool.take(head.fields, headers.size());
+        }
+    }
+    // Copy the whole section, including sensitivity and validation state.
+    head = fields;
+}
+
 void decoded_request::append_regular(std::string_view name, std::string_view value, bool never_index)
 {
     constexpr auto authority = pseudo_index(":authority");
