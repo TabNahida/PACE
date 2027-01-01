@@ -1348,12 +1348,13 @@ TEST_CASE("WebSocket batches stop before control, fragmented and incomplete fram
         }
         // Alternate lengths across reused text and binary slots, varying the
         // mask on each text payload. A control frame terminates each run.
-        for (const auto size : {0U, 1U, 3U, 4U, 5U, 7U, 8U, 15U, 16U, 31U, 32U, 63U, 64U, 124U, 125U})
+        for (const auto size : {0U,  1U,  2U,  3U,  4U,   5U,   6U,   7U,   8U,   15U,  16U,
+                                31U, 32U, 63U, 64U, 124U, 125U, 126U, 127U, 255U, 256U, 1023U})
         {
             const std::string text(size, 'x');
             const std::string binary(size, '\xff');
             auto masked = frame(1, text);
-            for (std::size_t i = 2; i < masked.size(); ++i)
+            for (std::size_t i = size < 126 ? 2 : 4; i < masked.size(); ++i)
             {
                 masked[i] = static_cast<char>(masked[i] ^ static_cast<char>(size));
             }
@@ -1573,6 +1574,14 @@ TEST_CASE("busy WebSocket reads and writes give the reactor a turn between messa
 
 TEST_CASE("WebSocket validates the entire outgoing batch before sending its first message")
 {
+    bool bounded = false;
+    SUBCASE("an idle output buffer can hold the complete batch")
+    {
+        bounded = true;
+    }
+    SUBCASE("validation spans multiple reactor turns")
+    {
+    }
     for (const auto& invalid : {std::string("\xff"), std::string(5, 'a'), std::string(9, 'b')})
     {
         pace::io_context io;
@@ -1584,9 +1593,18 @@ TEST_CASE("WebSocket validates the entire outgoing batch before sending its firs
             const ws::limits bounds{.max_frame_bytes = 4, .max_message_bytes = 8, .max_fragments = 2};
             ws::stream socket(co_await listener.accept(), ws::role::server, bounds);
             co_await socket.accept();
-            std::vector<ws::message> values(8193, ws::message{std::string("a")});
+            std::vector<ws::message> values(bounded ? 3U : 8193U, ws::message{std::string("a")});
+            if (bounded)
+            {
+                // Reuse the first write's storage. An invalid suffix or a
+                // fallback to fragmentation must not publish the prefix.
+                co_await socket.send_batch(values, 2);
+            }
+            else
+            {
+                io.post([&] { ran = true; });
+            }
             values.back().payload = invalid;
-            io.post([&] { ran = true; });
             bool rejected = false;
             try
             {
@@ -1596,7 +1614,7 @@ TEST_CASE("WebSocket validates the entire outgoing batch before sending its firs
             {
                 rejected = true;
             }
-            require(ran, "batch validation starved another ready callback");
+            require(bounded || ran, "batch validation starved another ready callback");
             require(rejected && !socket.is_open(), "invalid outgoing batch was not rejected");
             done.finish();
         };
@@ -1607,6 +1625,14 @@ TEST_CASE("WebSocket validates the entire outgoing batch before sending its firs
             co_await socket.write_all(pace::as_bytes(request));
             std::string pending;
             (void)co_await read_head(socket, pending);
+            if (bounded)
+            {
+                const auto one = frame(1, "a", true, false);
+                for (int i = 0; i < 3; ++i)
+                {
+                    require(co_await take(socket, pending, one.size()) == one, "first batch bytes changed");
+                }
+            }
             std::array<std::byte, 8> bytes{};
             require(pending.empty() && !(co_await socket.read_some(bytes)), "invalid batch wrote a valid prefix");
             done.finish();
@@ -2150,6 +2176,8 @@ TEST_CASE("invalid frames fail with the expected close code")
         {"invalid UTF-8 close reason", frame(8, std::string("\x03\xE8\xFF", 3)), 1007},
         // Nonminimal length; no allocation/body read.
         {"nonminimal 16-bit length", std::string("\x81\xFE\0\1", 4)},
+        {"complete nonminimal text", std::string("\x81\xFE\0\1", 4) + frame(1, "x").substr(2)},
+        {"invalid final byte in extended text", frame(1, std::string(125, 'a') + "\x80"), 1007},
         {"64-bit length with the high bit set", std::string("\x81\xFF\x80\0\0\0\0\0\0\0", 10)},
         {"short text over max_frame_bytes", frame(1, "12345"), 1009, {.max_frame_bytes = 4}},
         {"frame over max_frame_bytes",

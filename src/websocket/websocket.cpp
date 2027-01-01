@@ -57,11 +57,9 @@ namespace
 constexpr std::size_t input_step = 4096;
 constexpr std::size_t largest_input = std::size_t{68} * 1024;
 constexpr std::size_t largest_frame_header = 14;
-#ifndef _WIN32
-// From this payload size an unmasked TCP frame is sent as header and payload in one gathered write, without
-// copying the payload next to its header first.
+// From this payload size an unmasked TCP frame can use a gathered write on POSIX.
+// Keep individually staged frames below that threshold on every transport.
 constexpr std::size_t gather_payload = 1024;
-#endif
 // From this payload size an unfragmented binary frame that is whole in the read-ahead can become the message's
 // storage (moved to the buffer's front as it is unmasked), with the spare message buffer as the next read-ahead,
 // instead of the payload being copied out.
@@ -165,7 +163,19 @@ void mask_move(char* to, const char* from, std::size_t size, const char* key) no
         std::memcpy(to + offset, &word, sizeof(word));
         offset += sizeof(word);
     }
-    for (; offset < size; ++offset)
+    if (size - offset >= 2)
+    {
+        // The preceding words are all multiples of the four-byte key.
+        // Keep the final two-byte load in bounds even for in-place masking.
+        std::uint16_t word;
+        std::uint16_t mask2;
+        std::memcpy(&word, from + offset, sizeof(word));
+        std::memcpy(&mask2, key, sizeof(mask2));
+        word ^= mask2;
+        std::memcpy(to + offset, &word, sizeof(word));
+        offset += 2;
+    }
+    if (offset < size)
     {
         to[offset] = static_cast<char>(from[offset] ^ key[offset % 4]);
     }
@@ -1461,6 +1471,75 @@ struct basic_stream<Transport>::implementation
         return sink.write_all(encode_frame(opcode, data, final, false).head);
     }
 
+    // The fixed header and payload have already been accounted for.
+    std::size_t encode_short(char* bytes, unsigned opcode, std::string_view data)
+    {
+        if (data.size() >= 126)
+        {
+            return encode_frame(opcode, data, true, false, bytes).head.size();
+        }
+        bytes[0] = static_cast<char>(0x80 | opcode);
+        bytes[1] = static_cast<char>(data.size());
+        if (!data.empty())
+        {
+            std::memcpy(bytes + 2, data.data(), data.size());
+        }
+        return 2 + data.size();
+    }
+
+    // Use the writer's idle storage to validate and encode a whole bounded
+    // server batch without rescanning the slots. No write or suspension is
+    // allowed until the last message has also passed validation. If the
+    // batch doesn't fit, keep the validated prefix's charge and leave its
+    // bytes unpublished. The regular writer will encode all messages.
+    std::span<const std::byte> stage_short(
+        std::span<const message>& messages,
+        std::size_t chunk,
+        const cancellation_token& cancellation,
+        std::size_t& validation
+    )
+    {
+        if (messages.empty() || messages.size() > turn_bytes / gather_payload
+            || messages.size() * largest_frame_header > initial_input)
+        {
+            return {};
+        }
+        // The count and size bounds imply at most one validation turn.
+        // Keep the normal batch allowance of a full header per message.
+        const bool in_header = messages.size() == 1 && output_capacity < frame_header.size();
+        auto* target = in_header ? frame_header.data() : output.get();
+        const auto capacity = in_header ? frame_header.size() : output_capacity;
+        auto room = initial_input - messages.size() * largest_frame_header;
+        std::size_t used = 0;
+        std::size_t charge = 0;
+        for (std::size_t i = 0; i < messages.size(); ++i)
+        {
+            cancellation.throw_if_cancelled();
+            const auto& value = messages[i];
+            const auto data = payload_view(value);
+            const auto header = data.size() < 126 ? 2U : 4U;
+            if (data.size() >= gather_payload || data.size() > chunk || data.size() > room
+                || data.size() + header > capacity - used)
+            {
+                messages = messages.subspan(i);
+                validation -= charge;
+                return {};
+            }
+            // Every staged frame is final. chunk is at most max_frame_bytes,
+            // which is at most max_message_bytes, so only text needs validation.
+            const auto opcode = value.type() == message_type::text ? 1U : 2U;
+            if (opcode == 1 && !pace::detail::valid_utf8(data))
+            {
+                throw std::invalid_argument("invalid or oversized outgoing WebSocket message");
+            }
+            charge += opcode == 1 ? std::max<std::size_t>(16, data.size()) : 16;
+            used += encode_short(target + used, opcode, data);
+            room -= data.size();
+        }
+        messages = {};
+        return as_bytes(std::span<const char>(target, used));
+    }
+
     // Reserve at most the profile's initial window. Account for the full header copy of each
     // frame, even for zero-length messages. A lone or fragmented message uses frame() as usual.
     std::span<const std::byte> encode_batch(std::span<const message>& messages, std::size_t chunk)
@@ -1493,13 +1572,7 @@ struct basic_stream<Transport>::implementation
             // This batch already owns the storage for each complete frame.
             if (mode == role::server && data.size() < 126)
             {
-                bytes[0] = static_cast<char>(0x80 | opcode);
-                bytes[1] = static_cast<char>(data.size());
-                if (!data.empty())
-                {
-                    std::memcpy(bytes + 2, data.data(), data.size());
-                }
-                used += 2 + data.size();
+                used += encode_short(bytes, opcode, data);
             }
             else
             {
@@ -1555,6 +1628,7 @@ struct basic_stream<Transport>::implementation
             const auto chunk =
                 fragment_bytes ? std::min(fragment_bytes, bounds.max_frame_bytes) : bounds.max_frame_bytes;
             const auto& cancellation = co_await current_token{};
+            [[maybe_unused]] std::span<const std::byte> staged;
             if constexpr (single)
             {
                 cancellation.throw_if_cancelled();
@@ -1565,7 +1639,14 @@ struct basic_stream<Transport>::implementation
                 // A caller can supply an arbitrarily long span. Bound validation work
                 // separately so an invalid suffix still prevents every data write.
                 std::size_t validation = turn_bytes;
-                for (const auto& value : messages)
+                auto unchecked = messages;
+                // The control writer can borrow the encoder when we yield.
+                // Only stage when we can issue the write without yielding.
+                if (mode == role::server && output_capacity <= initial_input && remaining && !replying)
+                {
+                    staged = stage_short(unchecked, chunk, cancellation, validation);
+                }
+                for (const auto& value : unchecked)
                 {
                     if (!validation)
                     {
@@ -1605,12 +1686,21 @@ struct basic_stream<Transport>::implementation
                 if constexpr (!single)
                 {
                     cancellation.throw_if_cancelled();
-                    std::span<const std::byte> bytes;
-                    if (messages.size() > 1)
+                    auto bytes = staged;
+                    auto charge = bytes.size();
+                    if (!bytes.empty())
+                    {
+                        if (messages.size() == 1)
+                        {
+                            charge = payload_view(messages.front()).size();
+                        }
+                        messages = {};
+                    }
+                    else if (messages.size() > 1)
                     {
                         bytes = encode_batch(messages, chunk);
+                        charge = bytes.size();
                     }
-                    auto charge = bytes.size();
 #if defined(__linux__)
                     if constexpr (relay_access::spliceable<Transport>)
                     {
@@ -2014,18 +2104,14 @@ struct basic_stream<Transport>::implementation
 
     static constexpr std::size_t short_header = 6; // Two bytes plus the masking key.
 
-    // Once a batch has started, drain complete, masked short messages directly
+    // Drain complete, masked short messages, including the first one, directly
     // into reusable slots. Leave all other headers to the full parser, including
     // any frame that might need a read, a control reply or reassembly.
     std::size_t receive_short(std::span<message> slots)
     {
-        if (mode != role::server || input_wanted != initial_input || input.size() != initial_input)
-        {
-            return 0;
-        }
         // Each frame is a whole message. The constructor guarantees a positive
         // fragment limit and max_frame_bytes <= max_message_bytes.
-        const auto limit = std::min<std::size_t>(125, bounds.max_frame_bytes);
+        const auto limit = std::min<std::size_t>(adopt_payload - 1, bounds.max_frame_bytes);
         std::size_t count = 0;
         while (count < slots.size() && remaining && buffered() >= short_header)
         {
@@ -2033,8 +2119,28 @@ struct basic_stream<Transport>::implementation
             const auto* bytes = input_data() + input_begin;
             const auto tag = static_cast<unsigned char>(bytes[0]);
             const auto length = static_cast<unsigned char>(bytes[1]);
-            const auto size = static_cast<std::size_t>(length & 0x7f);
-            if ((tag != 0x81 && tag != 0x82) || !(length & 0x80) || size > limit || size > buffered() - short_header)
+            if ((tag != 0x81 && tag != 0x82) || !(length & 0x80))
+            {
+                break;
+            }
+            auto size = static_cast<std::size_t>(length & 0x7f);
+            auto header = short_header;
+            // Leave invalid or incomplete extended lengths untouched. A
+            // 64-bit payload cannot fit in the initial read-ahead.
+            if (size >= 126) [[unlikely]]
+            {
+                if (size != 126 || buffered() < header + 2)
+                {
+                    break;
+                }
+                header += 2;
+                size = static_cast<unsigned char>(bytes[2]) * 256U + static_cast<unsigned char>(bytes[3]);
+                if (size < 126)
+                {
+                    break;
+                }
+            }
+            if (size > limit || size > buffered() - header)
             {
                 break;
             }
@@ -2048,7 +2154,7 @@ struct basic_stream<Transport>::implementation
                 {
                     data->resize(size);
                 }
-                mask_move(reinterpret_cast<char*>(data->data()), bytes + short_header, size, bytes + 2);
+                mask_move(reinterpret_cast<char*>(data->data()), bytes + header, size, bytes + header - 4);
                 return true;
             };
             auto& slot = slots[count].payload;
@@ -2058,7 +2164,7 @@ struct basic_stream<Transport>::implementation
             {
                 break;
             }
-            input_begin += short_header + size;
+            input_begin += header + size;
             account_traffic(size);
             if (text && !pace::detail::valid_utf8(*text))
             {
@@ -2119,8 +2225,24 @@ struct basic_stream<Transport>::implementation
                 }
                 check();
                 frame_info frame;
-                for (std::size_t need = 2; buffered() < need || !parse_frame(state, frame, need, batch && filled != 0);)
+                for (std::size_t need = 2;;)
                 {
+                    if constexpr (batch)
+                    {
+                        if (!state.fragmented && buffered() >= short_header && input_wanted == initial_input
+                            && input.size() == initial_input && mode == role::server)
+                        {
+                            filled += receive_short(destination.subspan(filled));
+                            if (filled && (filled == destination.size() || !buffered() || !remaining))
+                            {
+                                co_return filled;
+                            }
+                        }
+                    }
+                    if (buffered() >= need && parse_frame(state, frame, need, batch && filled != 0))
+                    {
+                        break;
+                    }
                     if constexpr (batch)
                     {
                         if (filled != 0)
@@ -2303,10 +2425,6 @@ struct basic_stream<Transport>::implementation
                             destination[filled] = std::exchange(assembled, {});
                         }
                         ++filled;
-                        if (buffered() >= short_header && filled < destination.size() && remaining)
-                        {
-                            filled += receive_short(destination.subspan(filled));
-                        }
                         if (filled == destination.size() || !buffered() || !remaining)
                         {
                             co_return filled;
