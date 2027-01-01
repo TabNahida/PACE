@@ -2394,12 +2394,140 @@ TEST_CASE("two QUIC RESET_STREAM frames with different codes keep the first one"
     CHECK(test.server->open);
 }
 
+TEST_CASE("QUIC ordered ACKs and one later ACK range need no secondary packet storage")
+{
+    using history = core::loss_history;
+    history h;
+    const core::stamp at{};
+    CHECK_FALSE(h.try_acknowledge(0));
+    CHECK_FALSE(h.try_acknowledge(1));
+    const auto first = h.sent();
+    REQUIRE_FALSE(h.resolve(first, at, history::outcome::lost, 2s));
+    const auto gap = h.sent();
+    for (int i = 0; i < 2048; ++i)
+    {
+        REQUIRE(h.try_acknowledge(h.sent()));
+    }
+    CHECK_FALSE(h.deferred);
+    CHECK(h.start == at);
+    CHECK(h.base == gap);
+    CHECK_FALSE(h.try_acknowledge(gap - 1));
+    CHECK_FALSE(h.try_acknowledge(h.next));
+    SUBCASE("the missing packet is acknowledged")
+    {
+        CHECK(h.try_acknowledge(gap));
+    }
+    SUBCASE("loss is declared before settling the later acknowledgements")
+    {
+        CHECK(h.resolve(gap, at + 3s, history::outcome::lost, 2s));
+    }
+    REQUIRE(h.empty());
+    CHECK_FALSE(h.deferred);
+    CHECK_FALSE(h.start.has_value());
+    CHECK(h.try_acknowledge(h.sent()));
+}
+
+TEST_CASE("QUIC disjoint ACK ranges still break persistent loss runs in send order")
+{
+    using history = core::loss_history;
+    using outcome = history::outcome;
+    history h;
+    const core::stamp at{};
+    const auto first = h.sent();
+    const auto lost = h.sent();
+    REQUIRE(h.try_acknowledge(h.sent()));
+    REQUIRE(h.try_acknowledge(h.sent()));
+    const auto gap = h.sent();
+    const auto last = h.sent();
+    REQUIRE(h.try_acknowledge(last));
+    CHECK_FALSE(h.deferred);
+    CHECK_FALSE(h.resolve(gap, at + 7s, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(lost, at + 2s, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(first, at, outcome::lost, 3s));
+    CHECK_FALSE(h.start.has_value());
+    REQUIRE(h.empty());
+    CHECK(h.try_acknowledge(h.sent()));
+}
+
+TEST_CASE("QUIC delayed ACKs survive bitmap rotation and expansion past its high bit")
+{
+    core::loss_history h;
+    using outcome = core::loss_history::outcome;
+    const core::stamp at{};
+    for (int i = 0; i < 132; ++i)
+    {
+        h.sent();
+    }
+    const auto base = h.base;
+    REQUIRE(h.try_acknowledge(base + 64));
+    REQUIRE(h.try_acknowledge(base + 65));
+    REQUIRE(h.try_acknowledge(base + 66));
+    REQUIRE(h.try_acknowledge(base));
+    CHECK_FALSE(h.deferred);
+    SUBCASE("retire through the first distant range")
+    {
+        for (auto i = base + 1; i < base + 64; ++i)
+        {
+            REQUIRE(h.try_acknowledge(i));
+        }
+        CHECK(h.base == base + 67);
+        CHECK_FALSE(h.deferred);
+    }
+    SUBCASE("another distant range needs individual outcomes")
+    {
+        REQUIRE_FALSE(h.try_acknowledge(base + 131));
+        CHECK_FALSE(h.resolve(base + 131, at + 10s, outcome::lost, 3s));
+        for (auto i = base + 1; i < base + 64; ++i)
+        {
+            CHECK_FALSE(h.resolve(i, at, outcome::lost, 3s));
+        }
+        CHECK(h.base == base + 67);
+        CHECK_FALSE(h.start.has_value());
+        for (auto i = base + 67; i < base + 131; ++i)
+        {
+            CHECK_FALSE(h.resolve(i, at, outcome::rejected, 3s));
+        }
+        CHECK(h.start == at + 10s);
+        CHECK(h.empty());
+    }
+}
+
+TEST_CASE("QUIC repeated socket stalls preserve original times for persistent loss only")
+{
+    using outcome = core::loss_history::outcome;
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    REQUIRE(test.net.run_until([&] { return c.history.empty(); }));
+    const auto at = test.net.now();
+    core::packet_space packets;
+    auto& first = packets.sent[11];
+    first.time = at;
+    first.send_order = c.history.sent();
+    auto& next = packets.sent[12];
+    next.time = at + 4s;
+    next.send_order = c.history.sent();
+    packets.awaiting_send.push_back(11);
+    packets.submitting.push_back(12);
+    for (auto delta : {5s, 6s})
+    {
+        c.stalled_since = at + delta - 1s;
+        c.resume_output(packets, 0, at + delta);
+        CHECK(first.time == at + delta);
+        CHECK(next.time == at + delta);
+        CHECK(packets.last_sent == at + delta);
+    }
+    CHECK_FALSE(c.history.resolve(next.send_order, next.time, outcome::lost, 3s));
+    CHECK(c.history.resolve(first.send_order, first.time, outcome::lost, 3s));
+    CHECK(c.history.empty());
+}
+
 TEST_CASE("QUIC persistent congestion spans a packet number space discarded in between")
 {
     pair test;
     REQUIRE(test.handshake());
     auto& c = *test.client;
-    REQUIRE(test.net.run_until([&] { return c.history.packets.empty(); }));
+    REQUIRE(test.net.run_until([&] { return c.history.empty(); }));
     const auto& cc = c.controller_for(0);
     const auto before = cc.window(cc.controller);
     REQUIRE(before > 2 * quic::cc::cubic::mss);
@@ -2408,11 +2536,11 @@ TEST_CASE("QUIC persistent congestion spans a packet number space discarded in b
     const auto start = test.net.now();
     core::sent_packet first, discarded, last;
     first.time = start;
-    first.send_order = c.history.sent(first.time);
+    first.send_order = c.history.sent();
     discarded.time = start + 1s;
-    discarded.send_order = c.history.sent(discarded.time);
+    discarded.send_order = c.history.sent();
     last.time = start + 2s;
-    last.send_order = c.history.sent(last.time);
+    last.send_order = c.history.sent();
     c.space(kind::handshake).sent[0] = discarded;
     c.discard(kind::handshake);
     CHECK(cc.window(cc.controller) == before);
@@ -2420,7 +2548,7 @@ TEST_CASE("QUIC persistent congestion spans a packet number space discarded in b
     c.resolve(first, core::loss_history::outcome::lost, start + 3s);
     c.resolve(last, core::loss_history::outcome::lost, start + 3s);
     CHECK(cc.window(cc.controller) == 2 * quic::cc::cubic::mss);
-    CHECK(c.history.packets.empty());
+    CHECK(c.history.empty());
 }
 
 namespace

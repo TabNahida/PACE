@@ -6,31 +6,77 @@
 
 namespace pace::quic::detail
 {
-std::uint64_t loss_history::sent(stamp when)
+loss_history::entry& loss_history::defer(std::uint64_t order)
 {
-    packets.push_back({when});
-    return base + packets.size() - 1;
+    if (!deferred)
+    {
+        deferred = std::make_unique<std::deque<entry>>();
+    }
+    // A wider gap or a revised timestamp needs individual slots. The
+    // stored prefix cannot exceed the flight [base, next).
+    const auto count = std::max({order + 1, end_ack, base + 1 + std::bit_width(ack_mask)}) - base;
+    if (count > deferred->max_size())
+    {
+        throw std::length_error("QUIC loss history exceeds addressable size");
+    }
+    if (count > deferred->size())
+    {
+        deferred->resize(static_cast<std::size_t>(count));
+    }
+    while (ack_mask)
+    {
+        const auto index = static_cast<std::size_t>(std::countr_zero(ack_mask)) + 1;
+        (*deferred)[index].result = outcome::acknowledged;
+        ack_mask &= ack_mask - 1;
+    }
+    if (first_ack)
+    {
+        for (auto i = first_ack; i < end_ack; ++i)
+        {
+            (*deferred)[static_cast<std::size_t>(i - base)].result = outcome::acknowledged;
+        }
+        first_ack = end_ack = 0;
+    }
+    return (*deferred)[static_cast<std::size_t>(order - base)];
 }
 
-bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
+void loss_history::retime(const sent_packet& packet)
 {
-    if (order != base)
+    // A blocked socket can revise the same timestamp more than once.
+    // Preserve the original order and interval for persistent congestion.
+    if (packet.send_order >= base && packet.send_order < next)
     {
-        if (order > base && order - base < packets.size())
+        auto& slot = defer(packet.send_order);
+        if (slot.result == outcome::pending)
         {
-            packets[static_cast<std::size_t>(order - base)].result = result;
+            slot = {packet.time, outcome::retimed};
         }
-        // An unresolved earlier transmission still separates the runs.
-        return false;
     }
-    if (packets.empty())
+}
+
+bool loss_history::resolve(std::uint64_t order, stamp sent_at, outcome result, micros duration)
+{
+    if (order < base || order >= next)
     {
         return false;
     }
-    // In-order ACKs need neither an indexed store nor the packet timestamp.
-    // Once a gap closes, consume the following resolved suffix in send order.
+    if (order > base)
+    {
+        // Settle later, in send order, after the gap closes.
+        auto& slot = defer(order);
+        if (slot.result != outcome::retimed)
+        {
+            slot.sent = sent_at;
+        }
+        slot.result = result;
+        return false;
+    }
+    if (deferred && !deferred->empty() && deferred->front().result == outcome::retimed)
+    {
+        sent_at = deferred->front().sent;
+    }
     bool persistent = false;
-    while (result != outcome::pending)
+    while (result != outcome::pending && result != outcome::retimed)
     {
         if (result == outcome::acknowledged)
         {
@@ -38,7 +84,6 @@ bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
         }
         else if (result == outcome::lost)
         {
-            const auto sent_at = packets.front().sent;
             if (!start)
             {
                 start = sent_at;
@@ -49,13 +94,18 @@ bool loss_history::resolve(std::uint64_t order, outcome result, micros duration)
                 start.reset();
             }
         }
-        packets.pop_front();
-        ++base;
-        if (packets.empty())
+        advance();
+        if (!deferred || deferred->empty())
         {
             break;
         }
-        result = packets.front().result;
+        deferred->pop_front();
+        if (deferred->empty())
+        {
+            break;
+        }
+        result = deferred->front().result;
+        sent_at = deferred->front().sent;
     }
     return persistent;
 }
@@ -810,7 +860,7 @@ void connection_state::resolve(const sent_packet& p, loss_history::outcome resul
     }
     auto& transport = recovery_for(id);
     const auto duration = 3 * (pto(false, id) + micros(remote.ack_delay * 1000));
-    if (transport.history.resolve(p.send_order, result, duration))
+    if (transport.history.resolve(p.send_order, p.time, result, duration))
     {
         const auto& binding = controller_for(id);
         binding.persistent(binding.controller, cc::sample{now, p.time, 0, transport.flight});
@@ -867,7 +917,9 @@ void connection_state::resume_output(packet_space& s, std::uint32_t id, stamp no
     {
         if (s.sent.contains(number))
         {
-            s.sent.at(number).time = now;
+            auto& packet = s.sent.at(number);
+            r.history.retime(packet);
+            packet.time = now;
             moved = true;
         }
     };
@@ -1340,7 +1392,10 @@ void connection_state::acknowledge_sent(
     transport.flight -= p.size;
     transport.backoff = 0;
     transport.pending_pto.reset();
-    resolve(p, loss_history::outcome::acknowledged, now, id);
+    if (!transport.history.try_acknowledge(p.send_order))
+    {
+        resolve(p, loss_history::outcome::acknowledged, now, id);
+    }
     if (id || (p.route_id == active_route_id && (on_active_path || has_validated_extra())))
     {
         if (transport.pmtu.large_losses && p.size >= transport.pmtu.smallest_loss)

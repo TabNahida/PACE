@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -545,21 +546,95 @@ struct loss_history
         pending,
         acknowledged,
         lost,
-        rejected
+        rejected,
+        retimed
     };
 
+    // sent_packet already owns the send time until resolution. Store
+    // additional entries only for disjoint gaps or retimed packets.
     struct entry
     {
-        stamp sent;
+        stamp sent{};
         outcome result = outcome::pending;
     };
 
-    std::deque<entry> packets;
+    std::unique_ptr<std::deque<entry>> deferred;
     std::optional<stamp> start;
-    std::uint64_t base = 1;
+    std::uint64_t base = 1, next = 1;
+    // Bit i covers order base + 1 + i. A farther contiguous ACK range
+    // can follow these bits. Neither representation overlaps deferred.
+    std::uint64_t ack_mask{}, first_ack{}, end_ack{};
 
-    std::uint64_t sent(stamp when);
-    bool resolve(std::uint64_t order, outcome result, micros duration);
+    std::uint64_t sent() noexcept
+    {
+        return next++;
+    }
+
+    bool empty() const noexcept
+    {
+        return next == base;
+    }
+
+    // An ordered ACK ends any run of losses. Acknowledgements ahead of
+    // it can be retired together, without retaining the packet times.
+    bool try_acknowledge(std::uint64_t order) noexcept
+    {
+        if (order < base || order >= next || (deferred && !deferred->empty()))
+        {
+            return false;
+        }
+        if (order == base)
+        {
+            start.reset();
+            advance();
+            return true;
+        }
+        if (order == end_ack)
+        {
+            ++end_ack;
+            return true;
+        }
+        const auto gap = order - base - 1;
+        if (gap < 64 && (!first_ack || order < first_ack))
+        {
+            ack_mask |= std::uint64_t{1} << gap;
+            return true;
+        }
+        if (!first_ack)
+        {
+            first_ack = order;
+            end_ack = order + 1;
+            return true;
+        }
+        return false;
+    }
+
+    void retime(const sent_packet& packet);
+    bool resolve(std::uint64_t order, stamp sent_at, outcome result, micros duration);
+
+private:
+    entry& defer(std::uint64_t order);
+
+    void advance() noexcept
+    {
+        ++base;
+        if (ack_mask)
+        {
+            const auto count = static_cast<unsigned>(std::countr_one(ack_mask));
+            if (count)
+            {
+                start.reset();
+                base += count;
+            }
+            ack_mask = count < 63 ? ack_mask >> (count + 1) : 0;
+        }
+        if (base == first_ack)
+        {
+            start.reset();
+            base = end_ack;
+            first_ack = end_ack = 0;
+        }
+    }
 };
 
 using ecn_counts = std::array<std::uint64_t, 3>; // ACK_ECN order: ECT(0), ECT(1), CE.

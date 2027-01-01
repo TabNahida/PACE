@@ -5506,16 +5506,18 @@ TEST_CASE("persistent congestion spans loss detection passes and stops at acknow
     using history = quic::detail::loss_history;
     history h;
     auto now = quic::cc::clock::now();
-    const auto first = h.sent(now), middle = h.sent(now + 2s), last = h.sent(now + 4s);
-    CHECK_FALSE(h.resolve(last, history::outcome::lost, 3s));
-    CHECK_FALSE(h.resolve(first, history::outcome::lost, 3s));
+    const auto first = h.sent();
+    const auto middle = h.sent();
+    const auto last = h.sent();
+    CHECK_FALSE(h.resolve(last, now + 4s, history::outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(first, now, history::outcome::lost, 3s));
     SUBCASE("intervening ACK divides the interval")
     {
-        CHECK_FALSE(h.resolve(middle, history::outcome::acknowledged, 3s));
+        CHECK_FALSE(h.resolve(middle, now + 2s, history::outcome::acknowledged, 3s));
     }
     SUBCASE("continuous losses in send order exceed the duration")
     {
-        CHECK(h.resolve(middle, history::outcome::lost, 3s));
+        CHECK(h.resolve(middle, now + 2s, history::outcome::lost, 3s));
     }
 }
 
@@ -5527,28 +5529,28 @@ TEST_CASE("QUIC loss history retires ordered ACKs and folds a resolved suffix on
     const auto start = quic::cc::clock::now();
     for (int i = 0; i < 1024; ++i)
     {
-        const auto order = h.sent(start);
-        CHECK_FALSE(h.resolve(order, outcome::acknowledged, 3s));
-        REQUIRE(h.packets.empty());
+        const auto order = h.sent();
+        CHECK_FALSE(h.resolve(order, start, outcome::acknowledged, 3s));
+        REQUIRE(h.empty());
     }
-    const auto first = h.sent(start);
-    const auto gap = h.sent(start + 1s);
-    const auto lost = h.sent(start + 5s);
-    const auto ack = h.sent(start + 6s);
-    const auto next = h.sent(start + 7s);
-    CHECK_FALSE(h.resolve(first - 1, outcome::lost, 3s));
-    CHECK_FALSE(h.resolve(next + 1, outcome::lost, 3s));
-    CHECK_FALSE(h.resolve(lost, outcome::lost, 3s));
-    CHECK_FALSE(h.resolve(ack, outcome::acknowledged, 3s));
-    CHECK_FALSE(h.resolve(first, outcome::lost, 3s));
+    const auto first = h.sent();
+    const auto gap = h.sent();
+    const auto lost = h.sent();
+    const auto ack = h.sent();
+    const auto next = h.sent();
+    CHECK_FALSE(h.resolve(first - 1, start, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(next + 1, start + 7s, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(lost, start + 5s, outcome::lost, 3s));
+    CHECK_FALSE(h.resolve(ack, start + 6s, outcome::acknowledged, 3s));
+    CHECK_FALSE(h.resolve(first, start, outcome::lost, 3s));
     CHECK(h.base == gap);
-    CHECK(h.resolve(gap, outcome::rejected, 3s));
-    REQUIRE(h.packets.size() == 1);
+    CHECK(h.resolve(gap, start + 1s, outcome::rejected, 3s));
+    REQUIRE(h.next - h.base == 1);
     CHECK(h.base == next);
     CHECK_FALSE(h.start.has_value());
-    CHECK_FALSE(h.resolve(next, outcome::acknowledged, 3s));
-    CHECK_FALSE(h.resolve(next + 1, outcome::lost, 3s));
-    CHECK(h.packets.empty());
+    CHECK_FALSE(h.resolve(next, start + 7s, outcome::acknowledged, 3s));
+    CHECK_FALSE(h.resolve(next + 1, start + 7s, outcome::lost, 3s));
+    CHECK(h.empty());
 }
 
 TEST_CASE("a ticket issued after compatible version negotiation resumes only at the negotiated version")
