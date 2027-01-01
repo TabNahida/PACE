@@ -47,7 +47,7 @@ struct stream_state
         http::response response{.content_type = {}};
         http::header_map pending_head;
         std::shared_ptr<http::pool_request> job;
-        std::size_t result_index = 0, informational = 0;
+        std::size_t result_index = 0, informational = 0, upload_offset = 0;
     };
 
 private:
@@ -79,18 +79,66 @@ public:
 
     std::shared_ptr<http::stream_exchange> flow;
     std::string outgoing;
-    http::header_map outgoing_trailers;
-    std::size_t offset = 0, header_bytes = 0, header_fields = 0;
-    std::size_t buffered = 0, trailer_bytes = 0, trailer_fields = 0;
-    std::size_t sent_header_bytes = 0, sent_header_fields = 0;
-    std::string_view::size_type authority_index = std::string_view::npos;
+
+    // Keep per-stream storage small for complete requests and buffered
+    // responses. Flow-control stalls, streaming budgets and trailers
+    // share a lazily allocated reactor node when needed.
+    struct stream_extension
+    {
+        http::header_map trailers;
+        // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
+        std::chrono::steady_clock::time_point stalled{};
+        std::uint64_t stalled_service = 0;
+        std::size_t header_bytes = 0, header_fields = 0;
+
+        void charge(const http::header_map& fields)
+        {
+            header_bytes = 0;
+            header_fields = fields.size();
+            for (const auto& field : fields)
+            {
+                header_bytes += field.name.size() + field.value.size() + 32;
+            }
+        }
+
+        limits trailer_limits(limits remaining) const
+        {
+            remaining.max_header_bytes -= header_bytes;
+            remaining.max_header_fields -= header_fields;
+            return remaining;
+        }
+
+        static void* operator new(std::size_t size)
+        {
+            return pace::detail::promise_base::operator new(size);
+        }
+
+        static void operator delete(void* memory, std::size_t size) noexcept
+        {
+            pace::detail::promise_base::operator delete(memory, size);
+        }
+    };
+
+    std::unique_ptr<stream_extension> extra;
+
+    stream_extension& extension()
+    {
+        if (!extra)
+        {
+            extra = std::make_unique<stream_extension>();
+        }
+        return *extra;
+    }
+
+    std::size_t header_bytes = 0, header_fields = 0;
     std::chrono::steady_clock::time_point opened{};
-    // The send timeout: when the stream was first seen waiting for flow-control credit, and the DATA sent by then.
-    std::chrono::steady_clock::time_point stalled{};
-    std::uint64_t stalled_service = 0;
+    std::size_t buffered = 0;
     std::uint16_t authority_default_port = 0;
     bool counted = false;
-    bool incoming_complete = false, trailer_block = false, final_status = false, replied = false, resetting = false;
+    bool incoming_complete = false, trailer_block = false, replied = false, resetting = false;
+    bool final_status : 1 = false;
+    // Only after taking ownership of the retired request's trailer slot.
+    bool reply_trailers : 1 = false;
 };
 } // namespace pace::http2
 
@@ -229,7 +277,9 @@ struct stream : stream_state
     http::detail::request_delivery delivery;
     std::int64_t send_window;
     receive_credit receive_window;
-    body_source body;
+    // Keep the source view and its flag separate so that the node fits
+    // the smaller reactor size class even with an active upload timer.
+    std::string_view buffered_body;
     std::shared_ptr<const std::string> split_body;
     std::optional<std::uint64_t> content_length;
     std::uint64_t received_bytes = 0, last_service = 0;
@@ -239,6 +289,7 @@ struct stream : stream_state
     bool remote_closed = false;
     bool received_head = false;
     bool merge_cookies = false;
+    bool provided = false;
     bool deferred = false;
     bool data_finished = false;
     bool head_request = false;
@@ -257,6 +308,27 @@ struct stream : stream_state
         , send_window(send)
         , receive_window{.available = receive}
     {
+    }
+
+    void set_body(body_source body) noexcept
+    {
+        buffered_body = body.buffered;
+        provided = body.provided;
+    }
+
+    bool has_body() const noexcept
+    {
+        return provided || !buffered_body.empty();
+    }
+
+    bool has_trailers() const noexcept
+    {
+        return reply_trailers || (extra && !extra->trailers.empty());
+    }
+
+    http::header_map& outgoing_trailers()
+    {
+        return reply_trailers ? request().trailers : extension().trailers;
     }
 
     void resume_data() noexcept
@@ -1206,7 +1278,7 @@ struct engine_state
 
     bool writable(const stream& state) const
     {
-        return state.body.has_body() && !state.deferred
+        return state.has_body() && !state.deferred
                && (state.data_finished || (send_window > 0 && state.send_window > 0));
     }
 
@@ -1225,7 +1297,7 @@ struct engine_state
             }
             if (!writable(item))
             {
-                starved = starved || (!item.deferred && item.body.has_body());
+                starved = starved || (!item.deferred && item.has_body());
                 continue;
             }
             if (give_turn)
@@ -1304,7 +1376,7 @@ struct engine_state
             return false;
         }
         // Only stream-owned bytes can outlive the body source. The remaining view is always a suffix.
-        const auto remaining = item.body.buffered.size();
+        const auto remaining = item.buffered_body.size();
         if (remaining > owner.size() || payload.size() > owner.size() - remaining)
         {
             return false;
@@ -1361,7 +1433,7 @@ struct engine_state
             {
                 item.split_body =
                     std::allocate_shared<std::string>(reactor_allocator<std::string>{}, std::move(item.outgoing));
-                item.body.buffered = std::string_view(*item.split_body).substr(begin + payload.size());
+                item.buffered_body = std::string_view(*item.split_body).substr(begin + payload.size());
             }
             // A vector growth may have relocated earlier descriptors. Move
             // the pin after appending instead of incrementing the shared
@@ -1527,7 +1599,7 @@ struct engine_state
         item.head_request = method == "HEAD";
         item.connect_request = method == "CONNECT";
         item.client().pending_head = std::move(fields);
-        item.body = body;
+        item.set_body(body);
         local_requests.push_back(id);
         return {id, item};
     }
@@ -1571,7 +1643,7 @@ struct engine_state
         }
         if (has_body)
         {
-            item.body = body;
+            item.set_body(body);
             if (item.last_service != data_bytes)
             {
                 item.service_at_open = false;
@@ -2414,16 +2486,16 @@ private:
             std::min({send_window, item.send_window, static_cast<std::int64_t>(payload_limit)})
         ));
         auto status = body_status::more;
-        const bool buffered = !item.body.buffered.empty();
+        const bool buffered = !item.buffered_body.empty();
         bool borrow = false;
         std::string_view payload;
         if (buffered)
         {
-            payload = item.body.buffered.substr(0, capacity);
-            item.body.buffered.remove_prefix(payload.size());
-            if (item.body.buffered.empty())
+            payload = item.buffered_body.substr(0, capacity);
+            item.buffered_body.remove_prefix(payload.size());
+            if (item.buffered_body.empty())
             {
-                status = item.outgoing_trailers.empty() ? body_status::end : body_status::trailers;
+                status = item.has_trailers() ? body_status::trailers : body_status::end;
             }
         }
         else
@@ -2485,12 +2557,12 @@ private:
         last_incremental[item.priority.urgency] = id;
         if (eof)
         {
-            item.body = {};
+            item.set_body({});
             item.split_body.reset();
             if (!end)
             {
                 const auto before = queued.size();
-                send_headers(id, item.outgoing_trailers, flag_end_stream);
+                send_headers(id, item.outgoing_trailers(), flag_end_stream);
                 if (auto* observation = item.delivery.get(); observation && !failed)
                 {
                     observation->bytes += queued.size() - before;
@@ -2543,11 +2615,11 @@ private:
         auto& frames = headers_first && streams.size() == 1 ? queued : output;
         for (const auto& [id, item] : streams)
         {
-            const auto payload = item.body.buffered;
+            const auto payload = item.buffered_body;
             const auto count = static_cast<std::int64_t>(payload.size());
             if (payload.empty() || payload.size() > inline_body_limit || !item.remote_closed || item.deferred
-                || item.flow || item.split_body || !item.outgoing_trailers.empty() || item.delivery.get()
-                || count > credit || count > item.send_window || sent - last_fair_service >= service_interval
+                || item.flow || item.split_body || item.has_trailers() || item.delivery.get() || count > credit
+                || count > item.send_window || sent - last_fair_service >= service_interval
                 || room < 2 * frame_header_size || frame_header_size + payload.size() > room)
             {
                 return;
@@ -2608,7 +2680,7 @@ private:
             for (auto remaining = streams.size(); remaining && !failed; --remaining)
             {
                 const auto first = streams.begin();
-                finish_data(first, body_status::end, first->second.body.buffered.size());
+                finish_data(first, body_status::end, first->second.buffered_body.size());
             }
         }
     }
@@ -2630,9 +2702,9 @@ private:
             ++active_local;
             auto& item = it->second;
             auto& head = item.client().pending_head;
-            send_headers(id, head, item.body.provided ? flag_none : flag_end_stream);
+            send_headers(id, head, item.provided ? flag_none : flag_end_stream);
             head.clear();
-            item.local_closed = !item.body.provided;
+            item.local_closed = !item.provided;
         }
         // Grow only on observed bulk DATA from two streams in this turn.
         // Keep the selected stream and its frame limit. Never wait for another producer.
@@ -2655,7 +2727,7 @@ private:
             for (auto it = streams.begin(); it != streams.end(); ++it)
             {
                 const auto& item = it->second;
-                if (item.send_window > 0 || item.data_finished || item.deferred || item.body.buffered.empty())
+                if (item.send_window > 0 || item.data_finished || item.deferred || item.buffered_body.empty())
                 {
                     break;
                 }
@@ -2680,7 +2752,7 @@ private:
                 // before a short batch tail clips its DATA below the threshold.
                 if (budget == batch_size && bulk_stream && it->first != bulk_stream
                     && room < default_frame_size + frame_header_size
-                    && it->second.body.buffered.size() >= default_frame_size / 2
+                    && it->second.buffered_body.size() >= default_frame_size / 2
                     && send_window >= default_frame_size / 2 && it->second.send_window >= default_frame_size / 2)
                 {
                     budget = bulk_write_budget;
@@ -2698,7 +2770,7 @@ private:
             // Only complete, gatherable shared bodies can count together
             // toward a bulk turn. Exclude inline fragments and split tails.
             constexpr auto threshold = default_frame_size / 2;
-            const auto length = it->second.body.buffered.size();
+            const auto length = it->second.buffered_body.size();
             const bool shared = can_extend && budget == batch_size && !prioritized && length >= default_frame_size / 8
                                 && length < threshold && it->second.split_body
                                 && length == it->second.split_body->size();

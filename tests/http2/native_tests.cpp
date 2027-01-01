@@ -818,7 +818,7 @@ TEST_CASE("HTTP/2 drains a buffered response across window updates before its tr
     server h2;
     h2.receive(frame(wire::settings, 0, 0, hex("000400000003")));
     h2.receive(frame(wire::headers, 5, 1, get_block));
-    h2.engine.open_streams().at(1).outgoing_trailers = {{"x", "end"}};
+    h2.engine.open_streams().at(1).extension().trailers = {{"x", "end"}};
     h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = "abcdef"});
     CHECK(h2.send().ends_with(frame(wire::data, 0, 1, "abc")));
     CHECK(h2.send().empty());
@@ -2276,8 +2276,8 @@ TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix 
     REQUIRE(h2.engine.connection_send_window() == 0);
     REQUIRE(state.split_body);
     const std::weak_ptr<const std::string> owner = state.split_body;
-    CHECK(state.body.buffered == last);
-    CHECK(state.body.buffered.data() == state.split_body->data() + first.size());
+    CHECK(state.buffered_body == last);
+    CHECK(state.buffered_body.data() == state.split_body->data() + first.size());
     REQUIRE_FALSE(batch.bodies.empty());
     CHECK(batch.bodies.back().owner == state.split_body);
     CHECK(owner.use_count() == 2);
@@ -2349,7 +2349,7 @@ TEST_CASE("HTTP/2 client submission returns the queued stream with its own initi
     CHECK(second.send_window == 4096);
     CHECK(first.head_request);
     CHECK_FALSE(second.head_request);
-    CHECK(second.body.provided);
+    CHECK(second.provided);
     CHECK(&first == &engine.open_streams().at(id));
     CHECK(engine.open_streams().at(id).client().result_index == 42);
     CHECK(&second == &engine.open_streams().at(next_id));
@@ -2369,7 +2369,7 @@ TEST_CASE("HTTP/2 defers upload data and trailers until the peer opens a stream 
         {{":method", "POST"}, {":scheme", "https"}, {":authority", "a.example"}, {":path", "/"}},
         {.buffered = "abc", .provided = true}
     );
-    upload.outgoing_trailers = {{"x-finish", "yes"}};
+    upload.extension().trailers = {{"x-finish", "yes"}};
     engine.take_output(output);
     CHECK(output.empty());
     CHECK_FALSE(engine.want_write());
@@ -3559,7 +3559,7 @@ TEST_CASE("an HTTP/2 body the handler ends with trailers sends them after its DA
     h2.events.body = [&](std::int32_t id, std::size_t capacity)
     {
         CHECK(capacity != 0);
-        h2.engine.open_streams().at(id).outgoing_trailers = {{"x-trailer", "end"}};
+        h2.engine.open_streams().at(id).extension().trailers = {{"x-trailer", "end"}};
         return wire::body_chunk{"x", wire::body_status::trailers};
     };
     h2.receive(frame(wire::headers, 5, 1, get_block));

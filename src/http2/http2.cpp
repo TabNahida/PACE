@@ -1030,16 +1030,11 @@ struct session
         auto& text = field.value;
         if (state.trailer_block)
         {
-            const auto size = key.size() + text.size() + 32;
-            if (key.starts_with(':') || key == "content-length" || key == "host" || key == "te"
-                || state.trailer_fields == bounds.max_trailer_fields
-                || size > bounds.max_trailer_bytes - state.trailer_bytes)
+            if (key.starts_with(':') || key == "content-length" || key == "host" || key == "te")
             {
                 reset(id, state, wire::protocol_error);
                 return;
             }
-            ++state.trailer_fields;
-            state.trailer_bytes += size;
             (state.flow ? state.flow->trailers
              : server   ? state.request().trailers
                         : state.response().trailers)
@@ -1070,7 +1065,6 @@ struct session
         }
         else if (key == ":authority" && server)
         {
-            state.authority_index = state.request().headers.size();
             state.request().headers.push_back({"host", std::string(std::move(text)), field.never_index});
         }
         else if (key == ":scheme" && server)
@@ -1141,7 +1135,6 @@ struct session
                     state.authority_default_port = value == "https" ? 443 : value == "http" ? 80 : 0;
                     break;
                 case 'a':
-                    state.authority_index = 0;
                     append("host", value);
                     break;
                 default:
@@ -1174,7 +1167,6 @@ struct session
                     state.authority_default_port = field.value == "https" ? 443 : field.value == "http" ? 80 : 0;
                     break;
                 case 'a':
-                    state.authority_index = 0;
                     field.name = "host";
                     *next++ = std::move(field);
                     break;
@@ -1193,8 +1185,12 @@ struct session
         {
             return;
         }
+        // Trailers arrive as one complete field section, including all
+        // CONTINUATION frames. HPACK already charged every name and value.
         if (list_size > bounds.max_header_bytes - state.header_bytes
-            || decoded.size() > bounds.max_header_fields - state.header_fields)
+            || decoded.size() > bounds.max_header_fields - state.header_fields
+            || (state.trailer_block
+                && (list_size > bounds.max_trailer_bytes || decoded.size() > bounds.max_trailer_fields)))
         {
             reset(id, state, wire::protocol_error);
             return;
@@ -1324,13 +1320,16 @@ struct session
             }
             if (request.method == "CONNECT" && request.connect_protocol.empty())
             {
-                if (state.authority_index == std::string_view::npos
-                    || !http::http_url::valid_connect_authority(request.headers[state.authority_index].value))
+                // Classic CONNECT requires :authority. It precedes all
+                // ordinary fields and is the only pseudo-field mapped
+                // into the validated request's headers.
+                if (request.headers.empty() || request.headers.front().name != "host"
+                    || !http::http_url::valid_connect_authority(request.headers.front().value))
                 {
                     reset(id, state, wire::protocol_error);
                     return;
                 }
-                request.target = request.headers[state.authority_index].value;
+                request.target = request.headers.front().value;
                 request.form = http::target_form::authority;
             }
             else if (request.target == "*")
@@ -1583,10 +1582,8 @@ struct session
         {
             try
             {
-                auto remaining = bounds;
-                remaining.max_header_bytes -= stream.sent_header_bytes;
-                remaining.max_header_fields -= stream.sent_header_fields;
-                take_trailers(stream.outgoing_trailers, fields, remaining);
+                auto& extra = stream.extension();
+                take_trailers(extra.trailers, fields, extra.trailer_limits(bounds));
             }
             catch (const std::logic_error&)
             {
@@ -1604,7 +1601,7 @@ struct session
 
     static bool has_response_data(const wire::stream& stream)
     {
-        return !stream.resetting && (!stream.body.buffered.empty() || (stream.flow && !stream.flow->output.empty()));
+        return !stream.resetting && (!stream.buffered_body.empty() || (stream.flow && !stream.flow->output.empty()));
     }
 
     // The stream has response data to send and its own flow-control window is closed. A stream that waits for the
@@ -1657,20 +1654,23 @@ struct session
             }
             return {.bytes = bytes, .borrow_through_write = flow.borrow_output};
         }
+        if (server)
+        {
+            // Buffered responses use body.buffered. Only trailers can remain.
+            return {.status = end_body(state)};
+        }
         // A buffered client upload can retire in finish_data. Frame its
         // bytes immediately and never lend them to a pending write.
-        const auto bytes = std::string_view(state.outgoing).substr(state.offset, capacity);
-        state.offset += bytes.size();
-        return {
-            .bytes = bytes,
-            .status = state.offset == state.outgoing.size() ? end_body(state) : wire::body_status::more
-        };
+        auto& offset = state.client().upload_offset;
+        const auto bytes = std::string_view(state.outgoing).substr(offset, capacity);
+        offset += bytes.size();
+        return {.bytes = bytes, .status = offset == state.outgoing.size() ? end_body(state) : wire::body_status::more};
     }
 
     // The body has ended: the stream ends with it or with the trailers.
     static wire::body_status end_body(wire::stream& state)
     {
-        return state.outgoing_trailers.empty() ? wire::body_status::end : wire::body_status::trailers;
+        return state.has_trailers() ? wire::body_status::trailers : wire::body_status::end;
     }
 
     void submit_batch(const std::string& authority, std::vector<http::request>& pending, const std::string& scheme)
@@ -1772,11 +1772,13 @@ struct session
         }
         client.result_index = index;
         state.outgoing = std::move(request.body);
-        state.outgoing_trailers = std::move(fields.trailers);
-        state.sent_header_fields = client.pending_head.size();
-        for (const auto& field : client.pending_head)
+        if (!fields.trailers.empty())
         {
-            state.sent_header_bytes += field.name.size() + field.value.size() + 32;
+            state.extension().trailers = std::move(fields.trailers);
+        }
+        if (streaming)
+        {
+            state.extension().charge(client.pending_head);
         }
         if (streaming && state.flow->write_finished && state.flow->output.empty())
         {
@@ -1844,7 +1846,7 @@ struct session
         const bool no_body =
             !tunnel && (state.head_request || result.status == 204 || result.status == 205 || result.status == 304);
         if (!result.body.empty() && !streaming && !no_body && !tunnel && result.headers.empty()
-            && result.trailers.empty() && state.outgoing_trailers.empty() && !state.split_body
+            && result.trailers.empty() && !state.has_trailers() && !state.split_body
             && reuse_buffered(id, state, result))
         {
             return;
@@ -2024,19 +2026,27 @@ struct session
         }
         if (!no_body && !result.trailers.empty())
         {
-            take_trailers(state.outgoing_trailers, result.trailers, bounds, headers);
+            if (!streaming && !state.flow && state.incoming_complete)
+            {
+                // Both the request and its handler are finished. Do not
+                // keep two trailer containers alive during a blocked write.
+                auto& retired = state.request().trailers;
+                retired.clear();
+                take_trailers(retired, result.trailers, bounds, headers);
+                state.reply_trailers = true;
+            }
+            else
+            {
+                take_trailers(state.extension().trailers, result.trailers, bounds, headers);
+            }
         }
-        else if (!state.outgoing_trailers.empty())
+        else if (state.has_trailers())
         {
-            check_combined_headers(headers, state.outgoing_trailers, bounds);
+            check_combined_headers(headers, state.outgoing_trailers(), bounds);
         }
         if (streaming)
         {
-            for (const auto& field : headers)
-            {
-                state.sent_header_bytes += field.name.size() + field.value.size() + 32;
-            }
-            state.sent_header_fields = headers.size();
+            state.extension().charge(headers);
         }
         // A handler may have completed an empty response before we serialize its head. Keep
         // END_STREAM on HEADERS (not an empty DATA frame), notably for gRPC Trailers-Only.
@@ -2044,7 +2054,7 @@ struct session
                                   && state.flow->outgoing_trailers.empty();
         const auto& payload = state.split_body ? *state.split_body : state.outgoing;
         wire::body_source body{
-            .provided = !no_body && !headers_only && (streaming || !payload.empty() || !state.outgoing_trailers.empty())
+            .provided = !no_body && !headers_only && (streaming || !payload.empty() || state.has_trailers())
         };
         if (!streaming && !payload.empty())
         {
@@ -2792,10 +2802,8 @@ task<void> drive_server(
                         {
                             try
                             {
-                                auto remaining = bounds;
-                                remaining.max_header_bytes -= stream.sent_header_bytes;
-                                remaining.max_header_fields -= stream.sent_header_fields;
-                                take_trailers(stream.outgoing_trailers, flow.outgoing_trailers, remaining);
+                                auto& extra = stream.extension();
+                                take_trailers(extra.trailers, flow.outgoing_trailers, extra.trailer_limits(bounds));
                             }
                             catch (const std::logic_error&)
                             {
@@ -2941,17 +2949,20 @@ task<void> drive_server(
             {
                 if (!session::awaits_credit(stream))
                 {
-                    stream.stalled = {};
+                    if (stream.extra)
+                    {
+                        stream.extra->stalled = {};
+                    }
+                    continue;
                 }
-                else if (
-                    stream.stalled == std::chrono::steady_clock::time_point{}
-                    || stream.last_service != stream.stalled_service
-                )
+                auto& waiting_credit = stream.extension();
+                if (waiting_credit.stalled == std::chrono::steady_clock::time_point{}
+                    || stream.last_service != waiting_credit.stalled_service)
                 {
-                    stream.stalled = now;
-                    stream.stalled_service = stream.last_service;
+                    waiting_credit.stalled = now;
+                    waiting_credit.stalled_service = stream.last_service;
                 }
-                else if (now - stream.stalled >= *state.send_timeout)
+                else if (now - waiting_credit.stalled >= *state.send_timeout)
                 {
                     state.reset(id, stream, wire::cancel);
                     progress = true;

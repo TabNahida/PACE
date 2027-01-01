@@ -1754,7 +1754,7 @@ TEST_CASE("HTTP/2 batch exchange and single GET round trip")
     }
 }
 
-TEST_CASE("HTTP/2 keeps HEAD and GET trailers separate when a batch completes out of order")
+TEST_CASE("HTTP/2 keeps request and response trailers separate in an out-of-order batch")
 {
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
@@ -1786,6 +1786,19 @@ TEST_CASE("HTTP/2 keeps HEAD and GET trailers separate when a batch completes ou
                     get_finished.set();
                 }
             );
+            routes.post(
+                "/item",
+                [](const h::request& request)
+                {
+                    require(request.trailers.get("x-private") == "input", "missing request trailer");
+                    h::response reply;
+                    if (!request.body.empty())
+                    {
+                        reply.trailers.push_back({"X-Out", "reply"});
+                    }
+                    return reply;
+                }
+            );
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
@@ -1796,12 +1809,14 @@ TEST_CASE("HTTP/2 keeps HEAD and GET trailers separate when a batch completes ou
                     );
                     std::vector<h::request> batch{
                         {.method = "HEAD", .target = "/item"},
-                        {.method = "GET", .target = "/item", .trailers = {{"x-end", "request"}}}
+                        {.method = "GET", .target = "/item", .trailers = {{"x-end", "request"}}},
+                        {.method = "POST", .target = "/item", .body = "data", .trailers = {{"x-private", "input"}}},
+                        {.method = "POST", .target = "/item", .trailers = {{"x-private", "input"}}}
                     };
                     auto peer = co_await pace::tcp::connect(listener.local_endpoint());
                     const auto replies =
                         co_await pace::http2::async_exchange(std::move(peer), "localhost", std::move(batch));
-                    require(replies.size() == 2, "incomplete batch");
+                    require(replies.size() == 4, "incomplete batch");
                     const auto& head = replies[0];
                     require(head.status == 200 && head.header("content-length") == "4", "HEAD metadata");
                     require(head.body.empty() && head.trailers.empty(), "HEAD sent a body or trailers");
@@ -1809,6 +1824,13 @@ TEST_CASE("HTTP/2 keeps HEAD and GET trailers separate when a batch completes ou
                     require(get.status == 200 && get.body == "data", "GET response out of order");
                     require(!get.headers.contains("link") && !get.headers.contains("x-end"), "final GET headers");
                     require(get.trailers.size() == 1 && get.trailers.get("x-end") == "reply-request", "GET trailer");
+                    const auto& sent = replies[2];
+                    require(
+                        sent.status == 200 && sent.body.empty() && sent.trailers.size() == 1
+                            && sent.trailers.get("x-out") == "reply",
+                        "retired request fields in response trailers"
+                    );
+                    require(replies[3].status == 200 && replies[3].trailers.empty(), "request trailer echoed");
                     co_await std::move(server);
                 }
             );
@@ -2532,11 +2554,21 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
             const auto handler = [&](pace::http::request request)
             {
                 ++calls;
+                if (!request.trailers.empty())
+                {
+                    require(
+                        request.trailers.size() == 2 && request.trailers.get("x-b") == std::string(55, 'b'),
+                        "incomplete trailers"
+                    );
+                    return pace::http::text(std::string(request.trailers.get("x-a")));
+                }
                 return pace::http::text(request.body.empty() ? "ok" : request.body);
             };
             pace::http2::limits bounds;
             bounds.max_body_bytes = 8;
             bounds.max_buffered_body_bytes = 10;
+            bounds.max_trailer_fields = 2;
+            bounds.max_trailer_bytes = 128;
             co_await pace::with_task_group(
                 {.deadline = pace::deadline::after(3s)},
                 [&](pace::task_group& group) -> pace::task<void>
@@ -2576,7 +2608,24 @@ TEST_CASE("HTTP/2 rejects body, aggregate receive and trailer limits on individu
                     co_await read_reset(peer, 11);
                     co_await peer.write_all(pace::as_bytes(frame(1, 5, 13, basic_request)));
                     co_await expect_body(peer, 13, "ok");
-                    require(calls == 3, "invalid requests reached the handler");
+                    // Two fields, exactly 128 bytes including the two HPACK charges.
+                    const auto first = literal("x-a", "one");
+                    const auto last = literal("x-b", std::string(55, 'b'));
+                    bytes = frame(1, 4, 15, post) + frame(1, 1, 15, first) + frame(9, 4, 15, last);
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    co_await expect_body(peer, 15, "one");
+                    bytes = frame(1, 4, 17, post) + frame(1, 1, 17, first)
+                            + frame(9, 4, 17, literal("x-b", std::string(56, 'b')));
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    co_await read_reset(peer, 17);
+                    // Three fields fit the byte budget but exceed the field count.
+                    bytes = frame(1, 4, 19, post)
+                            + frame(1, 5, 19, literal("x", "a") + literal("y", "b") + literal("z", "c"));
+                    co_await peer.write_all(pace::as_bytes(bytes));
+                    co_await read_reset(peer, 19);
+                    co_await peer.write_all(pace::as_bytes(frame(1, 5, 21, basic_request)));
+                    co_await expect_body(peer, 21, "ok");
+                    require(calls == 5, "invalid requests reached the handler");
                     co_await peer.close_gracefully();
                     co_await std::move(server);
                 }
@@ -4506,7 +4555,7 @@ TEST_CASE("HTTP/2 CONNECT requires a destination port and signals tunnel transpo
                     const auto setup = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0);
                     co_await write(peer, setup + frame(1, 4, 1, connect + literal(":authority", "host.example")));
                     co_await read_reset(peer, 1);
-                    co_await write(peer, frame(1, 4, 3, connect + literal(":authority", "host.example:80")));
+                    co_await write(peer, frame(1, 4, 3, literal(":authority", "host.example:80") + connect));
                     while ((co_await next_frame(peer)).id != 3)
                     {
                     }
