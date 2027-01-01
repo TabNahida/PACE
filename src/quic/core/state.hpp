@@ -923,27 +923,44 @@ struct send_slab
     std::array<std::byte, 65536> data{};
     std::size_t used{};
     const local_port* writer{}; // Identity only while queued slices keep the block alive.
+
+    std::span<std::byte> append(std::size_t size)
+    {
+        auto region = std::span(data).subspan(used, size);
+        used += size;
+        return region;
+    }
 };
 
 struct send_slice
 {
     std::shared_ptr<send_slab> slab{};
     std::span<std::byte> bytes{};
-    std::shared_ptr<crypto::header_protection> header_key{};
-    std::size_t number_offset{};
 };
 
-// Neighboring datagrams in one paced send often have an identical
-// destination and source. Pin that snapshot, never the connection itself.
+// Neighbors in one pacing turn pin one immutable route, storage block and
+// header context. The socket may accept only a prefix, or keep one packet
+// across suspension. Each packet independently keeps the snapshot alive.
 struct packet_route
 {
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
     std::weak_ptr<connection_state> connection;
 
-    packet_route(udp::endpoint to, const udp::packet_info* from, std::weak_ptr<connection_state> owner)
+    std::shared_ptr<send_slab> slab;
+    std::shared_ptr<crypto::header_protection> header_key;
+
+    packet_route(
+        udp::endpoint to,
+        const udp::packet_info* from,
+        std::weak_ptr<connection_state> owner,
+        std::shared_ptr<send_slab> block = {},
+        std::shared_ptr<crypto::header_protection> key = {}
+    )
         : peer(std::move(to))
         , connection(std::move(owner))
+        , slab(std::move(block))
+        , header_key(std::move(key))
     {
         if (from && !from->local_address.empty())
         {
@@ -973,14 +990,15 @@ struct outgoing_packet
     std::shared_ptr<const packet_route> route;
     buffer data;
     bool candidate_path{}, ect0{}, path_mtu_limited{};
+    std::uint8_t number_offset{}; // Nonzero until the short header has been protected.
     std::uint32_t path_id{};
     std::optional<queued_packet> quic;
     std::size_t extra_slots{};
-    send_slice slice{};
+    std::span<std::byte> region{};
 
     bytes payload() const
     {
-        return slice.slab ? bytes(slice.bytes) : bytes(data);
+        return region.empty() ? bytes(data) : bytes(region);
     }
 };
 
@@ -1210,7 +1228,15 @@ struct local_port : std::enable_shared_from_this<local_port>
         }
     }
 
-    send_slice acquire_slice(std::size_t size);
+    // Borrow only until the next operation on the port or worker cache.
+    // Pin the selected block before appending any bytes.
+    const std::shared_ptr<send_slab>& select_slab(std::size_t size) const;
+
+    send_slice acquire_slice(std::size_t size)
+    {
+        const auto& block = select_slab(size);
+        return block ? send_slice{block, block->append(size)} : send_slice{};
+    }
 
     // Finish the same-key prefix before exposing any packet bytes to a UDP writer.
     void protect_front(std::size_t offset = 0);
@@ -1443,7 +1469,8 @@ struct endpoint : std::enable_shared_from_this<endpoint>
         bool path_mtu_limited,
         const std::optional<queued_packet>& quic,
         bool* filtered,
-        send_slice&& slice,
+        std::span<std::byte> region,
+        std::uint8_t number_offset,
         bool reserved
     );
 

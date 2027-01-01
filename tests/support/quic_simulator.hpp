@@ -681,7 +681,7 @@ inline void quic_node::drain(core::local_port& socket)
             {
                 break;
             }
-            if (socket.packets.front().slice.header_key)
+            if (socket.packets.front().number_offset)
             {
                 socket.protect_front();
             }

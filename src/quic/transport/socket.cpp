@@ -352,7 +352,7 @@ std::size_t send_batch(
             packet.route->source ? &*packet.route->source : nullptr,
             packet.ect0 && socket.can_mark(socket.state.get()),
             packet.path_mtu_limited,
-            packet.slice.slab.get()
+            packet.route->slab.get()
         };
     };
     udp::send_batch batch;
@@ -366,7 +366,7 @@ std::size_t send_batch(
             break;
         }
         auto& packet = packets[count];
-        if (packet.slice.header_key)
+        if (packet.number_offset)
         {
             if (!count || !offload)
             {
@@ -486,7 +486,7 @@ void complete_sent(engine& owner, local_port& output, std::size_t count)
 
 bool protect_ready(engine& owner, local_port& output)
 {
-    if (!output.packets.front().slice.header_key)
+    if (!output.packets.front().number_offset)
     {
         return true;
     }

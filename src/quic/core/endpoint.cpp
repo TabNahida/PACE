@@ -712,51 +712,44 @@ void local_port::protect_front(std::size_t offset)
 {
     constexpr std::size_t max_headers = 64;
     std::array<std::array<std::byte, 16>, max_headers> samples{};
-    const auto& key = packets[offset].slice.header_key;
+    const auto& key = packets[offset].route->header_key;
     std::size_t count = 0;
     while (offset + count < packets.size() && count < samples.size())
     {
         const auto& packet = packets[offset + count];
-        const auto& slice = packet.slice;
-        if (slice.header_key != key)
+        if (!packet.number_offset || packet.route->header_key != key)
         {
             break;
         }
-        std::ranges::copy(packet.payload().subspan(slice.number_offset + 4).first<16>(), samples[count++].begin());
+        std::ranges::copy(packet.payload().subspan(packet.number_offset + 4).first<16>(), samples[count++].begin());
     }
     crypto::packet_cipher::masks(*key, std::span(samples).first(count));
     for (std::size_t i = 0; i < count; ++i)
     {
         auto& packet = packets[offset + i];
-        auto& slice = packet.slice;
-        auto data = slice.slab ? slice.bytes : std::span(packet.data);
+        auto data = packet.region.empty() ? std::span(packet.data) : packet.region;
         const auto& mask = samples[i];
         data[0] ^= mask[0] & std::byte{31};
         for (std::size_t j = 0; j < 4; ++j)
         {
-            data[slice.number_offset + j] ^= mask[1 + j];
+            data[packet.number_offset + j] ^= mask[1 + j];
         }
-        slice.header_key.reset();
+        packet.number_offset = 0;
     }
 }
 
-send_slice local_port::acquire_slice(std::size_t size)
+const std::shared_ptr<send_slab>& local_port::select_slab(std::size_t size) const
 {
     // Continue the last queued datagram's allocation first. Besides
     // avoiding the worker scan, this keeps a short tail next to its GSO
     // run even when an older slab could accommodate the same tail.
-    const auto append = [size](const std::shared_ptr<send_slab>& block) -> send_slice
+    static const std::shared_ptr<send_slab> empty;
+    if (!packets.empty() && packets.back().route)
     {
-        const auto region = std::span(block->data).subspan(block->used, size);
-        block->used += size;
-        return {block, region};
-    };
-    if (!packets.empty())
-    {
-        const auto& last = packets.back().slice.slab;
+        const auto& last = packets.back().route->slab;
         if (last && last->writer == this && size <= last->data.size() - last->used)
         {
-            return append(last);
+            return last;
         }
     }
 
@@ -780,13 +773,13 @@ send_slice local_port::acquire_slice(std::size_t size)
             ++owned;
             if (size <= block->data.size() - block->used)
             {
-                return append(block);
+                return block;
             }
         }
     }
     if (size > sizeof(send_slab::data))
     {
-        return {};
+        return empty;
     }
     if (!spare || owned == 2)
     {
@@ -796,13 +789,13 @@ send_slice local_port::acquire_slice(std::size_t size)
         constexpr auto deep = 2 * (sizeof(send_slab::data) / ethernet_payload);
         if (cached_limit < 32 || packets.size() < deep || size < base_mtu || size > ethernet_payload)
         {
-            return {};
+            return empty;
         }
         spare = &blocks.slots[send_blocks::regular + blocks.cursor];
         blocks.cursor = (blocks.cursor + 1) % send_blocks::burst;
         if (spare->slab && spare->slab.use_count() != 1)
         {
-            return {};
+            return empty;
         }
     }
     if (!spare->slab)
@@ -813,8 +806,8 @@ send_slice local_port::acquire_slice(std::size_t size)
     spare->recent = true;
     auto& block = *spare->slab;
     block.writer = this;
-    block.used = size;
-    return {spare->slab, std::span(block.data).first(size)};
+    block.used = 0;
+    return spare->slab;
 }
 
 bool endpoint::send(
@@ -838,7 +831,8 @@ bool endpoint::send(
             send_allocator<packet_route>{},
             std::move(to),
             source,
-            std::move(connection)
+            std::move(connection),
+            std::move(slice.slab)
         ),
         std::move(data),
         via,
@@ -848,7 +842,8 @@ bool endpoint::send(
         path_mtu_limited,
         quic,
         filtered,
-        std::move(slice),
+        slice.bytes,
+        0,
         reserved
     );
 }
@@ -863,13 +858,14 @@ bool endpoint::enqueue_packet(
     bool path_mtu_limited,
     const std::optional<queued_packet>& quic,
     bool* filtered,
-    send_slice&& slice,
+    std::span<std::byte> region,
+    std::uint8_t number_offset,
     bool reserved
 )
 {
     // The queue a datagram joins is its port's: the core owns it, and the host only drains it.
     auto& output = via ? *via : *port;
-    const auto size = slice.slab ? slice.bytes.size() : data.size();
+    const auto size = region.empty() ? data.size() : region.size();
     if (!live() || (!reserved && !output.has_room(size)))
     {
         return false;
@@ -893,10 +889,11 @@ bool endpoint::enqueue_packet(
         candidate_path,
         ect0,
         path_mtu_limited,
+        number_offset,
         path_id,
         quic,
         extra,
-        std::move(slice)
+        region
     );
     output.jumbo_slots += extra;
     ++output.queued;

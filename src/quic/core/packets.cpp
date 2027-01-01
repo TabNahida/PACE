@@ -326,27 +326,59 @@ bool connection_state::send_packet(
     const auto pn = s.next++;
     buffer packet;
     buffer traced_body;
-    send_slice slice;
+    const auto route =
+        [&](const std::shared_ptr<send_slab>& block,
+            const std::shared_ptr<crypto::header_protection>& mask) -> std::shared_ptr<const packet_route>
+    {
+        const auto* source = probe ? probe->source : primary_source(socket);
+        if (!probe && turn && turn->route && turn->route->slab == block && turn->route->header_key == mask
+            && turn->route->matches(peer, source))
+        {
+            return turn->route;
+        }
+        auto snapshot = std::allocate_shared<packet_route>(
+            send_allocator<packet_route>{},
+            probe ? probe->peer : peer,
+            source,
+            weak_from_this(),
+            block,
+            mask
+        );
+        if (!probe && turn)
+        {
+            turn->route = snapshot;
+        }
+        return snapshot;
+    };
+    std::shared_ptr<const packet_route> target;
+    std::span<std::byte> region;
+    std::uint8_t number_offset{};
     std::optional<ack_stamp> restamp;
     if (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe && !closing
         && size <= ethernet_payload)
     {
-        slice = socket->acquire_slice(size);
+        // Pin the slab and the current header context before sealing. Contiguous
+        // packets on this route only need a single ownership transfer per slot.
+        target = route(socket->select_slab(size), tx->header_key());
+        if (target->slab)
+        {
+            region = target->slab->append(size);
+        }
         // Outstanding sends can pin the worker's slabs. Keep sealing and
         // batching short headers in the port's ordinary packet buffers.
-        auto sealed = slice.bytes;
-        if (!slice.slab)
+        auto sealed = region;
+        if (region.empty())
         {
             packet = socket->take_buffer(size);
             packet.resize(size);
             sealed = packet;
         }
-        slice.number_offset = 1 + destination_id.size();
+        number_offset = static_cast<std::uint8_t>(1 + destination_id.size());
         if (gather || includes_ack || shared)
         {
             // Pack the entire plaintext into its final storage. Control frames and their accompanying
             // ACK then join the same header-protection and UDP batch as neighboring STREAM packets.
-            auto body = sealed.subspan(slice.number_offset + 4, plan.body);
+            auto body = sealed.subspan(number_offset + 4, plan.body);
             auto out = body.begin();
             const auto write_slice = [&](const transmission& frame)
             {
@@ -384,11 +416,11 @@ bool connection_state::send_packet(
             }
             out = std::ranges::copy(piggybacked_ack, out).out;
             std::fill(out, body.end(), std::byte{});
-            slice.header_key = tx->seal_short_payload(sealed, destination_id, flags, pn, body);
+            tx->seal_short_payload(sealed, destination_id, flags, pn, body);
         }
         else
         {
-            slice.header_key = tx->seal_short_payload(sealed, destination_id, flags, pn, payload);
+            tx->seal_short_payload(sealed, destination_id, flags, pn, payload);
         }
     }
     else
@@ -468,27 +500,9 @@ bool connection_state::send_packet(
     {
         close_packet = packet;
     }
-    const auto* source = probe ? probe->source : primary_source(socket);
-    // Snapshot before the trace or ECN callback can queue another route.
-    // A pacing turn belongs to one connection. Recheck both endpoints
-    // after each callback, and keep path probes entirely independent.
-    std::shared_ptr<const packet_route> target;
-    if (!probe && turn && turn->route && turn->route->matches(peer, source))
+    if (!target)
     {
-        target = turn->route;
-    }
-    else
-    {
-        target = std::allocate_shared<packet_route>(
-            send_allocator<packet_route>{},
-            probe ? probe->peer : peer,
-            source,
-            weak_from_this()
-        );
-        if (!probe && turn)
-        {
-            turn->route = target;
-        }
+        target = route({}, {});
     }
     std::optional<std::size_t> tuple;
     if constexpr (tracing)
@@ -538,7 +552,8 @@ bool connection_state::send_packet(
         level == kind::application && purpose != packet_probe::mtu && !on_candidate && socket->can_probe_mtu,
         metadata,
         &filtered,
-        std::move(slice),
+        region,
+        number_offset,
         closing
     );
     if (accepted && !closing)

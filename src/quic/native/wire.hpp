@@ -105,7 +105,13 @@ public:
     buffer seal(buffer header, bytes payload, std::uint64_t number, std::uint32_t path_id = 0);
     // Packet already contains the header, plaintext and the 16-byte tag slot.
     void seal(std::span<std::byte> packet, std::size_t header_size, std::uint64_t number, std::uint32_t path_id);
-    std::shared_ptr<crypto::header_protection> seal_short_payload(
+
+    const std::shared_ptr<crypto::header_protection>& header_key() const noexcept
+    {
+        return hp_;
+    }
+
+    void seal_short_payload(
         std::span<std::byte> packet,
         bytes destination,
         std::byte flags,

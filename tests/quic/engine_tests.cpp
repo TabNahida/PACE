@@ -1486,6 +1486,22 @@ TEST_CASE("QUIC reuses only empty recovery indexes and returns the spare on idle
     CHECK(history::retained_slots() == 0);
 }
 
+void attach_slice(
+    quic::detail::outgoing_packet& packet,
+    quic::detail::send_slice slice,
+    std::shared_ptr<pace::crypto::header_protection> key = {}
+)
+{
+    packet.region = slice.bytes;
+    packet.route = std::make_shared<quic::detail::packet_route>(
+        pace::udp::endpoint{},
+        nullptr,
+        std::weak_ptr<quic::detail::connection_state>{},
+        std::move(slice.slab),
+        std::move(key)
+    );
+}
+
 TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each header key")
 {
     using namespace quic::detail;
@@ -1513,7 +1529,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
                 integer(header, 4, number);
                 expected.push_back(seal.seal(header, body, number));
                 auto& packet = output.packets.emplace_back();
-                auto& slice = packet.slice;
+                send_slice slice;
                 // A batch may mix slab slices with packets carrying their own storage.
                 if (i % 3 == 1)
                 {
@@ -1525,14 +1541,15 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
                     REQUIRE(slice.slab);
                 }
                 auto destination = slice.slab ? slice.bytes : std::span(packet.data);
-                slice.number_offset = 1 + cid.size();
-                slice.header_key = seal.seal_short_payload(destination, cid, flags, number, body);
+                packet.number_offset = static_cast<std::uint8_t>(1 + cid.size());
+                seal.seal_short_payload(destination, cid, flags, number, body);
+                attach_slice(packet, std::move(slice), seal.header_key());
             }
         }
         // The protecting epoch was destroyed before the UDP writer ran.
         // Leave part of the first group in the queue as with a short send.
         output.protect_front();
-        REQUIRE(output.packets[9].slice.header_key);
+        REQUIRE(output.packets[9].number_offset);
         for (unsigned i = 0; i < 4; ++i)
         {
             CHECK(std::ranges::equal(output.packets.front().payload(), expected[i]));
@@ -1541,7 +1558,7 @@ TEST_CASE("native QUIC seals a batch from retained plaintext and preserves each 
         output.protect_front(5);
         for (unsigned i = 4; i < expected.size(); ++i)
         {
-            CHECK_FALSE(output.packets.front().slice.header_key);
+            CHECK_FALSE(output.packets.front().number_offset);
             CHECK(std::ranges::equal(output.packets.front().payload(), expected[i]));
             output.packets.pop_front();
         }
@@ -1662,13 +1679,13 @@ TEST_CASE("a deep native QUIC queue can borrow contiguous worker storage and rel
             REQUIRE(slice.bytes.size() == ethernet_payload);
             if (i)
             {
-                const auto& previous = output.packets.back().slice;
-                REQUIRE(slice.slab == previous.slab);
-                REQUIRE(slice.bytes.data() == previous.bytes.data() + ethernet_payload);
+                const auto& previous = output.packets.back();
+                REQUIRE(slice.slab == previous.route->slab);
+                REQUIRE(slice.bytes.data() == previous.region.data() + ethernet_payload);
             }
-            output.packets.emplace_back().slice = std::move(slice);
+            attach_slice(output.packets.emplace_back(), std::move(slice));
         }
-        return output.packets[start].slice.slab;
+        return output.packets[start].route->slab;
     };
 
     const auto first = enqueue_block();
@@ -1730,7 +1747,7 @@ TEST_CASE("native QUIC packs a short tail after the last datagram without reopen
     auto next = output.acquire_slice(1400);
     REQUIRE(next.slab);
     REQUIRE(next.slab != first.slab);
-    output.packets.emplace_back().slice = next;
+    attach_slice(output.packets.emplace_back(), next);
     const auto tail = output.acquire_slice(128);
     REQUIRE(tail.slab == next.slab);
     CHECK(tail.bytes.data() == next.bytes.data() + next.bytes.size());
@@ -2102,6 +2119,71 @@ TEST_CASE("QUIC preserves the packet destination when an ECN callback queues ano
     CHECK_FALSE(test.owner->live(port.packets.back(), port));
 }
 
+TEST_CASE("a paced QUIC run pins exactly its slab and header context across partial submissions")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& port = *test.owner->port;
+    port.batched = port.writing = true;
+    c.delivered = test.controller().window = stream_window;
+    auto& tx = c.key(kind::application).tx;
+    const auto cid = c.destination;
+    auto other = cid;
+    other.front() ^= std::byte{0x10};
+    constexpr auto transition = 7U;
+    constexpr auto rollover = sizeof(send_slab::data) / (1400 + 29);
+    {
+        pacing_turn turn{.time = c.now()};
+        for (unsigned i = 0; i < 64; ++i)
+        {
+            if (i == transition)
+            {
+                tx.emplace(wire::protection::initial(c.version, other, false, pace::crypto::direction::encrypt));
+            }
+            auto frame = std::make_shared<transmission>();
+            frame->data.assign(1400, static_cast<std::byte>(i));
+            REQUIRE(
+                c.send_packet<false>(kind::application, frame->data, frame, nullptr, {}, packet_probe::none, &turn)
+            );
+        }
+    }
+    tx.reset();
+    auto& queue = port.packets;
+    REQUIRE(queue.size() == 64);
+    REQUIRE(queue.front().route->slab);
+    REQUIRE(queue[rollover].route->slab);
+    CHECK(queue.front().route == queue[transition - 1].route);
+    CHECK(queue[transition - 1].route->slab == queue[transition].route->slab);
+    CHECK(queue[transition - 1].route->header_key != queue[transition].route->header_key);
+    CHECK(queue[transition].route == queue[rollover - 1].route);
+    CHECK(queue[rollover - 1].route->slab != queue[rollover].route->slab);
+    CHECK(queue[rollover - 1].route->header_key == queue[rollover].route->header_key);
+    CHECK(queue[rollover].route == queue.back().route);
+    auto first = std::weak_ptr(queue.front().route);
+    port.protect_front();
+    CHECK_FALSE(queue[transition - 1].number_offset);
+    CHECK(queue[transition].number_offset);
+    REQUIRE(port.complete_application_prefix(transition - 1) == transition - 1);
+    CHECK_FALSE(first.expired());
+    port.protect_front(1);
+    auto old_reader = wire::protection::initial(c.version, cid, false, pace::crypto::direction::decrypt);
+    auto new_reader = wire::protection::initial(c.version, other, false, pace::crypto::direction::decrypt);
+    for (std::size_t i = 0; i < queue.size(); ++i)
+    {
+        const auto number = transition - 1 + i;
+        auto& reader = i ? new_reader : old_reader;
+        REQUIRE_FALSE(queue[i].number_offset);
+        auto plain = reader.open(queue[i].payload(), 1 + cid.size(), number);
+        REQUIRE((plain && plain->payload == buffer(1400, static_cast<std::byte>(number))));
+    }
+    REQUIRE(port.complete_application_prefix(queue.size()) == 64 - transition + 1);
+    CHECK(first.expired());
+    CHECK(queue.empty());
+    CHECK(c.queued_bytes == 0);
+}
+
 TEST_CASE("QUIC shares immutable routes only until a paced packet changes destination or source")
 {
     using namespace quic::detail;
@@ -2222,8 +2304,8 @@ TEST_CASE("native QUIC grouped packet slots survive partial drains and release e
         queue.pop_front();
     }
     auto* first = &queue.front();
-    first->slice.slab = std::make_shared<send_slab>();
-    const std::weak_ptr<send_slab> held = first->slice.slab;
+    attach_slice(*first, {std::make_shared<send_slab>(), {}});
+    const std::weak_ptr<send_slab> held = first->route->slab;
     for (std::uint32_t id = 6; id < local_port::limit; ++id)
     {
         queue.emplace_back().path_id = id;
@@ -3456,8 +3538,8 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet
     c.flush<false>();
 
     REQUIRE(output.packets.size() == 1);
-    REQUIRE(output.packets.front().slice.header_key);
-    CHECK(static_cast<bool>(output.packets.front().slice.slab) == !first.slab);
+    REQUIRE(output.packets.front().number_offset);
+    CHECK(static_cast<bool>(output.packets.front().route->slab) == !first.slab);
     CHECK(space.ack_at == never);
     output.protect_front();
     auto receiver = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);

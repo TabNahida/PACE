@@ -162,7 +162,7 @@ void protection::seal(std::span<std::byte> packet, std::size_t header_size, std:
     }
 }
 
-std::shared_ptr<crypto::header_protection> protection::seal_short_payload(
+void protection::seal_short_payload(
     std::span<std::byte> packet,
     bytes destination,
     std::byte flags,
@@ -183,7 +183,6 @@ std::shared_ptr<crypto::header_protection> protection::seal_short_payload(
         packet[offset + i] = static_cast<std::byte>(number >> (24 - 8 * i));
     }
     crypto::packet_cipher::seal(aead_, nonce(number, 0), packet.first(header), payload, packet.subspan(header));
-    return hp_;
 }
 
 std::optional<plaintext> protection::open(
