@@ -593,6 +593,42 @@ struct output_batch
     }
 
     std::size_t buffers(std::size_t offset, std::span<std::string_view> parts) const;
+
+    struct prefix
+    {
+        std::span<const std::string_view> parts;
+        std::size_t size;
+    };
+
+    // Build one TLS submission. When all parts fit its limits, the
+    // remaining wire size is already known. Do not walk the views again.
+    prefix write_prefix(std::size_t offset, std::span<std::string_view> storage) const
+    {
+        if (storage.empty() || offset >= size() || !write_limit)
+        {
+            return {};
+        }
+        if (bodies.empty())
+        {
+            storage.front() = std::string_view(bytes).substr(offset, write_limit);
+            return {storage.first(1), storage.front().size()};
+        }
+        const auto count = buffers(offset, storage);
+        const auto remaining = size() - offset;
+        if (count < storage.size() && remaining <= write_limit)
+        {
+            return {storage.first(count), remaining};
+        }
+        std::size_t used = 0;
+        std::size_t length = 0;
+        while (used < count && length < write_limit)
+        {
+            auto& part = storage[used++];
+            part = part.substr(0, write_limit - length);
+            length += part.size();
+        }
+        return {storage.first(used), length};
+    }
 };
 
 namespace detail

@@ -365,27 +365,18 @@ public:
                     output.finish_borrow(0);
                 }
             }
-            const auto count = output.buffers(offset, parts_);
-            std::size_t size = 0;
-            std::size_t used = 0;
-            const auto limit = output.write_limit;
-            while (used < count && size < limit)
-            {
-                auto& part = parts_[used++];
-                part = part.substr(0, limit - size);
-                size += part.size();
-            }
-            submit(writer_, stream_.write_parts(std::span(parts_).first(used)));
+            const auto prefix = output.write_prefix(offset, parts_);
+            submit(writer_, stream_.write_parts(prefix.parts));
             if constexpr (server)
             {
                 if (!offset && output.synchronous_write)
                 {
                     // The parked TLS worker has sealed this prefix. Own any tail
                     // that did not fit the scatter list or the write budget.
-                    output.finish_borrow(size);
+                    output.finish_borrow(prefix.size);
                 }
             }
-            return size;
+            return prefix.size;
         }
         else
         {

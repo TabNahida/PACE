@@ -1227,6 +1227,49 @@ TEST_CASE("small complete HTTP/2 bodies share a write without losing frame bound
     }
 }
 
+TEST_CASE("HTTP/2 TLS prefixes account for contiguous output, slice limits and partial retries")
+{
+    wire::output_batch batch;
+    const auto verify = [&](std::string_view wire, std::size_t first)
+    {
+        for (std::size_t offset = first; offset <= wire.size(); ++offset)
+        {
+            for (std::size_t budget = 1; budget <= wire.size() + 1; ++budget)
+            {
+                batch.write_limit = budget;
+                std::array<std::string_view, 6> parts;
+                for (std::size_t capacity = 1; capacity <= parts.size(); ++capacity)
+                {
+                    std::size_t sent = offset;
+                    do
+                    {
+                        const auto reply = batch.write_prefix(sent, std::span(parts).first(capacity));
+                        REQUIRE(reply.parts.size() <= capacity);
+                        REQUIRE(reply.size <= budget);
+                        std::string bytes;
+                        for (const auto part : reply.parts)
+                        {
+                            bytes.append(part);
+                        }
+                        REQUIRE(bytes.size() == reply.size);
+                        REQUIRE(bytes == wire.substr(sent, reply.size));
+                        REQUIRE((reply.size == 0) == (sent == wire.size()));
+                        sent += reply.size;
+                    } while (sent < wire.size());
+                }
+            }
+        }
+    };
+    batch.bytes = "ABCD";
+    verify("ABCD", 0);
+    batch.payload_bytes = 6;
+    batch.bodies.push_back({.header_end = 1, .wire_end = 4, .borrowed = "123", .length = 3});
+    batch.bodies.push_back({.header_end = 3, .wire_end = 9, .payload = "456", .length = 3});
+    verify("A123BC456D", 0);
+    batch.finish_borrow(2);
+    verify("A123BC456D", 2);
+}
+
 TEST_CASE("gathered HTTP/2 DATA survives stream retirement and short writes within every slice")
 {
     server h2;
