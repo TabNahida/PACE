@@ -404,14 +404,17 @@ struct stream_buffer : stream_end_flags
     buffer ready;
 
     // A short, complete stream and a queue of unread fragments are
-    // mutually exclusive. Use the same space for either case.
+    // mutually exclusive. Use spare space in larger deque representations
+    // up to the point where receive_stream can retain a 64-byte payload.
+    using chunks = std::deque<buffer>;
+
     struct small_input
     {
-        std::array<std::byte, 48> data;
+        static constexpr auto capacity = std::clamp<std::size_t>(sizeof(chunks) - 1, 48, 63);
+        std::array<std::byte, capacity> data;
         std::uint8_t size;
     };
 
-    using chunks = std::deque<buffer>;
     std::variant<std::monostate, chunks, small_input> extra;
 
     const chunks* later() const noexcept

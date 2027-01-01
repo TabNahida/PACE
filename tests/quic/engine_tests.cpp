@@ -6320,6 +6320,23 @@ TEST_CASE("QUIC reads a complete small stream once and honors a later reliable r
                 CHECK(input.data->window.consumed == size);
                 CHECK(read_stream(input, scratch) == 0);
             }
+            SUBCASE("a partial read at the inline boundary preserves the remaining bytes")
+            {
+                REQUIRE(read_stream(input, std::span(scratch).first(1)) == 1);
+                CHECK(scratch[0] == body.front());
+                REQUIRE(read_stream(input, scratch, false, &view) == size - 1);
+                CHECK(view.fin);
+                CHECK(std::ranges::equal(view.bytes, std::span(body).subspan(1)));
+                CHECK(input.data->window.consumed == size);
+                CHECK(read_stream(input, scratch) == 0);
+            }
+            SUBCASE("longer complete streams use the ordinary receive buffer")
+            {
+                constexpr auto length = size + 1;
+                const buffer other(length, std::byte{0x7c});
+                c.receive_stream(4, 0, other, true, {}, false);
+                CHECK(c.streams.at(4)->ready == other);
+            }
             SUBCASE("only the reliable prefix reaches the application")
             {
                 c.receive_stream(0, size, {}, false, 17, false, nullptr, 7);
