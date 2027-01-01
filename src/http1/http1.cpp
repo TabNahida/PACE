@@ -3337,7 +3337,8 @@ task<bool> write_response(
     bool http10,
     send_stall& stall,
     forwarded_head* forwarded = nullptr,
-    http::detail::delivery_state* observed = nullptr
+    http::detail::delivery_state* observed = nullptr,
+    [[maybe_unused]] socket_deadline* socket_wait = nullptr
 )
 {
     response_buffer encoded;
@@ -3447,6 +3448,24 @@ task<bool> write_response(
                 if (sent && !head.empty())
                 {
                     stall.progress();
+                }
+            }
+        }
+#endif
+#ifdef PACE_HAS_TLS
+        if constexpr (std::is_base_of_v<tls::stream, Transport>)
+        {
+            // The yield above still observes cancellation queued by the
+            // handler. Only borrow the session watch for the socket write.
+            // Larger replies retain per-step progress and timeout checks.
+            if (socket_wait && !forwarded && !observed && head.size() + body.size() <= send_stall::step)
+            {
+                if (auto* socket = tls::detail::driver::tcp_transport(stream))
+                {
+                    stall.begin();
+                    co_await socket_wait->run(*socket, tls::detail::driver::write_borrowed(stream, head, body));
+                    head = {};
+                    body = {};
                 }
             }
         }
@@ -5270,8 +5289,17 @@ struct server_session
                     }
                 }
             }
-            auto writing =
-                write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
+            auto writing = write_response(
+                stream,
+                outgoing,
+                keep_alive,
+                head_request,
+                http10,
+                stall,
+                nullptr,
+                delivery.get(),
+                socket_wait ? &*socket_wait : nullptr
+            );
             bool sent;
             if constexpr (std::is_same_v<Transport, tcp::stream>)
             {

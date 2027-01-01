@@ -2980,6 +2980,53 @@ TEST_CASE("HTTPS retains split and pipelined requests around complete TLS record
     );
 }
 
+TEST_CASE("HTTPS echoes across record boundaries and returns to buffered writes")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto fixture = close_fixture<pace::tls::stream>(io);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto secure =
+                                co_await pace::tls::accept(co_await fixture.listener->accept(), *fixture.configuration);
+                            co_await pace::http1::serve_connection(
+                                std::move(secure),
+                                [](request value)
+                                {
+                                    return response{
+                                        .body = std::move(value.body),
+                                        .content_type = "application/octet-stream"
+                                    };
+                                }
+                            );
+                        }
+                    );
+                    pace::http1::secure_connection client(co_await admitted_connect<pace::tls::stream>(io, fixture));
+                    for (auto size : {1, 10240, 16383, 16384, 65537, 8193, 0})
+                    {
+                        auto outgoing = message("POST", "/echo");
+                        const std::string bytes(static_cast<std::size_t>(size), static_cast<char>(size % 251));
+                        outgoing.body = bytes;
+                        outgoing.keep_alive = size != 0;
+                        const auto result = co_await client.request(std::move(outgoing));
+                        require(
+                            result.status == 200 && result.body == bytes && client.is_open() == (size != 0)
+                                && result.header("Content-Length") == std::to_string(size),
+                            "a watched TLS write changed a body, length or connection lifetime"
+                        );
+                    }
+                    co_await group.join();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTPS observes cancellation queued by the handler before writing a buffered response")
 {
     run_test(
