@@ -318,18 +318,17 @@ void connection_state::receive_stream(
         // change its error code (draft-ietf-quic-reliable-stream-reset-11, Section 5.2). RFC 9000 alone does not
         // forbid two RESET_STREAM frames with different codes: the first one counts.
         s->reset_at_received |= reliable.has_value();
-        const auto code = s->peer_reset ? s->peer_reset : s->pending_reset;
-        if (s->reset_at_received && code && *code != *reset)
+        if (s->reset_at_received
+            && ((s->peer_reset && *s->peer_reset != *reset) || (s->reset_at && s->reset_at->code != *reset)))
         {
             throw wire::error(5, "QUIC stream reset with another error code");
         }
         const auto delivered = reliable.value_or(0);
-        const auto keep = std::min(delivered, s->reset_at.value_or(delivered));
+        const auto keep = s->reset_at ? std::min(delivered, s->reset_at->size) : delivered;
         if (!s->receive_reset && keep > s->delivered && !s->reset && !s->read_stopped && !s->released)
         {
             // The application reads the first `keep` bytes before it hears of the reset.
-            s->reset_at = keep;
-            s->pending_reset = reset;
+            s->reset_at = stream_buffer::deferred_reset{keep, *reset};
         }
         else if (!s->receive_reset)
         {
@@ -338,7 +337,6 @@ void connection_state::receive_stream(
             s->receive_reset = true;
             s->peer_reset = reset;
             s->reset_at.reset();
-            s->pending_reset.reset();
             s->clear_receive();
         }
     }
@@ -447,7 +445,6 @@ void connection_state::reset_received(stream_buffer& s, std::uint64_t code)
     s.receive_reset = true;
     s.peer_reset = code;
     s.reset_at.reset();
-    s.pending_reset.reset();
     s.clear_receive();
     consumed(s, s.highest - s.window.consumed);
 }
@@ -461,7 +458,8 @@ void connection_state::reset_sending(stream_buffer& s, std::uint64_t code, std::
         {
             return;
         }
-        code = s.reset_code.value_or(code);
+        // The previous Reliable Size was nonzero, so its code is known.
+        code = s.reset_code;
     }
     s.send_reset = true;
     s.reset_code = code;
@@ -1351,7 +1349,7 @@ std::optional<std::size_t> read_stream(
     if (s.reset_at)
     {
         // A RESET_STREAM_AT reaches the application after its Reliable Size.
-        n = static_cast<std::size_t>(std::min<std::uint64_t>(n, *s.reset_at - s.delivered));
+        n = static_cast<std::size_t>(std::min<std::uint64_t>(n, s.reset_at->size - s.delivered));
     }
     if (chunk && n == remaining && !small)
     {
@@ -1377,9 +1375,9 @@ std::optional<std::size_t> read_stream(
     {
         state.owner->consumed(s, n);
     }
-    if (s.reset_at && s.pending_reset && s.delivered >= *s.reset_at)
+    if (s.reset_at && s.delivered >= s.reset_at->size)
     {
-        state.owner->reset_received(s, *s.pending_reset);
+        state.owner->reset_received(s, s.reset_at->code);
     }
     if (chunk)
     {

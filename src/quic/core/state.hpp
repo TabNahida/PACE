@@ -436,11 +436,19 @@ struct stream_buffer : stream_end_flags
     // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)
     // and the reset's error code. Receiving: the smallest Reliable Size of the peer's RESET_STREAM_AT and its code,
     // while the application has not read that far; the reset then reaches it as peer_reset.
-    std::uint64_t reliable_size{};
-    std::optional<std::uint64_t> reset_code, reset_at, pending_reset;
+    std::uint64_t reliable_size{}, reset_code{};
+
+    struct deferred_reset
+    {
+        std::uint64_t size, code;
+    };
+
+    std::optional<deferred_reset> reset_at;
     // Set from the configuration as the stream opens.
     receive_window window{std::uint64_t{256} * 1024, std::uint64_t{256} * 1024};
-    std::optional<std::uint64_t> blocked_at;
+    // A zero limit can block the very first write. Only a value above
+    // the QUIC integer range represents "not reported yet".
+    std::uint64_t blocked_at = wire::maximum + 1;
 
     stream_buffer() = default;
     stream_buffer(const stream_buffer&) = delete;

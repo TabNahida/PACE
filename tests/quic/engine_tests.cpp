@@ -9650,6 +9650,79 @@ TEST_CASE("QUIC queues each incoming stream once in arrival order")
     CHECK(pace::as_string_view(c.streams.at(4)->ready) == "ab");
 }
 
+TEST_CASE("QUIC preserves reset codes and the smallest reliable prefix through delayed delivery")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, role::server);
+            auto& c = *test.state;
+            c.confirmed = c.queued = true;
+            c.local.max_bidi = 2;
+            for (const auto code : {std::uint64_t{0}, quic::wire::maximum})
+            {
+                const auto id = code ? 4U : 0U;
+                c.receive_stream(id, 4, {}, false, code, false, nullptr, 4);
+                c.receive_stream(id, 4, {}, false, code, false, nullptr, 2);
+                c.receive_stream(id, 4, {}, false, code, false, nullptr, 3);
+                c.receive_stream(id, 0, pace::as_bytes("abcd"), true, std::nullopt, false);
+                stream_state stream;
+                stream.owner = test.state;
+                stream.data = c.streams.at(id);
+                CHECK_FALSE(stream.data->peer_reset);
+                std::array<std::byte, 4> bytes{};
+                REQUIRE(read_stream(stream, bytes) == 2);
+                CHECK(pace::as_string_view(std::span(bytes).first(2)) == "ab");
+                CHECK(stream.data->peer_reset == code);
+                CHECK_FALSE(stream.data->reset_at);
+                CHECK_THROWS_AS(c.receive_stream(id, 4, {}, false, 1, false), quic::wire::error);
+
+                c.send_stream(stream.data, pace::as_bytes("xy"), false);
+                c.reset_sending(*stream.data, code, 2);
+                c.reset_sending(*stream.data, 1, 1);
+                CHECK(stream.data->reset_code == code);
+                CHECK(stream.data->reliable_size == 1);
+                c.reset_sending(*stream.data, 1, 0);
+                const auto expected = quic::wire::encode(quic::wire::reset_stream_frame{id, code, 2});
+                CHECK(c.space(kind::application).pending.back()->data == expected);
+            }
+            co_return;
+        }
+    );
+}
+
+TEST_CASE("QUIC signals a blocked stream once per distinct limit including zero and the wire maximum")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.confirmed = c.queued = true;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = quic::wire::maximum;
+            stream_state stream;
+            stream.owner = test.state;
+            stream.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(stream.data);
+            const auto& pending = c.space(kind::application).pending;
+            for (const auto limit : {std::uint64_t{0}, std::uint64_t{1}, quic::wire::maximum})
+            {
+                const auto count = pending.size();
+                stream.data->acknowledged = stream.data->total = stream.data->send_limit = limit;
+                REQUIRE(write_stream(stream, pace::as_bytes("x")) == 0);
+                REQUIRE(write_stream(stream, pace::as_bytes("y")) == 0);
+                REQUIRE(pending.size() == count + 1);
+                const auto expected = quic::wire::encode(quic::wire::stream_data_blocked_frame{0, limit});
+                CHECK(pending.back()->data == expected);
+            }
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("QUIC keeps live stream objects across interleaved opens and retirements")
 {
     using namespace quic::detail;
