@@ -647,6 +647,131 @@ class tunnel_transport
     };
 
 public:
+#if defined(__linux__)
+    // A switched HTTP/1 handler and its borrowed socket are scoped to
+    // accept_upgrade. Their unbound child tasks share the parent's token.
+    // Keep one registration for that token, only while the session exists.
+    class session_watch
+    {
+    public:
+        explicit session_watch(const cancellation_token& parent)
+            : parent_(parent)
+        {
+        }
+
+        session_watch(const session_watch&) = delete;
+        session_watch& operator=(const session_watch&) = delete;
+        session_watch(session_watch&&) = delete;
+        session_watch& operator=(session_watch&&) = delete;
+        ~session_watch() = default;
+
+        template <class Operation>
+        struct posted
+        {
+            posted(session_watch* scope, Operation& work)
+                : scope_(scope)
+                , work_(work)
+            {
+            }
+
+            posted(const posted&) = delete;
+            posted& operator=(const posted&) = delete;
+            posted(posted&&) = delete;
+            posted& operator=(posted&&) = delete;
+
+            ~posted()
+            {
+                if (slot_)
+                {
+                    *slot_ = nullptr;
+                }
+            }
+
+            bool await_ready() const noexcept
+            {
+                return work_.await_ready();
+            }
+
+            template <class P>
+            bool await_suspend(std::coroutine_handle<P> waiting)
+            {
+                // Explicit cancellation, timeouts and shields retain their own
+                // registrations. Never cache the address of such a child token.
+                const auto& token = waiting.promise().cancellation.get();
+                if (!scope_ || &token != &scope_->parent_ || !token.can_be_cancelled())
+                {
+                    return work_.await_suspend(waiting);
+                }
+                auto& native = operation();
+                if (auto error = token.error())
+                {
+                    native.result = {.error = error};
+                    return false;
+                }
+                slot_ = scope_->arm(native);
+                return work_.await_suspend(std::coroutine_handle<>{waiting});
+            }
+
+            auto await_resume() noexcept
+            {
+                return work_.await_resume();
+            }
+
+        private:
+            socket_io& operation() const noexcept
+            {
+                if constexpr (std::is_same_v<Operation, socket_io>)
+                {
+                    return work_;
+                }
+                else
+                {
+                    return work_.operation;
+                }
+            }
+
+            session_watch* scope_;
+            Operation& work_;
+            socket_io** slot_ = nullptr;
+        };
+
+    private:
+        socket_io** arm(socket_io& operation)
+        {
+            if (!watching_)
+            {
+                registration_ = operation.context.on_cancel(
+                    parent_,
+                    [this](std::error_code reason)
+                    {
+                        if (reading_)
+                        {
+                            reading_->cancel(reason);
+                        }
+                        if (writing_)
+                        {
+                            writing_->cancel(reason);
+                        }
+                    }
+                );
+                watching_ = true;
+            }
+            // Both directions may be live, but each has its own exclusive TCP guard.
+            auto& slot = operation.opcode == socket_opcode::receive ? reading_ : writing_;
+            slot = &operation;
+            return &slot;
+        }
+
+        const cancellation_token& parent_;
+        socket_io* reading_ = nullptr;
+        socket_io* writing_ = nullptr;
+        bool watching_ = false;
+        io_context::cancellation_handle registration_;
+    };
+
+    session_watch* session = nullptr;
+#endif
+
     tunnel_transport(
         http::body_reader& reader,
         std::function<task<void>(std::string_view)> write,
@@ -1138,6 +1263,21 @@ struct basic_stream<Transport>::implementation
         }
     }
 
+#if defined(__linux__)
+    template <class Operation>
+    decltype(auto) native_post(Operation& work)
+    {
+        if constexpr (std::is_same_v<Transport, tunnel_transport>)
+        {
+            return tunnel_transport::session_watch::posted<Operation>(transport.session, work);
+        }
+        else
+        {
+            return work;
+        }
+    }
+#endif
+
     auto write_batch(std::span<const std::byte> bytes)
     {
 #ifndef _WIN32
@@ -1477,7 +1617,8 @@ struct basic_stream<Transport>::implementation
                                 // Release the write guard before retrying a short completion.
                                 {
                                     tcp::gather_write::single_send sending(*socket);
-                                    const auto sent = co_await sending.post(bytes);
+                                    auto work = sending.post(bytes);
+                                    const auto sent = co_await native_post(work);
                                     bytes = bytes.subspan(sending.sent(sent));
                                 }
                                 if (!bytes.empty())
@@ -1978,7 +2119,12 @@ struct basic_stream<Transport>::implementation
                         if (socket && tcp::read_hint::completion(*socket))
                         {
                             const auto space = read_space();
-                            const auto result = co_await tcp::read_hint::post(*socket, space);
+                            socket_io_result result;
+                            // A fallback read must reacquire the TCP read guard.
+                            {
+                                auto work = tcp::read_hint::post(*socket, space);
+                                result = co_await native_post(work);
+                            }
                             if (!result.supported)
                             {
                                 count = co_await tcp::read_hint::retry(*socket, space);
@@ -3084,6 +3230,10 @@ task<void> accept_upgrade(
     }
     auto upgraded = co_await writer.accept_tunnel(std::move(switching));
     tunnel_transport transport(std::move(upgraded), std::move(selected));
+#if defined(__linux__)
+    tunnel_transport::session_watch session{co_await current_token{}};
+    transport.session = &session;
+#endif
     basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
 
     // A switched HTTP/1 connection has no extended CONNECT abort

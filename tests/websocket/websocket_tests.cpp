@@ -2303,6 +2303,82 @@ TEST_CASE("HTTP Upgrade replays complete and partial WebSocket frames before rea
     );
 }
 
+TEST_CASE("an upgraded WebSocket uses the controlling token of each batch read")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto& io = pace::this_context();
+            for (const bool nested : {false, true})
+            {
+                auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                auto raw = co_await listener.accept();
+                pace::cancellation_source parent;
+                pace::cancellation_source child;
+                std::error_code observed;
+                auto echo = ws::accept_handler(
+                    [&](ws::tunneled_stream& stream) -> pace::task<void>
+                    {
+                        std::array<ws::message, 2> slots;
+                        const auto first = co_await stream.receive_batch(slots);
+                        require(first == 1 && std::get<std::string>(slots[0].payload) == "one", "first read");
+                        co_await stream.send_batch(std::span(slots).first(first));
+
+                        auto cancel = io.call_after(5ms, [&] { (nested ? child : parent).request_timeout(); });
+                        auto guard = io.call_after(1s, [&] { peer.close(); });
+                        auto read = stream.receive_batch(pace::as_result, slots);
+                        if (nested)
+                        {
+                            read = pace::task_access::bind(std::move(read), child.token());
+                        }
+                        const auto last = co_await std::move(read);
+                        observed = last.error();
+                        require(!stream.is_open(), "cancelled read left the connection open");
+                    }
+                );
+                pace::http::request incoming;
+                incoming.method = "GET";
+                incoming.version = "HTTP/1.1";
+                incoming.target = "/chat";
+                incoming.headers = {
+                    {"Host", "localhost"},
+                    {"Upgrade", "websocket"},
+                    {"Connection", "Upgrade"},
+                    {"Sec-WebSocket-Version", "13"},
+                    {"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="}
+                };
+                const auto* run = pace::http::detail::select_stream(echo, incoming);
+                require(run != nullptr, "missing streaming handler");
+                pace::http::header_map trailers;
+                auto reader = pace::http::detail::body_access::reader(nullptr, trailers);
+                auto writer = pace::http::detail::body_access::writer(
+                    nullptr,
+                    nullptr,
+                    [&](std::optional<pace::http::response> head,
+                        pace::http::tunnel_ownership) -> pace::task<pace::http::tunnel>
+                    {
+                        require(head && head->status == 101, "upgrade refused");
+                        co_return pace::http::tunnel::borrow(raw);
+                    }
+                );
+                co_await peer.write_all(pace::as_bytes(frame(1, "one")));
+                try
+                {
+                    co_await pace::task_access::bind((*run)(std::move(incoming), reader, writer), parent.token());
+                }
+                catch (const std::system_error& error)
+                {
+                    require(!nested && error.code() == std::errc::timed_out, "wrong session timeout");
+                }
+                require(observed == std::errc::timed_out, "the active receive ignored its own cancellation");
+                require(nested != parent.token().cancelled(), "wrong parent cancellation");
+                require(!raw.is_open(), "upgrade left the socket open");
+            }
+        }
+    );
+}
+
 TEST_CASE("accept_handler serves the HTTP/1.1 Upgrade on a GET route of an HTTP/1 server")
 {
     pace::run(
