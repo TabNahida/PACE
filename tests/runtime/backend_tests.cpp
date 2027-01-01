@@ -5,12 +5,14 @@
 #include "net/socket_result.hpp"
 #include "runtime/poller.hpp"
 #include "runtime/socket_io.hpp"
+#include "runtime/socket_registry.hpp"
 #include "runtime/uring_operations.hpp"
 #include "support/pace_test.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <memory>
 #include <new>
 #include <set>
 #include <string_view>
@@ -187,6 +189,79 @@ void drain(pace::native_socket_type fd)
     require(::recv(fd, &byte, 1, 0) == 1, "read readiness marker");
 }
 } // namespace
+
+TEST_CASE("completion index preserves descriptor order across collisions, growth and idle shrink")
+{
+    using namespace pace;
+    io_context io;
+    detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    detail::socket_registry live;
+    constexpr native_socket_type target = 19;
+    socket_io read_op{.context = io, .fd = target, .opcode = socket_opcode::receive};
+    socket_io write_op{.context = io, .fd = target, .opcode = socket_opcode::send};
+    CHECK(live.empty());
+    CHECK_FALSE(live.contains(target));
+    live.insert(read_op);
+    live.insert(write_op);
+    const auto initial = live.capacity();
+    std::vector<std::unique_ptr<socket_io>> pending;
+    for (unsigned i = 1; i <= 1024; ++i)
+    {
+        const auto fd = static_cast<native_socket_type>(i * 0x10000U + target);
+        pending.push_back(std::make_unique<socket_io>(io, fd, socket_opcode::receive));
+        live.insert(*pending.back());
+    }
+    REQUIRE(live.capacity() > initial);
+    std::size_t total = 0;
+    live.for_each([&](const socket_io&) { ++total; });
+    CHECK(total == pending.size() + 2);
+    for (const auto& current : pending)
+    {
+        std::size_t seen = 0;
+        live.for_each(
+            current->fd,
+            [&](const socket_io& op)
+            {
+                REQUIRE(&op == current.get());
+                ++seen;
+            }
+        );
+        REQUIRE(seen == 1);
+    }
+    for (const auto& op : pending)
+    {
+        REQUIRE(live.contains(op->fd));
+        live.erase(*op);
+        REQUIRE_FALSE(live.contains(op->fd));
+        REQUIRE(!op->next);
+        REQUIRE(!op->descriptor_link);
+    }
+
+    (void)worker.poll_timeout(-1);
+    CHECK(live.capacity() == initial);
+    std::vector<socket_io*> cancelled;
+    live.for_each(
+        target,
+        [&](socket_io& op)
+        {
+            cancelled.push_back(&op);
+            live.erase(op);
+            op.next = &read_op; // Immediately reused by the completion queue.
+        }
+    );
+    REQUIRE(cancelled.size() == 2);
+    CHECK(cancelled[0] == &write_op);
+    CHECK(cancelled[1] == &read_op);
+    CHECK(live.empty());
+    CHECK_FALSE(live.contains(target));
+
+    // A reused descriptor and operation must not see retired entries.
+    live.insert(write_op);
+    CHECK(live.contains(target));
+    CHECK_FALSE(write_op.next);
+    live.erase(write_op);
+    CHECK(live.empty());
+}
 
 TEST_CASE("protocol writers flush behind ready siblings before the next poll")
 {

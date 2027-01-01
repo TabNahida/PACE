@@ -515,16 +515,16 @@ void io_context::run()
 
 void io_context::implementation::drain_sockets() noexcept
 {
-    if (retain_requests || !socket_operation_count)
+    if (retain_requests || socket_operations.empty())
     {
         return;
     }
     poller.start_drain();
-    each_operation([](socket_io& operation) { operation.cancel(cancelled()); });
+    socket_operations.for_each([](socket_io& operation) { operation.cancel(cancelled()); });
     std::array<poll_event, 256> events{};
     try
     {
-        while (socket_operation_count)
+        while (!socket_operations.empty())
         {
             poller.wait(events, -1);
         }
@@ -532,7 +532,7 @@ void io_context::implementation::drain_sockets() noexcept
     catch (...)
     {
         first_error = std::current_exception();
-        retain_requests = socket_operation_count != 0;
+        retain_requests = !socket_operations.empty();
     }
 }
 
@@ -773,7 +773,7 @@ void io_context::run_loop()
                 implementation::inbox_wait wait(p, timeout);
                 // A racing post can also make the wait nonblocking. Task-only loops have no descriptor
                 // readiness to collect. The next bounded turn checks both inbox and timers again.
-                if (timeout == 0 && !p.waiting && !p.socket_operation_count)
+                if (timeout == 0 && !p.waiting && p.socket_operations.empty())
                 {
                     continue;
                 }

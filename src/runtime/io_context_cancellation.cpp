@@ -7,7 +7,7 @@ void io_context::implementation::cancel_all(bool running_on_owner)
 {
     poller.start_drain();
     notify_shutdown();
-    each_operation([](socket_io& operation) { operation.cancel(cancelled()); });
+    socket_operations.for_each([](socket_io& operation) { operation.cancel(cancelled()); });
     for (auto& state : descriptors)
     {
         if (state.fd == invalid_socket)

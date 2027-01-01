@@ -10,6 +10,7 @@
 #include "runtime/ready_queue.hpp"
 #include "runtime/resource_limits.hpp"
 #include "runtime/socket_io.hpp"
+#include "runtime/socket_registry.hpp"
 
 #include <algorithm>
 #include <array>
@@ -506,75 +507,7 @@ struct io_context::implementation
 
     std::unordered_map<const void*, service> services;
 
-    // Submitted completion-based operations, linked through the operations themselves per descriptor: registering
-    // and retiring one is a direct index and two pointer updates, with no allocation after the table has grown.
-    descriptor_map<socket_io*> socket_operations;
-    std::size_t socket_operation_count = 0;
-
-    // Throws std::bad_alloc when the descriptor table cannot grow; nothing is registered then.
-    void register_operation(socket_io& operation)
-    {
-        auto& head = socket_operations.slot(operation.fd);
-        operation.previous_on_descriptor = nullptr;
-        operation.next = head;
-        if (head)
-        {
-            head->previous_on_descriptor = &operation;
-        }
-        head = &operation;
-        ++socket_operation_count;
-    }
-
-    void retire_operation(socket_io& operation) noexcept
-    {
-        auto* const previous = std::exchange(operation.previous_on_descriptor, nullptr);
-        auto* const next = std::exchange(operation.next, nullptr);
-        if (next)
-        {
-            next->previous_on_descriptor = previous;
-        }
-        if (previous)
-        {
-            previous->next = next;
-        }
-        else if (next)
-        {
-            socket_operations.slot(operation.fd) = next; // An existing entry: does not allocate.
-        }
-        else
-        {
-            socket_operations.erase(operation.fd);
-        }
-        --socket_operation_count;
-    }
-
-    // Calls `visit` for each submitted operation on `fd`. `visit` may retire the operation it is given.
-    template <class Visit>
-    void each_operation(native_socket_type fd, Visit visit)
-    {
-        auto* const head = socket_operations.find(fd);
-        for (auto* operation = head ? *head : nullptr; operation;)
-        {
-            auto* const next = operation->next;
-            visit(*operation);
-            operation = next;
-        }
-    }
-
-    // Calls `visit` for every submitted operation. `visit` must not retire any.
-    template <class Visit>
-    void each_operation(Visit visit)
-    {
-        socket_operations.for_each(
-            [&](native_socket_type, socket_io* head)
-            {
-                for (auto* operation = head; operation; operation = operation->next)
-                {
-                    visit(*operation);
-                }
-            }
-        );
-    }
+    detail::socket_registry socket_operations;
 
     struct fd_state
     {

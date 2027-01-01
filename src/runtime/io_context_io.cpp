@@ -37,7 +37,7 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
 
     auto& state = *context.impl_;
-    state.register_operation(*this);
+    state.socket_operations.insert(*this);
     result.supported = false;
     bool submitted;
     try
@@ -46,12 +46,12 @@ bool socket_io::submit(std::coroutine_handle<> waiting)
     }
     catch (...)
     {
-        state.retire_operation(*this);
+        state.socket_operations.erase(*this);
         throw;
     }
     if (!submitted)
     {
-        state.retire_operation(*this);
+        state.socket_operations.erase(*this);
         return false;
     }
     continuation = waiting;
@@ -71,7 +71,7 @@ void socket_io::cancel(std::error_code error) noexcept
 void socket_io::complete(socket_io_result outcome) noexcept
 {
     auto& state = *context.impl_;
-    state.retire_operation(*this);
+    state.socket_operations.erase(*this);
     pending = false;
     registration.cancel();
 
@@ -83,7 +83,7 @@ void socket_io::complete(socket_io_result outcome) noexcept
         }
         outcome = {.error = cancelled_with};
     }
-    if (closing && !state.socket_operations.find(fd))
+    if (closing && !state.socket_operations.contains(fd))
     {
         close_native_socket(fd);
     }
@@ -154,12 +154,12 @@ void socket_completion_access::close(io_context& io, native_socket_type fd) noex
         close_native_socket(fd);
         return;
     }
-    if (!io.impl_->socket_operations.find(fd))
+    if (!io.impl_->socket_operations.contains(fd))
     {
         close_native_socket(fd);
         return;
     }
-    io.impl_->each_operation(fd, [](socket_io& operation) { operation.closing = true; });
+    io.impl_->socket_operations.for_each(fd, [](socket_io& operation) { operation.closing = true; });
 }
 
 bool io_context::arm(io_awaiter& operation, std::coroutine_handle<> handle)
@@ -291,7 +291,7 @@ void io_context::cancel(native_socket_type fd) noexcept
     auto& p = *impl_;
     if (p.completion_io)
     {
-        p.each_operation(fd, [](socket_io& operation) { operation.cancel(cancelled()); });
+        p.socket_operations.for_each(fd, [](socket_io& operation) { operation.cancel(cancelled()); });
     }
     auto* const known = p.tokens.find(fd);
     if (!known)

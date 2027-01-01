@@ -72,9 +72,9 @@ struct socket_io
     std::uint64_t native_id = 0;
     socket_io** cancel_link = nullptr;
     socket_io* next_cancel = nullptr;
-    // An operation leaves its descriptor list before it enters the ready
-    // queue. retire_operation clears both links before complete reuses next.
-    socket_io* previous_on_descriptor = nullptr;
+    // The link to this operation is either a bucket head or a predecessor's
+    // next. Completion unlinks both pointers before the ready batch reuses next.
+    socket_io** descriptor_link = nullptr;
     socket_io* next = nullptr;
 
     ~socket_io();
