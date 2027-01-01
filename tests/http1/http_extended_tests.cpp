@@ -2854,6 +2854,74 @@ TEST_CASE("HTTPS preserves fragmented and pipelined heads when reusing the respo
     );
 }
 
+TEST_CASE("HTTPS retains split and pipelined requests around complete TLS record bodies")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto fixture = close_fixture<pace::tls::stream>(io);
+            std::string body(10237, 'x');
+            body.replace(8180, 4, "\r\n\r\n");
+            std::vector<request> replies;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto secure =
+                                co_await pace::tls::accept(co_await fixture.listener->accept(), *fixture.configuration);
+                            pace::http1::server_options options;
+                            options.bounds.max_body_bytes = body.size();
+                            co_await pace::http1::serve_connection(
+                                std::move(secure),
+                                [&](request value) -> pace::task<response>
+                                {
+                                    co_await io.yield();
+                                    replies.push_back(std::move(value));
+                                    co_return response{.body = replies.back().target};
+                                },
+                                options
+                            );
+                        }
+                    );
+                    auto client = co_await admitted_connect<pace::tls::stream>(io, fixture);
+                    const auto fixed = "POST /whole HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                                       + std::to_string(body.size()) + "\r\n\r\n" + body;
+                    const auto first = fixed + "GET /next HTTP/1.1\r\nHo";
+                    const auto second =
+                        "st: localhost\r\n\r\nPOST /split HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                        + std::to_string(body.size()) + "\r\n\r\n" + body.substr(0, 9000);
+                    const auto last =
+                        body.substr(9000)
+                        + "POST /chunks HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n27fd\r\n"
+                        + body + "\r\n0\r\n\r\nPOST /limit HTTP/1.1\r\nHost: localhost\r\nContent-Length: "
+                        + std::to_string(body.size() + 1) + "\r\n\r\n";
+                    for (const auto* part : {&first, &second, &last})
+                    {
+                        co_await client.write_all(pace::as_bytes(*part));
+                    }
+                    std::string wire;
+                    std::array<char, 1024> block{};
+                    while (const auto n = co_await client.read_some(pace::as_writable_bytes(block)))
+                    {
+                        wire.append(block.data(), n);
+                    }
+                    require(
+                        wire.find("\r\n\r\n/chunksHTTP/1.1 413") != std::string::npos,
+                        "TLS read-ahead bypassed the body limit or changed response order"
+                    );
+                }
+            );
+            require(
+                replies.size() == 4 && replies[0].body == body && replies[1].target == "/next"
+                    && replies[1].body.empty() && replies[2].body == body && replies[3].body == body,
+                "TLS record reuse changed an earlier body or the next head"
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTPS observes cancellation queued by the handler before writing a buffered response")
 {
     run_test(

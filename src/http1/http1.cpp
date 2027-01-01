@@ -685,8 +685,9 @@ struct request_window
     }
 };
 
-// A TCP receive belongs to the session until compact(). Parse complete
-// requests in place and retain only the unconsumed suffix across a wait.
+// The session owns the TCP window. A TLS plaintext view lasts until
+// the next read. In both cases compact() saves any unread suffix before
+// reading again or handing the transport to a streaming route.
 // Applications always receive their own fields and body.
 struct request_input
 {
@@ -706,14 +707,9 @@ struct request_input
         {
             offset += head.size;
         }
-        else if (window)
-        {
-            borrowed = head.bytes.substr(head.size);
-        }
         else
         {
-            // A transport-owned view (e.g. TLS) may expire after this step.
-            head.consume(storage);
+            borrowed = head.bytes.substr(head.size);
         }
     }
 
@@ -1085,6 +1081,7 @@ bool consume_buffered_body(request_input& pending, std::size_t length, std::size
         {
             return false;
         }
+        http::response_body_buffer::acquire(body, length);
         body.assign(available.substr(0, length));
         pending.offset += length;
     }
@@ -1843,8 +1840,16 @@ task<std::optional<received_head>> read_request_head(
             {
                 return read_head<true>(stream, pending, window, bounds.max_header_bytes, &head_request);
             }
+            return read_head(stream, pending, window, bounds.max_header_bytes, &head_request);
         }
-        return read_head(stream, pending, window, bounds.max_header_bytes, &head_request);
+        else
+        {
+            // TLS authenticates a whole record before lending plaintext.
+            // Take its available bytes in one view, still capped by the
+            // configured header limit. No second read or larger buffer.
+            request_window::release_empty(pending);
+            return read_head(stream, pending, window, bounds.max_header_bytes, &head_request, nullptr, 16384);
+        }
     }();
     if (when.time() != pace::deadline::clock::time_point::max())
     {
@@ -4904,7 +4909,22 @@ struct server_session
                         incoming.frame.chunked
                             ? consume_buffered_chunks(input, bounds, body_limit, message.body)
                             : consume_buffered_body(input, incoming.frame.length.value_or(0), body_limit, message.body);
-                    if (!buffered)
+                    if (!buffered && !std::is_same_v<Transport, tcp::stream> && !incoming.frame.chunked
+                        && !input.borrowed.empty())
+                    {
+                        // A partial TLS body is still in the authenticated
+                        // record. Copy its prefix directly to the final buffer
+                        // before the next read invalidates the loan. We have
+                        // already received body bytes, so no 100 is needed.
+                        co_await read_fixed_body(
+                            stream,
+                            {std::exchange(input.borrowed, {}), 0, false},
+                            pending,
+                            *incoming.frame.length,
+                            message.body
+                        );
+                    }
+                    else if (!buffered)
                     {
                         input.compact();
                         if (batch)
