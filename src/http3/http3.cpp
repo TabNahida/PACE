@@ -235,7 +235,7 @@ struct transport_state
         return blocked_slot != no_slot;
     }
 
-    explicit transport_state(quic::stream value)
+    explicit transport_state(quic::stream&& value)
         : stream(std::move(value))
     {
         if (stream.is_unidirectional())
@@ -1889,7 +1889,25 @@ struct session
             // During drain even a silent stream may need to be rejected.
             if (it->second.read_fin && !draining && !limit_reached)
             {
-                it = transports.skip_while(it, offset, [](const auto& watch) { return watch.quiet(); });
+                it = transports.skip_while(
+                    it,
+                    offset,
+                    [this](auto row, const auto& watch)
+                    {
+                        // Watch only a completed input. A reset or stop still needs
+                        // the exact peer code. A FIN ACK alone just queues a check
+                        // of the contiguous ACK prefix in retire_streams().
+                        if (!watch.data || watch.data->send_reset || watch.data->receive_reset)
+                        {
+                            return false;
+                        }
+                        if (watch.data->fin_acked)
+                        {
+                            consider_retirement(row);
+                        }
+                        return true;
+                    }
+                );
                 if (it == transports.end())
                 {
                     break;

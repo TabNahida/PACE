@@ -1155,7 +1155,8 @@ struct engine_state
 
     void close(stream_id id, std::uint64_t code)
     {
-        if (auto removed = streams.find(id); removed != streams.end())
+        auto removed = in_order && first_ready->first == id ? first_ready : streams.find(id);
+        if (removed != streams.end())
         {
             auto& input = removed->second.input;
             unschedule(id, input);

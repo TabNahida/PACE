@@ -111,7 +111,7 @@ public:
         {
             return first;
         }
-        while (offset < live.size() && skip(live[offset].hint))
+        while (offset < live.size() && skip(live[offset].row, live[offset].hint))
         {
             ++offset;
         }
@@ -167,7 +167,14 @@ public:
                 }
                 const auto next = i == slots_.size() ? end() : slots_[i].row;
                 const auto added = insert(next, id, std::forward<Args>(args)...);
-                slots_.insert(slots_.begin() + static_cast<std::ptrdiff_t>(i), slot{id, added});
+                if (i == slots_.size())
+                {
+                    slots_.push_back({id, added});
+                }
+                else
+                {
+                    slots_.insert(slots_.begin() + static_cast<std::ptrdiff_t>(i), slot{id, added});
+                }
                 return {added, true};
             }
             auto tree = std::make_unique<index>();
@@ -231,7 +238,17 @@ public:
 
     void erase(iterator pos)
     {
-        if (!tree_)
+        if (!tree_ && slots_.back().row == pos)
+        {
+            slots_.pop_back();
+        }
+        else if (!tree_ && slots_[first_].row == pos)
+        {
+            // Completed responses usually leave the request table in order.
+            // Defer compaction to the next append instead of shifting every tail.
+            slots_[first_++] = {};
+        }
+        else if (!tree_)
         {
             const auto i = position(pos->first);
             const auto erased = slots_.begin() + static_cast<std::ptrdiff_t>(i);

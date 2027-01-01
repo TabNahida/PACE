@@ -606,6 +606,21 @@ TEST_CASE("HTTP/3 retires ordered requests without shifting the whole signal ind
     std::size_t moves = 0;
     pace::http3::stream_nodes nodes(8);
     pace::http3::stream_table<unsigned, watch> streams{nodes};
+    // An ordinary response queue has no pinned control streams. Retiring
+    // the front of a full table must not shift the remaining requests.
+    for (stream_id id = 0; id < 256; id += 4)
+    {
+        const auto row = streams.try_emplace(id).first;
+        streams.set_hint(row, streams.size() - 1, {id, moves});
+    }
+    moves = 0;
+    while (!streams.empty())
+    {
+        streams.erase(streams.begin());
+    }
+    CHECK(moves == 0);
+    CHECK(streams.lower_bound(0) == streams.end());
+
     constexpr std::array<stream_id, 6> control{2, 3, 6, 7, 10, 11};
     for (const auto id : control)
     {
@@ -634,7 +649,7 @@ TEST_CASE("HTTP/3 retires ordered requests without shifting the whole signal ind
         const auto done = streams.skip_while(
             streams.begin(),
             offset,
-            [&](const watch& signal) { return signal.id == control[offset]; }
+            [&](auto row, const watch& signal) { return signal.id == row->first && signal.id == control[offset]; }
         );
         CHECK(done == streams.end());
         CHECK(offset == control.size());
@@ -665,7 +680,11 @@ TEST_CASE("HTTP/3 batch retirement preserves signal watches, gaps and rows acros
     CHECK_FALSE(streams.contains(32));
     std::size_t offset = 0;
     const std::array<stream_id, 10> expected{4, 20, 28, 36, 40, 44, 48, 52, 56, 60};
-    const auto end = streams.skip_while(streams.begin(), offset, [&](stream_id id) { return id == expected[offset]; });
+    const auto end = streams.skip_while(
+        streams.begin(),
+        offset,
+        [&](auto row, stream_id id) { return row->first == id && id == expected[offset]; }
+    );
     CHECK(end == streams.end());
     CHECK(offset == expected.size());
     std::vector<table::iterator> more;
@@ -689,7 +708,7 @@ TEST_CASE("HTTP/3 stream scan preserves order across erases, late arrivals and t
     {
         streams.try_emplace(id);
     }
-    auto quiet = [](bool flag) { return flag; };
+    auto quiet = [](auto, bool flag) { return flag; };
     streams.set_hint(streams.find(0), 0, true);
     streams.set_hint(streams.find(4), 1, true);
     streams.set_hint(streams.find(16), 3, true);
@@ -860,6 +879,45 @@ TEST_CASE("HTTP/3 serves ready rows in ID order across gaps, resets and late arr
     state.close(8, no_error);
     CHECK(state.queued() == 0);
     CHECK(state.scheduler_nodes.retained() == 0);
+}
+
+TEST_CASE("HTTP/3 hands off the ready front across new streams, a control write and a blocked sibling")
+{
+    events calls;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    const auto open = [&](stream_id id)
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, false);
+    };
+    const auto finish = [&](stream_id id)
+    {
+        auto output = conn.write();
+        REQUIRE(output.id == id);
+        REQUIRE(output.fin);
+        conn.advance(id, output.chunks[0].size());
+        conn.close(id, no_error);
+    };
+    open(0);
+    open(8);
+    open(12);
+    finish(0);
+    conn.block(8, true);
+    open(4);
+    open(16);
+    conn.submit_goaway(20);
+    auto control = conn.write();
+    REQUIRE(control.id == 3);
+    conn.advance(3, control.chunks[0].size());
+    finish(4);
+    conn.close(16, no_error);
+    conn.block(8, false);
+    finish(8);
+    finish(12);
+    CHECK(conn.write().id < 0);
 }
 
 TEST_CASE("HTTP/3 falls back to priority ordering for sparse and reprioritized responses")
