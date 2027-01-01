@@ -389,6 +389,47 @@ TEST_CASE("listener cancellation joins idle HTTP/1 readers and probes without af
     );
 }
 
+TEST_CASE("a resumed HTTP/1 reader preserves split headers, chunked uploads, pipelines and the head budget")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto routes = reply_with("ok");
+            routes.post("/", [](const h::request& req) { return h::text(std::string(req.header("X-Id")) + req.body); });
+            g::gateway_options options;
+            options.http1.bounds.max_header_bytes = 256;
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(g::serve_gateway(listener, routes, options));
+                    auto client = co_await tcp::connect(listener.local_endpoint());
+                    co_await pace::write(client, "GET / HTTP/1.1\r\nHost: local\r\n\r\n");
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "first head");
+                    require(as_string_view(co_await client.read_exact(2)) == "ok", "first body");
+                    co_await pace::write(client, "POST / HTTP/1.1\r\nHost: local\r\nX-Id: a");
+                    co_await io.sleep_for(1ms);
+                    co_await pace::write(
+                        client,
+                        "b\r\nTransfer-Encoding: chunked\r\n\r\n2\r\ncd\r\n0\r\n\r\n"
+                        "GET / HTTP/1.1\r\nHost: local\r\n\r\n"
+                    );
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "continued head");
+                    require(as_string_view(co_await client.read_exact(4)) == "abcd", "continued fields and body");
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "pipelined head");
+                    require(as_string_view(co_await client.read_exact(2)) == "ok", "pipelined body");
+                    std::string full = "GET / HTTP/1.1\r\nHost: local\r\nX-Long: ";
+                    full.resize(options.http1.bounds.max_header_bytes, 'x');
+                    co_await pace::write(client, full);
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 431"), "oversize header budget");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP socket watch releases an earlier phase budget and re-arms when a later phase is bounded")
 {
     pace::run(

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <optional>
 
 namespace pace::tcp
 {
@@ -100,6 +101,27 @@ struct read_hint
     {
         return !socket.pending_proxy_policy_ && socket_completion_access::enabled(*socket.context_, socket.adopted_);
     }
+
+    // A short receive on a readiness socket leaves the next read waiting.
+    // A pending PROXY preface or an enabled completion backend must still
+    // pass through the normal read operation.
+    static bool needs_readiness(const stream& socket) noexcept
+    {
+        return !socket.read_may_be_ready_ && !socket.pending_proxy_policy_ && !completion(socket);
+    }
+
+    static net::pending_operation reserve_read(stream& socket)
+    {
+        if (auto error = net::socket_state(*socket.context_, socket.fd_))
+        {
+            throw std::system_error(error.code(), "TCP read_some");
+        }
+        return {socket.reading_, "another TCP read is pending"};
+    }
+
+    // Caller owns reserve_read and supplies nonempty storage after
+    // readiness. A spurious wakeup releases the spare and returns nullopt.
+    static std::optional<std::size_t> try_read(stream& socket, storage& scratch);
 
     static auto post(stream& socket, std::span<std::byte> buffer)
     {

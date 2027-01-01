@@ -640,6 +640,55 @@ task<void> stream::prepare_proxy_header()
     }
 }
 
+namespace
+{
+auto receive_bytes(native_socket_type fd, std::span<std::byte> buffer, unsigned capacity)
+{
+    return profiling::measure(
+        profiling::stage::recv,
+        [&]
+        {
+#ifdef __APPLE__
+            return ::read(fd, buffer.data(), capacity);
+#else
+            return ::recv(fd, reinterpret_cast<char*>(buffer.data()), static_cast<int>(capacity), 0);
+#endif
+        }
+    );
+}
+} // namespace
+
+std::optional<std::size_t> read_hint::try_read(stream& socket, storage& scratch)
+{
+    if (auto error = net::socket_state(*socket.context_, socket.fd_))
+    {
+        throw std::system_error(error.code(), "TCP read_some");
+    }
+    const auto buffer = scratch.acquire();
+    const auto capacity = static_cast<unsigned>(std::min<std::size_t>(buffer.size(), INT_MAX));
+    for (;;)
+    {
+        const auto count = receive_bytes(socket.fd_, buffer, capacity);
+        if (count >= 0)
+        {
+            socket.read_may_be_ready_ = std::cmp_equal(count, capacity);
+            return static_cast<std::size_t>(count);
+        }
+        const auto error = last_socket_error();
+        if (interrupted(error))
+        {
+            continue;
+        }
+        scratch.release();
+        if (!would_block(error))
+        {
+            throw std::system_error(socket_error_code(error), "recv");
+        }
+        socket.read_may_be_ready_ = false;
+        return std::nullopt;
+    }
+}
+
 template <bool with_result, bool deferred>
 task<result_access::value<with_result, std::size_t>> stream::read_impl(
     std::span<std::byte> buffer,
@@ -720,17 +769,7 @@ task<result_access::value<with_result, std::size_t>> stream::read_impl(
         {
             buffer = storage->acquire();
         }
-        const auto count = profiling::measure(
-            profiling::stage::recv,
-            [&]
-            {
-#ifdef __APPLE__
-                return ::read(fd_, buffer.data(), capacity);
-#else
-                return ::recv(fd_, reinterpret_cast<char*>(buffer.data()), static_cast<int>(capacity), 0);
-#endif
-            }
-        );
+        const auto count = receive_bytes(fd_, buffer, capacity);
         if (count >= 0)
         {
             read_may_be_ready_ = std::cmp_equal(count, capacity);

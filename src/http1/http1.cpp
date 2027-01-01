@@ -625,6 +625,13 @@ struct request_window
         return {bytes.get(), size};
     }
 
+    std::optional<std::size_t> read_ready(tcp::stream& stream, std::size_t max_bytes)
+    {
+        const auto limit = preferred == wide ? wide : head_window;
+        tcp::read_hint::storage scratch{std::min(limit, max_bytes), spare, bytes, wide};
+        return tcp::read_hint::try_read(stream, scratch);
+    }
+
     // Repeatedly filling the smallest posted receive with a pipeline would
     // split short bodies and force a flush every few requests. Grow only
     // after several replies shared a batch. Isolated requests still shrink
@@ -5314,45 +5321,72 @@ task<void> run_session(
                     received = received_head{pending, end + 4, true};
                 }
             }
-            // A single posted receive often contains the whole head. Keep
-            // that wait in this frame. A separate first-head deadline and
-            // fragmented reads still go through read_request_head.
-            if constexpr (direct)
+            if constexpr (std::is_same_v<Transport, tcp::stream>)
             {
                 if (wait && pending.empty() && bounds.max_header_bytes
                     && head_deadline.time() == pace::deadline::clock::time_point::max())
                 {
-                    request_window::release_empty(pending);
-                    const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
-                    socket_io_result result;
+                    // A single receive often contains the whole head. Keep the
+                    // wait in this frame and parse through the normal path.
+                    std::size_t size = 0;
+                    if constexpr (direct)
                     {
-                        auto read = tcp::read_hint::post(stream, buffer);
-                        result = co_await socket_deadline::posted(*wait, stream, read);
+                        request_window::release_empty(pending);
+                        const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
+                        socket_io_result result;
+                        {
+                            auto read = tcp::read_hint::post(stream, buffer);
+                            result = co_await socket_deadline::posted(*wait, stream, read);
+                        }
+                        // Release the read guard before falling back to readiness.
+                        if (result.supported)
+                        {
+                            size = request_window::received_size(result);
+                        }
+                        else
+                        {
+                            size = co_await wait->run(stream, tcp::read_hint::retry(stream, buffer));
+                        }
+                        if (!size)
+                        {
+                            co_return;
+                        }
                     }
-                    // Release the read guard before falling back to readiness.
-                    std::size_t size;
-                    if (result.supported)
+                    else if (count && !session.window.capacity && tcp::read_hint::needs_readiness(stream))
                     {
-                        size = request_window::received_size(result);
+                        // No header reader, TCP child or buffer while idle.
+                        // A spurious wakeup falls through to read_request_head.
+                        request_window::release_empty(pending);
+                        auto guard = tcp::read_hint::reserve_read(stream);
+                        net::socket_wait ready(stream.context(), stream.native_handle(), false);
+                        if (auto error = co_await socket_deadline::posted(*wait, stream, ready))
+                        {
+                            throw std::system_error(error.code(), "TCP read_some");
+                        }
+                        if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
+                        {
+                            size = *n;
+                            if (!size)
+                            {
+                                session.window.release_consumed();
+                                co_return;
+                            }
+                        }
                     }
-                    else
+                    if (size)
                     {
-                        size = co_await wait->run(stream, tcp::read_hint::retry(stream, buffer));
-                    }
-                    if (!size)
-                    {
-                        co_return;
-                    }
-                    const auto bytes = as_string_view(buffer.first(size));
-                    const auto end = header_scan::find_fields_end(bytes);
-                    if (end != std::string_view::npos)
-                    {
-                        head_request = bytes.starts_with("HEAD ");
-                        received = received_head{bytes, end + 4, false};
-                    }
-                    else
-                    {
-                        request_window::save_fragment(pending, bytes);
+                        const auto bytes = as_string_view({session.window.bytes.get(), size});
+                        const auto end = header_scan::find_fields_end(bytes);
+                        if (end != std::string_view::npos)
+                        {
+                            head_request = bytes.starts_with("HEAD ");
+                            received = received_head{bytes, end + 4, false};
+                        }
+                        else
+                        {
+                            request_window::save_fragment(pending, bytes);
+                            session.window.release_consumed();
+                        }
                     }
                 }
             }
