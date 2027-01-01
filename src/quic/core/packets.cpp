@@ -1,5 +1,6 @@
 #include "quic/core/state.hpp"
 
+#include <algorithm>
 #include <iterator>
 #include <limits>
 #include <type_traits>
@@ -43,13 +44,13 @@ packet_layout layout(kind level, std::size_t dcid, std::size_t scid, std::size_t
 }
 } // namespace
 
-std::size_t connection_state::pending_packet_size(kind level, const item& content) const
+std::size_t connection_state::pending_packet_size(kind level, const item& content, std::size_t known_size) const
 {
     const auto cid_size = level == kind::application && responding_to_migration()
                               ? peer_ids.at(candidate->cid).id.size()
                               : destination.size();
-    const auto size =
-        layout(level, cid_size, source.size(), token.size(), content->frame_size(), level == kind::initial).size();
+    const auto body = known_size ? known_size : content->frame_size();
+    const auto size = layout(level, cid_size, source.size(), token.size(), body, level == kind::initial).size();
     // STREAM data is split to the path MTU before admission.
     return level == kind::application ? std::min(size, content->unreliable ? send_mtu(0) : packetization_mtu(0)) : size;
 }
@@ -151,7 +152,25 @@ struct scheduled_stream
     static constexpr std::optional<std::uint32_t> ack_path{};
     static constexpr std::optional<ack_delay_slot> ack_delay{};
 };
+
+// Same primary path as a full STREAM packet, while retaining the
+// regular packet builder's ACK and flow-control checks for short frames.
+struct scheduled_bundle : scheduled_stream
+{
+    std::size_t count{}, size{}, frame_budget{};
+};
 } // namespace
+
+bool connection_state::send_bundle(
+    item content,
+    pacing_turn& turn,
+    std::size_t count,
+    std::size_t size,
+    std::size_t frame_budget
+)
+{
+    return assemble_packet<false>(scheduled_bundle{{}, count, size, frame_budget}, {}, content, &turn, 0);
+}
 
 template <bool tracing>
 bool connection_state::send_packet(
@@ -319,9 +338,31 @@ bool connection_state::assemble_packet(
         );
     };
 
-    const auto gather = !scheduled && content && payload.empty() && !content->parts.empty();
+    constexpr bool bundled = std::is_same_v<Options, scheduled_bundle>;
+    const auto gather = bundled || (!scheduled && content && payload.empty() && !content->parts.empty());
+    const auto visit_frames = [&](const auto& visit)
+    {
+        if constexpr (bundled)
+        {
+            std::for_each_n(s.pending.begin(), options.count, visit);
+        }
+        else
+        {
+            for (const auto& part : content->parts)
+            {
+                visit(part);
+            }
+        }
+    };
     const bool shared = scheduled || (content && content->shared_payload);
-    const auto payload_size = scheduled ? ready_budget : (gather || shared ? content->frame_size() : payload.size());
+    const auto payload_size = [&]
+    {
+        if constexpr (bundled)
+        {
+            return options.size;
+        }
+        return scheduled ? ready_budget : (gather || shared ? content->frame_size() : payload.size());
+    }();
     buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
     {
@@ -500,17 +541,19 @@ bool connection_state::assemble_packet(
             };
             if (gather)
             {
-                for (const auto& part : content->parts)
-                {
-                    if (part->shared_payload)
+                visit_frames(
+                    [&](const auto& part)
                     {
-                        write_slice(*part);
+                        if (part->shared_payload)
+                        {
+                            write_slice(*part);
+                        }
+                        else
+                        {
+                            out = std::ranges::copy(part->data, out).out;
+                        }
                     }
-                    else
-                    {
-                        out = std::ranges::copy(part->data, out).out;
-                    }
-                }
+                );
             }
             else if (shared)
             {
@@ -552,10 +595,7 @@ bool connection_state::assemble_packet(
         const auto header_size = packet.size();
         if (gather)
         {
-            for (const auto& part : content->parts)
-            {
-                part->append_to(packet);
-            }
+            visit_frames([&](const auto& part) { part->append_to(packet); });
         }
         else if (shared)
         {
@@ -756,19 +796,30 @@ bool connection_state::assemble_packet(
             idle_restart = false;
         }
         content->latest_packet = pn;
-        for (const auto& part : content->parts)
+        // Publish every packet number before a slot rotates. The scheduler
+        // can inspect preceding frames while packing a backlog's next tail.
+        visit_frames([pn](const item& part) { part->latest_packet = pn; });
+        // Observe the queue before replenishing any scheduled stream.
+        // After admission, transfer each reference to its reserved slot.
+        const auto limited = [&]
         {
-            part->latest_packet = pn;
-        }
+            if constexpr (bundled)
+            {
+                const bool drains = s.pending.size() == options.count;
+                for (std::size_t i = 0; i < options.count; ++i)
+                {
+                    content->parts.push_back(s.pop_pending(options.frame_budget));
+                }
+                return drains;
+            }
+            return space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
+        }();
         // The entire first flight shares a new delivery epoch. Otherwise only its
         // first packet excludes the time spent idle before a direction change.
         if (!r.flight)
         {
             r.last_delivery = r.last_delivery_sent = now;
         }
-        // Determine whether the packet drains the queue before consuming
-        // the head or refilling its ready slot from the backlog.
-        const bool limited = space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
         const auto order = on_candidate || r.minimum == micros::max() ? 0 : r.history.sent();
         auto& inserted = s.sent.emplace_or_assign(
             pn,

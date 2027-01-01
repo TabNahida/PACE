@@ -2087,7 +2087,7 @@ struct connection_state
         return remote.max_datagram_frame_size.value_or(parameters_set ? owner->config->assumed_peer_datagram_limit : 0);
     }
 
-    std::size_t pending_packet_size(kind, const item&) const;
+    std::size_t pending_packet_size(kind, const item&, std::size_t known_size = 0) const;
     std::size_t initial_payload_limit() const;
     void fit_initial_frame(packet_space&, const item&);
     void select_pto(kind, std::uint32_t id, bool ping_only);
@@ -2095,7 +2095,13 @@ struct connection_state
     void send_pending_pto(std::uint32_t id);
 
     bool fit_application_frame(packet_space&, const item&, std::size_t mtu);
-    std::pair<item, std::size_t> bundle(const packet_space&, std::size_t room) const;
+    // A contiguous primary-path bundle can keep its references in pending.
+    // A nonzero returned length means send_bundle must transfer them on success.
+    std::pair<item, std::size_t> bundle(
+        const packet_space&,
+        std::size_t room,
+        std::size_t* ready_bytes = nullptr
+    ) const;
     void settle(const item&);
     // A reset stream gives back its share of the send buffer at once. Its frames are dropped as they come up, from the
     // queue or for retransmission, rather than looked for in every queued and in-flight packet: frames queued before
@@ -2428,6 +2434,7 @@ struct connection_state
         std::size_t ready_budget = 0
     );
     bool send_stream_run(packet_space&, pacing_turn&, std::size_t);
+    bool send_bundle(item, pacing_turn&, std::size_t count, std::size_t size, std::size_t frame_budget);
     template <bool tracing, class Options>
     bool assemble_packet(const Options&, bytes, item&, pacing_turn*, std::size_t);
     item enqueue(kind, buffer);

@@ -4910,7 +4910,9 @@ TEST_CASE("QUIC packet bundles count skipped queue slots but only own live relia
     CHECK(abandoned->done);
     CHECK(single == first);
     CHECK(one == 1);
-    const auto [pair, four] = c.bundle(packets, 18);
+    std::size_t ready_bytes = 18;
+    const auto [pair, four] = c.bundle(packets, 18, &ready_bytes);
+    CHECK(ready_bytes == 0);
     CHECK(four == 4);
     REQUIRE(pair->parts.size() == 2);
     CHECK(pair->parts[0] == first);
@@ -4924,6 +4926,120 @@ TEST_CASE("QUIC packet bundles count skipped queue slots but only own live relia
     CHECK(all->parts[2] == third);
     CHECK(all->frame_size() == 30);
     CHECK(packets.pending.size() == 8);
+}
+
+TEST_CASE("QUIC sends a ready bundle in order only after the complete packet is admitted")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            auto& space = c.space(kind::application);
+            port.batched = port.writing = true;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.confirmed = c.queued = true;
+            c.remote.max_bidi = 16;
+            c.remote.max_data = c.remote.bidi_remote = stream_window;
+            const auto body = std::string(29, 'x');
+            std::array<std::shared_ptr<stream_buffer>, 16> streams;
+            for (auto& stream : streams)
+            {
+                stream = c.new_stream(quic::stream_type::bidirectional);
+                REQUIRE(stream);
+                c.send_stream(stream, pace::as_bytes(body), true);
+            }
+            const auto before = space.pending;
+            const auto room = c.send_mtu(0) - short_header_budget;
+            std::size_t length = 0;
+            const auto [packet, count] = c.bundle(space, room, &length);
+            REQUIRE(count == streams.size());
+            CHECK(packet->parts.empty());
+            CHECK(length == streams.size() * before.front()->encoded_size());
+            CHECK(before.front().use_count() == 2);
+
+            // An occupied writer must leave every original ready slot intact.
+            port.jumbo_slots = local_port::limit;
+            c.flush<false>();
+            CHECK(port.packets.empty());
+            CHECK(space.sent.empty());
+            CHECK(space.pending == before);
+            for (const auto& frame : space.pending)
+            {
+                CHECK(frame->queued);
+                CHECK(frame->scheduled);
+                CHECK_FALSE(frame->transmitted());
+                CHECK(frame->stream.get()->ready_frames == 1);
+            }
+            port.jumbo_slots = 0;
+            c.clear_output_waiter();
+
+            bool limited = false;
+            SUBCASE("all frames share a packet and yield their own ACK credit")
+            {
+            }
+            SUBCASE("a window that only fits the first frame preserves the other slots")
+            {
+                limited = true;
+                test.controller().window = c.pending_packet_size(kind::application, before.front());
+            }
+            c.flush<false>();
+            REQUIRE(port.packets.size() == 1);
+            REQUIRE(space.sent.size() == 1);
+            const auto& sent = space.sent.at(0);
+            const auto& content = sent.content;
+            CHECK(sent.limited == !limited);
+            CHECK_FALSE(content->queued);
+            if (limited)
+            {
+                CHECK(content == before.front());
+                REQUIRE(space.pending.size() == before.size() - 1);
+                CHECK(space.pending.front() == before[1]);
+                CHECK_FALSE(before[1]->transmitted());
+                CHECK(streams[1]->ready_frames == 1);
+                co_return;
+            }
+
+            CHECK(space.pending.empty());
+            REQUIRE(content->parts.size() == before.size());
+            CHECK(content->frame_size() == length);
+            port.protect_front();
+            auto key = wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+            const auto decoded = key.open(port.packets.front().payload(), 1 + c.destination.size(), 0);
+            REQUIRE(decoded);
+            wire::reader input{decoded->payload};
+            for (std::size_t i = 0; i < streams.size(); ++i)
+            {
+                const auto& frame = content->parts[i];
+                CHECK(frame == before[i]);
+                CHECK_FALSE(frame->queued);
+                CHECK_FALSE(frame->scheduled);
+                CHECK(frame->latest_packet == 0);
+                CHECK(streams[i]->ready_frames == 0);
+                const auto parsed = wire::read_frame(input, kind::application);
+                const auto* part = std::get_if<wire::stream_frame>(&parsed);
+                REQUIRE(part);
+                CHECK(part->stream_id == streams[i]->id);
+                CHECK(part->fin);
+                CHECK(pace::as_string_view(part->data) == body);
+            }
+            CHECK(input.rest.empty());
+            CHECK(c.buffered_send == streams.size() * body.size());
+            // A probe might acknowledge one member before the original packet.
+            c.settle(content->parts.front());
+            CHECK(c.buffered_send == (streams.size() - 1) * body.size());
+            c.settle(content);
+            CHECK(c.buffered_send == 0);
+            for (const auto& stream : streams)
+            {
+                CHECK(stream->fin_acked);
+                CHECK(stream->acknowledged == body.size());
+            }
+            co_return;
+        }
+    );
 }
 
 TEST_CASE("QUIC aligns a rotated bulk run after the last packet of another stream")

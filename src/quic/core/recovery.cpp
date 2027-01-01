@@ -1605,7 +1605,11 @@ void connection_state::abandon_output(stream_buffer& stream)
     abandon_floor = frames_queued;
 }
 
-std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std::size_t room) const
+std::pair<item, std::size_t> connection_state::bundle(
+    const packet_space& s,
+    std::size_t room,
+    std::size_t* ready_bytes
+) const
 {
     // Coalesce the reliable frames at the front of the queue that fit one packet. Every frame
     // but DATAGRAM without a length is self-delimiting, and those stay out of bundles.
@@ -1627,6 +1631,10 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
         size += next->encoded_size();
         ++ready;
     }
+    if (ready_bytes)
+    {
+        *ready_bytes = ready > 1 && ready == count ? size : 0;
+    }
     if (ready == 1)
     {
         return {first, 1};
@@ -1635,6 +1643,12 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     // list for the live frames only, including across abandoned streams.
     auto combined = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     combined->parts.reserve(ready);
+    if (ready_bytes && *ready_bytes)
+    {
+        // No gaps or callback in this path. Seal from the queue, then
+        // transfer its references directly to the sent packet.
+        return {std::move(combined), count};
+    }
     for (std::size_t i = 0; i < count; ++i)
     {
         if (!s.pending[i]->done)
@@ -1860,7 +1874,7 @@ void connection_state::flush()
             // A scheduled full STREAM on the primary path will neither
             // split nor bundle. Keep its reference in the ready queue until
             // sent history takes it. No transfer occurs on a blocked send.
-            const bool handoff = fixed_room && first.scheduled && first.encoded_size() == fixed_room;
+            bool handoff = fixed_room && first.scheduled && first.encoded_size() == fixed_room;
             auto content = handoff ? item{} : s.pending.front();
             if (tx_level == kind::initial && !token.empty())
             {
@@ -1929,6 +1943,7 @@ void connection_state::flush()
                     break;
                 }
                 std::size_t count = 1;
+                std::size_t ready_bytes = 0;
                 if (tx_level == kind::application)
                 {
                     const auto mtu = content->unreliable ? send_mtu(0) : packetization_mtu(0);
@@ -1945,9 +1960,10 @@ void connection_state::flush()
                     }
                     if (!content->unreliable && content->encoded_size() < room && s.pending.size() > 1)
                     {
-                        auto [group, slots] = bundle(s, room);
+                        auto [group, slots] = bundle(s, room, fixed_room ? &ready_bytes : nullptr);
                         if (slots > 1
-                            && in_flight() + pending_packet_size(tx_level, group) <= path.window(path.controller))
+                            && in_flight() + pending_packet_size(tx_level, group, ready_bytes)
+                                   <= path.window(path.controller))
                         {
                             content = std::move(group);
                             count = slots;
@@ -1962,15 +1978,26 @@ void connection_state::flush()
                 single_stream = count == 1 && !content->datagram && (content->bytes || content->fin);
                 auto packet = single_stream ? std::exchange(content, {}) : content;
                 const auto payload = bytes{packet->data};
-                if (!send_packet<
-                        tracing>(tx_level, payload, std::move(packet), nullptr, {}, packet_probe::none, pacing))
+                if (count > 1 && ready_bytes)
                 {
-                    break;
+                    if (!send_bundle(std::move(packet), *pacing, count, ready_bytes, frame_budget))
+                    {
+                        break;
+                    }
+                    handoff = true;
                 }
-                // Retire slots in wire order, including any abandoned frames skipped by bundle().
-                for (std::size_t i = 1; i < count; ++i)
+                else
                 {
-                    s.pop_pending(frame_budget);
+                    if (!send_packet<
+                            tracing>(tx_level, payload, std::move(packet), nullptr, {}, packet_probe::none, pacing))
+                    {
+                        break;
+                    }
+                    // Retire slots in wire order, including abandoned frames skipped by bundle().
+                    for (std::size_t i = 1; i < count; ++i)
+                    {
+                        s.pop_pending(frame_budget);
+                    }
                 }
                 if (count > 1)
                 {
