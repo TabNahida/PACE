@@ -649,6 +649,73 @@ TEST_CASE("prepared HPACK fields track insertions and required table size update
     round_trip();
 }
 
+TEST_CASE("HPACK repeated lengths do not evict validators on every response")
+{
+    // Five 51-byte lengths and five 54-byte validators just exceed 512.
+    // The final insertion evicts only the very first Content-Length.
+    hpack encoder;
+    hpack decoder;
+    encoder.encoder_limit(512);
+    decoder.decoder_limit(512);
+    std::array<hpack_encoding, 5> prepared;
+    const auto send = [&](unsigned i)
+    {
+        const pace::http::header_map fields{
+            {":status", "200"},
+            {"content-length", std::to_string(10000U + i)},
+            {"etag", std::string(1, '"') + std::string(16, static_cast<char>('a' + i)) + '"'}
+        };
+        const auto block = encoder.encode(fields, prepared[i]);
+        auto decoded = decoder.decode(block, 1024, 1024, 3);
+        REQUIRE(decoded.error == hpack_error::none);
+        REQUIRE(decoded.fields.size() == fields.size());
+        for (std::size_t j = 0; j < fields.size(); ++j)
+        {
+            CHECK(decoded.fields[j].name == fields[j].name);
+            CHECK(decoded.fields[j].value == fields[j].value);
+            CHECK_FALSE(decoded.fields[j].never_index);
+        }
+        return block.size();
+    };
+    for (unsigned i = 0; i < prepared.size(); ++i)
+    {
+        send(i);
+    }
+    for (unsigned pass = 0; pass < 3; ++pass)
+    {
+        CHECK(send(0) > 3);
+        CHECK(prepared[0].revision);
+        for (unsigned i = 1; i < prepared.size(); ++i)
+        {
+            CHECK(send(i) == 3);
+        }
+    }
+
+    // Pending reductions must evict the old validators, even after a
+    // subsequent increase before the next response. Send both limits.
+    for (auto limit : {256U, 32U, 128U, 512U})
+    {
+        encoder.encoder_limit(limit);
+        decoder.decoder_limit(limit);
+    }
+    CHECK(send(4) > 3);
+    CHECK(prepared[4].bytes.starts_with(hex("3f013fe103")));
+    CHECK(send(4) == 3);
+    for (unsigned i = 0; i < prepared.size(); ++i)
+    {
+        send(i);
+    }
+
+    // Dropping then restoring the table must permit a fresh insertion.
+    encoder.encoder_limit(0);
+    decoder.decoder_limit(0);
+    CHECK(send(0) > 3);
+    encoder.encoder_limit(512);
+    decoder.decoder_limit(512);
+    CHECK(send(0) > 3);
+    CHECK(send(0) == 3);
+}
+
 TEST_CASE("HTTP/2 single-field trailers use only live HPACK indices and preserve update order")
 {
     using pace::http::header_map;

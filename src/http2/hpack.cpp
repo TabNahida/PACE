@@ -623,7 +623,12 @@ std::string hpack::encode(const http::header_map& fields)
     return encode_fields(fields, false);
 }
 
-std::string hpack::encode_fields(const http::header_map& fields, bool index_date, hpack_indices* hints)
+std::string hpack::encode_fields(
+    const http::header_map& fields,
+    bool index_date,
+    hpack_indices* hints,
+    bool preserve_table
+)
 {
     std::string result;
     if (minimum_update_)
@@ -670,7 +675,11 @@ std::string hpack::encode_fields(const http::header_map& fields, bool index_date
             write_integer(result, exact_index, 7, 128);
             continue;
         }
-        const bool index = !secret && !literal_date && field_size(field) <= capacity_;
+        // A missing length on a repeated head can evict its much larger
+        // validators. Its short decimal value has a static name, so send
+        // it literally instead. Existing indices were used above.
+        const bool index = !secret && !literal_date && !(preserve_table && field.name == "content-length")
+                           && field_size(field) <= capacity_;
         write_integer(result, name_index, index ? 6 : 4, secret ? 16 : index ? 64 : 0);
         if (name_index == 0)
         {
@@ -728,7 +737,12 @@ std::string_view hpack::encode(const http::header_map& fields, hpack_encoding& c
         // literal only long enough to tell a repeat from a one-off response.
         const bool promote = cached.generated_date && capacity_ >= minimum_date_table;
         const bool first = promote && cached.bytes.empty();
-        cached.bytes = encode_fields(fields, promote && !first);
+        // Detect pressure only after eviction, when the previous encoding
+        // of this same head could not be reused. Give a resized table its
+        // usual chance to index every eligible field.
+        const bool preserve =
+            !cached.bytes.empty() && !cached.revision && inserted_ > entries_.size() && !minimum_update_;
+        cached.bytes = encode_fields(fields, promote && !first, nullptr, preserve);
         // Replaying an insertion or a size update would change the peer's table.
         if (!first && before == revision_)
         {

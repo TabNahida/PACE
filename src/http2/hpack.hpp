@@ -156,7 +156,12 @@ private:
         std::size_t field_limit,
         bool keep_single = false
     );
-    std::string encode_fields(const http::header_map& fields, bool index_date, hpack_indices* hints = nullptr);
+    std::string encode_fields(
+        const http::header_map& fields,
+        bool index_date,
+        hpack_indices* hints = nullptr,
+        bool preserve_table = false
+    );
     std::optional<indexed_field> lookup(std::size_t index, std::uint8_t* kind = nullptr) const;
     void resize(std::size_t capacity);
 
