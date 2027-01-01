@@ -192,6 +192,10 @@ struct body_chunk
 inline constexpr std::int32_t initial_window = 65535;
 inline constexpr std::uint32_t default_frame_size = 16384;
 inline constexpr std::size_t write_budget = std::size_t{64} * 1024;
+// A bulk handoff can fill eight TLS 1.3 records. Allow 32 bytes per
+// record for its 22 bytes of framing and allocation headroom, so sealing
+// a full batch does not cross the 128 KiB allocation boundary.
+inline constexpr std::size_t bulk_write_budget = 2 * write_budget - (2 * write_budget / default_frame_size) * 32;
 // Account for each DATA header in one gathered write. The provider caps frames at default_frame_size even
 // when the peer allows larger frames. Smaller flow-control windows can still split the payload.
 inline constexpr std::size_t preferred_payload =
@@ -2543,9 +2547,9 @@ private:
                     && it->second.body.buffered.size() >= default_frame_size / 2
                     && send_window >= default_frame_size / 2 && it->second.send_window >= default_frame_size / 2)
                 {
-                    budget = 2 * batch_size;
+                    budget = bulk_write_budget;
                     batch->write_limit = budget;
-                    room += batch_size;
+                    room += bulk_write_budget - batch_size;
                 }
                 if (room < frame_header_size || (room < 2 * frame_header_size && !it->second.data_finished))
                 {
@@ -2581,7 +2585,7 @@ private:
                 }
                 if (bulk_stream && id != bulk_stream)
                 {
-                    budget = 2 * batch_size;
+                    budget = bulk_write_budget;
                     batch->write_limit = budget;
                 }
                 bulk_stream = id;

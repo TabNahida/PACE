@@ -2456,7 +2456,7 @@ TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from dis
         h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = item.outgoing});
     }
     h2.engine.take_output(batch);
-    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.write_limit == (grow ? wire::bulk_write_budget : wire::write_budget));
     CHECK(batch.size() == batch.write_limit);
     // Only the actual DATA bytes consume flow credit, including inline
     // payloads that did not fit the retention budget for gathered owners.
@@ -2490,6 +2490,77 @@ TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from dis
     h2.engine.take_output(batch);
     CHECK(batch.write_limit == wire::write_budget);
     CHECK(batch.size() <= batch.write_limit);
+}
+
+TEST_CASE("HTTP/2 bulk handoffs leave room for TLS records and resume the split DATA frame")
+{
+    server h2;
+    h2.receive(frame(wire::window_update, 0, 0, hex("00080000")));
+    std::array<std::string, 4> received;
+    std::array<bool, 4> ended{};
+    constexpr std::size_t length = 60000;
+    for (int id : {1, 3, 5, 7})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& item = h2.engine.open_streams().at(id);
+        item.split_body = std::make_shared<const std::string>(length, static_cast<char>('a' + id));
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *item.split_body});
+    }
+    const auto before = h2.engine.connection_send_window();
+    wire::output_batch batch;
+    batch.fit_data_to_write = batch.synchronous_write = true;
+    batch.inline_limit = 2 * wire::write_budget;
+    unsigned writes = 0;
+    while (!h2.engine.open_streams().empty())
+    {
+        h2.engine.take_output(batch);
+        ++writes;
+        REQUIRE(writes <= 3);
+        if (writes == 1)
+        {
+            CHECK(batch.size() > wire::write_budget);
+            constexpr std::size_t record = 16384;
+            const auto count = (batch.size() + record - 1) / record;
+            CHECK(batch.size() + count * 22 <= 2 * wire::write_budget);
+        }
+        std::array<std::string_view, 64> parts;
+        const auto prefix = batch.write_prefix(0, parts);
+        REQUIRE(prefix.size == batch.size());
+        std::string bytes;
+        for (const auto part : prefix.parts)
+        {
+            bytes += part;
+        }
+        batch.finish_borrow(prefix.size);
+        auto rest = std::string_view(bytes);
+        while (!rest.empty())
+        {
+            const auto head = wire::read_frame_header(rest);
+            if (!head)
+            {
+                FAIL("incomplete HTTP/2 frame header in bulk handoff");
+                return;
+            }
+            rest.remove_prefix(wire::frame_header_size);
+            REQUIRE(head->length <= rest.size());
+            if (head->type == wire::data)
+            {
+                const auto index = static_cast<std::size_t>(head->stream_id) / 2;
+                REQUIRE(index < received.size());
+                REQUIRE_FALSE(ended[index]);
+                received[index].append(rest.substr(0, head->length));
+                ended[index] = (head->flags & wire::flag_end_stream) != 0;
+            }
+            rest.remove_prefix(head->length);
+        }
+    }
+    for (std::size_t i = 0; i < received.size(); ++i)
+    {
+        CHECK(ended[i]);
+        CHECK(received[i] == std::string(length, static_cast<char>('b' + 2 * i)));
+    }
+    CHECK(before - h2.engine.connection_send_window() == static_cast<std::int64_t>(length * received.size()));
+    CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
 TEST_CASE("HTTP/2 groups complete short shared responses within the TLS handoff credit")
@@ -2564,7 +2635,7 @@ TEST_CASE("HTTP/2 groups complete short shared responses within the TLS handoff 
     }
     const auto credit = h2.engine.connection_send_window();
     h2.engine.take_output(batch);
-    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.write_limit == (grow ? wire::bulk_write_budget : wire::write_budget));
     CHECK(batch.size() <= batch.write_limit);
     CHECK((batch.size() > wire::write_budget) == grow);
     if (grow)
@@ -2630,7 +2701,7 @@ TEST_CASE("HTTP/2 checks bulk DATA credit before splitting a buffered frame at t
     }
     const auto before = h2.engine.connection_send_window();
     h2.engine.take_output(batch);
-    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.write_limit == (grow ? wire::bulk_write_budget : wire::write_budget));
     CHECK(batch.size() <= batch.write_limit);
     const auto sent = before - h2.engine.connection_send_window();
     if (grow)
