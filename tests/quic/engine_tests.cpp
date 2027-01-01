@@ -1409,6 +1409,44 @@ TEST_CASE("QUIC recovery ring preserves holes across wrap, growth and a sparse f
     CHECK(sent.at(7).size == 23);
 }
 
+TEST_CASE("QUIC recovery constructs a send before publication and preserves existing records on failure")
+{
+    using namespace quic::detail;
+    sent_history<sent_packet> sent;
+    const auto fail = []() -> sent_packet { throw std::runtime_error("packet construction failed"); };
+    auto& first = sent.emplace_or_assign(7, [] { return sent_packet{.size = 1200, .ack_through = 4}; });
+    const auto held = sent.find(7);
+    REQUIRE(held != sent.end());
+    CHECK_THROWS_AS(sent.emplace_or_assign(8, fail), std::runtime_error);
+    CHECK_THROWS_AS(sent.emplace_or_assign(7, fail), std::runtime_error);
+    REQUIRE(sent.size() == 1);
+    CHECK_FALSE(sent.contains(8));
+    CHECK(first.size == 1200);
+    CHECK(first.ack_through == 4);
+
+    // A controller callback may enqueue another flight before pacing is recorded.
+    const auto on_sent = [&]
+    {
+        sent.emplace_or_assign(9, [] { return sent_packet{.size = 1300}; });
+        sent.emplace_or_assign(8, [] { return sent_packet{.size = 900}; });
+        sent.emplace_or_assign(quic::wire::maximum, [] { return sent_packet{.size = 1201}; });
+    };
+    on_sent();
+    first.pacing_charge = 43ns;
+    CHECK(&held->second == &first);
+    CHECK(sent.at(7).pacing_charge == 43ns);
+    REQUIRE(sent.upper_bound(7) != sent.end());
+    CHECK(sent.upper_bound(7)->first == 8);
+    CHECK(sent.at(8).size == 900);
+    CHECK(sent.at(9).size == 1300);
+    auto& replacement = sent.emplace_or_assign(7, [] { return sent_packet{.size = 911}; });
+    CHECK(&first == &replacement);
+    CHECK(held->second.size == 911);
+    CHECK(first.ack_through == 0);
+    CHECK(first.pacing_charge == 0ns);
+    CHECK(sent.size() == 4);
+}
+
 TEST_CASE("QUIC reuses only empty recovery indexes and returns the spare on idle")
 {
     using history = quic::detail::sent_history<unsigned>;

@@ -151,9 +151,10 @@ class sent_history
         }
     }
 
-    Packet& insert(iterator next, std::uint64_t number, Packet&& packet)
+    template <class Value>
+    Packet& insert(iterator next, std::uint64_t number, Value&& packet)
     {
-        auto added = ordered_.emplace(next, number, std::move(packet));
+        auto added = ordered_.emplace(next, number, std::forward<Value>(packet));
         try
         {
             index(added);
@@ -275,6 +276,30 @@ public:
         auto& existing = (*this)[number];
         existing = std::move(packet);
         return existing;
+    }
+
+    // Construct a fresh send in its final list node. A factory here only
+    // builds the packet. Controller and trace callbacks run after publication.
+    template <class Make>
+    Packet& emplace_or_assign(std::uint64_t number, Make make)
+    {
+        if (!empty() && number <= ordered_.back().first)
+        {
+            return insert_or_assign(number, make());
+        }
+
+        // The conversion initializes pair::second directly by copy elision.
+        struct initializer
+        {
+            Make& build;
+
+            explicit operator Packet() const
+            {
+                return build();
+            }
+        };
+
+        return insert(end(), number, initializer{make});
     }
 
     Packet& at(std::uint64_t number)
