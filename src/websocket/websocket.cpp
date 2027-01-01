@@ -483,12 +483,12 @@ bool clean(std::string_view value, bool whitespace = false)
     );
 }
 
-std::vector<std::string> tokens(std::string_view list)
+template <class Visitor>
+void visit_tokens(std::string_view list, Visitor visit)
 {
-    std::vector<std::string> result;
     if (list.empty())
     {
-        return result;
+        return;
     }
     while (true)
     {
@@ -498,19 +498,28 @@ std::vector<std::string> tokens(std::string_view list)
         {
             invalid("invalid upgrade token list");
         }
-        result.emplace_back(item);
+        visit(item);
         if (comma == std::string_view::npos)
         {
-            return result;
+            return;
         }
         list.remove_prefix(comma + 1);
     }
 }
 
+std::vector<std::string> tokens(std::string_view list)
+{
+    std::vector<std::string> result;
+    visit_tokens(list, [&](std::string_view item) { result.emplace_back(item); });
+    return result;
+}
+
 bool contains_ci(std::string_view list, std::string_view value)
 {
-    const auto items = tokens(list);
-    return std::any_of(items.begin(), items.end(), [&](const auto& item) { return iequals(item, value); });
+    // Validate every token, including those following a match.
+    bool found = false;
+    visit_tokens(list, [&](std::string_view item) { found = found || iequals(item, value); });
+    return found;
 }
 
 void validate_protocols(const std::vector<std::string>& protocols)
@@ -3022,9 +3031,7 @@ std::vector<std::string> connect_protocols(const http::header_map& fields)
     {
         if (iequals(field.name, "sec-websocket-protocol"))
         {
-            auto list = tokens(field.value);
-            protocols
-                .insert(protocols.end(), std::make_move_iterator(list.begin()), std::make_move_iterator(list.end()));
+            visit_tokens(field.value, [&](std::string_view item) { protocols.emplace_back(item); });
         }
     }
     validate_protocols(protocols);
@@ -3176,7 +3183,7 @@ task<void> accept_upgrade(
     const bool http1 = request.version.starts_with("HTTP/1.");
     unsigned status = 400;
     std::string_view key;
-    upgrade_request offered{request.target, std::string(request.header("host")), {}, {}};
+    upgrade_request offered;
     try
     {
         const auto version = single_field(request.headers, "sec-websocket-version");
@@ -3194,7 +3201,12 @@ task<void> accept_upgrade(
         else if (upgrade && valid_key(*challenge))
         {
             key = *challenge;
-            offered.origin = *origin;
+            if (authorize)
+            {
+                offered.target = request.target;
+                offered.host = request.header("host");
+                offered.origin = *origin;
+            }
             offered.protocols = connect_protocols(request.headers);
             status = 0;
         }
@@ -3228,6 +3240,8 @@ task<void> accept_upgrade(
             break;
         }
     }
+    // The session can outlive its opening handshake by hours.
+    request.headers = {};
     auto upgraded = co_await writer.accept_tunnel(std::move(switching));
     tunnel_transport transport(std::move(upgraded), std::move(selected));
 #if defined(__linux__)

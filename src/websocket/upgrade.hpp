@@ -22,15 +22,25 @@ inline bool valid_key(std::string_view key)
     {
         return false;
     }
-    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for (std::size_t i = 0; i < 22; ++i)
+    static constexpr auto values = []
     {
-        if (alphabet.find(key[i]) == std::string_view::npos)
+        constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::array<std::uint8_t, 256> result{};
+        result.fill(64);
+        for (std::size_t i = 0; i < alphabet.size(); ++i)
+        {
+            result[static_cast<unsigned char>(alphabet[i])] = static_cast<std::uint8_t>(i);
+        }
+        return result;
+    }();
+    for (unsigned char c : key.substr(0, 22))
+    {
+        if (values[c] == 64)
         {
             return false;
         }
     }
-    return (alphabet.find(key[21]) & 15) == 0; // Canonical encoding of exactly 16 bytes.
+    return (values[static_cast<unsigned char>(key[21])] & 15) == 0; // Canonical encoding of exactly 16 bytes.
 }
 
 inline std::string accept_key(std::string_view key)
@@ -44,10 +54,8 @@ inline std::string accept_key(std::string_view key)
     bytes += "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     const std::uint64_t bits = bytes.size() * 8;
     bytes += static_cast<char>(0x80);
-    while (bytes.size() % 64 != 56)
-    {
-        bytes += '\0';
-    }
+    // Leave eight bytes for the bit length at the end of the last block.
+    bytes.append((64 + 56 - bytes.size() % 64) % 64, '\0');
     for (int shift = 56; shift >= 0; shift -= 8)
     {
         bytes += static_cast<char>(bits >> shift);

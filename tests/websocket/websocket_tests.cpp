@@ -5,6 +5,7 @@
 #include "support/relay_exchange.hpp"
 #include "support/websocket_push.hpp"
 #include "websocket/buffer_access.hpp"
+#include "websocket/upgrade.hpp"
 
 #include <array>
 #include <chrono>
@@ -2184,8 +2185,33 @@ TEST_CASE("invalid frames fail with the expected close code")
     }
 }
 
+TEST_CASE("WebSocket upgrade accepts only canonical keys encoding exactly sixteen bytes")
+{
+    std::string key = "dGhlIHNhbXBsZSBub25jZQ==";
+    REQUIRE(ws::valid_key(key));
+    CHECK(ws::accept_key(key) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+    for (auto& letter : key)
+    {
+        const auto saved = letter;
+        for (unsigned byte = 0; byte < 256; ++byte)
+        {
+            letter = static_cast<char>(byte);
+            const auto decoded = pace::base64::decode(key);
+            REQUIRE(ws::valid_key(key) == (decoded && decoded->size() == 16));
+        }
+        letter = saved;
+    }
+    CHECK_FALSE(ws::valid_key(std::string_view(key).substr(0, 22)));
+}
+
 TEST_CASE("invalid upgrade requests fail with the expected HTTP status")
 {
+    {
+        INFO("invalid token following a valid Connection token");
+        auto trailing = std::string(request);
+        trailing.insert(trailing.find("\r\nSec-WebSocket-Version:"), ", not a token");
+        bad_upgrade(std::move(trailing));
+    }
     {
         INFO("unsupported WebSocket version");
         auto wrong_version = std::string(request);
