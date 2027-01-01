@@ -14,6 +14,7 @@
 #include <random>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -2418,6 +2419,59 @@ TEST_CASE("two QUIC RESET_STREAM frames with different codes keep the first one"
     test.net.run_for(100ms);
     CHECK(in->data->peer_reset == 1U);
     CHECK(test.server->open);
+}
+
+TEST_CASE("QUIC short flights need no index and preserve holes until the last ACK")
+{
+    using history = core::sent_history<std::uint64_t>;
+    history sent;
+    for (std::uint64_t n = 19; n < 27; ++n)
+    {
+        sent[n] = n;
+    }
+    sent.erase(sent.find(21));
+    sent.erase(sent.find(22));
+    CHECK_FALSE(sent.contains(21));
+    CHECK_THROWS_AS(sent.at(22), std::out_of_range);
+    REQUIRE(sent.lower_bound(21) != sent.end());
+    CHECK(sent.lower_bound(21)->first == 23);
+    CHECK(sent.upper_bound(20) == sent.find(23));
+    CHECK(sent.upper_bound(26) == sent.end());
+    CHECK(sent.at(25) == 25);
+    while (!sent.empty())
+    {
+        sent.erase(sent.begin());
+    }
+    CHECK(history::retained_slots() == 0);
+}
+
+TEST_CASE("QUIC short flight iterators survive promotion and a sparse index shrinking to one live packet")
+{
+    core::sent_history<core::sent_packet> sent;
+    for (std::uint64_t n = 10; n <= 17; ++n)
+    {
+        sent[n].size = 1200;
+    }
+    const auto held = sent.find(17);
+    REQUIRE(held != sent.end());
+    const auto* address = &held->second;
+    sent[18].size = 1201;
+    CHECK(&sent.at(17) == address);
+    sent[2048].size = 1202;
+    sent.erase(sent.find(18));
+    sent.erase(sent.find(2048));
+    while (sent.begin() != held)
+    {
+        sent.erase(sent.begin());
+    }
+    REQUIRE(sent.size() == 1);
+    sent[18].size = 1203;
+    sent[16].size = 1204;
+    REQUIRE(sent.upper_bound(17) != sent.end());
+    CHECK(sent.upper_bound(17)->second.size == 1203);
+    CHECK(sent.at(16).size == 1204);
+    CHECK(&sent.at(17) == address);
+    CHECK(held->second.size == 1200);
 }
 
 TEST_CASE("QUIC ordered ACKs and one later ACK range need no secondary packet storage")

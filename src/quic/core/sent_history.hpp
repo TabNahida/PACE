@@ -3,8 +3,10 @@
 #include "quic/core/send_allocator.hpp"
 #include "runtime/idle_cache.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -24,6 +26,7 @@ class sent_history
     using records = std::list<entry, send_allocator<entry>>;
     using position = records::iterator;
     using iterator = records::const_iterator;
+    static constexpr std::size_t direct_slots = 8;
     static constexpr std::size_t max_slots = 1024;
     using ring = std::vector<std::optional<position>>;
 
@@ -89,7 +92,9 @@ class sent_history
 
     records ordered_;
     ring ring_;
-    using sparse_index = std::map<std::uint64_t, position>;
+    // Share a bounded worker cache for the extra nodes of wide flights.
+    using sparse_entry = std::pair<const std::uint64_t, position>;
+    using sparse_index = std::map<std::uint64_t, position, std::less<>, send_allocator<sparse_entry, 128>>;
     std::unique_ptr<sparse_index> sparse_;
 
     template <class Self>
@@ -107,23 +112,17 @@ class sent_history
             const auto it = self.sparse_->find(number);
             return it != self.sparse_->end() ? result{it->second} : self.ordered_.end();
         }
-        // A single outstanding send needs no index allocation.
-        return !self.ordered_.empty() && self.ordered_.front().first == number ? self.ordered_.begin()
-                                                                               : self.ordered_.end();
+        // Earlier erases can leave holes even in a short flight.
+        return std::ranges::find(self.ordered_, number, &entry::first);
     }
 
-    void index(position pos)
+    void grow(position pos, std::uint64_t distance)
     {
-        if (ordered_.size() == 1)
-        {
-            return;
-        }
         if (sparse_)
         {
             sparse_->emplace_hint(sparse_->end(), pos->first, pos);
             return;
         }
-        const auto distance = ordered_.back().first - ordered_.front().first;
         if (distance >= max_slots)
         {
             // Do not size the ring to a gap in packet numbers. Preserve the complete sparse flight.
@@ -135,7 +134,7 @@ class sent_history
             sparse_.swap(replacement);
             decltype(ring_){}.swap(ring_);
         }
-        else if (distance >= ring_.size())
+        else
         {
             auto replacement = ring_cache::acquire(std::bit_ceil(static_cast<std::size_t>(distance + 1)));
             const auto capacity = replacement.size();
@@ -145,10 +144,27 @@ class sent_history
             }
             ring_.swap(replacement);
         }
-        else
+    }
+
+    void index(position pos)
+    {
+        if (ordered_.size() == 1)
+        {
+            return;
+        }
+        const auto distance = ordered_.back().first - ordered_.front().first;
+        if (distance < ring_.size())
         {
             ring_[pos->first & (ring_.size() - 1)] = pos;
+            return;
         }
+        // Delay indexing a short contiguous flight. The ninth packet can
+        // reuse a spare up to 128 slots without first allocating tiny rings.
+        if (distance < direct_slots && !sparse_ && ring_.empty() && ordered_.size() == distance + 1)
+        {
+            return;
+        }
+        grow(pos, distance);
     }
 
     template <class Value>
@@ -225,6 +241,10 @@ public:
         if (sparse_)
         {
             return sparse_->lower_bound(number)->second;
+        }
+        if (ring_.empty())
+        {
+            return std::ranges::find_if(ordered_, [number](const entry& e) { return e.first >= number; });
         }
         for (;; ++number)
         {
@@ -321,17 +341,25 @@ public:
 
     iterator erase(iterator pos)
     {
-        if (sparse_)
+        if (!ring_.empty())
         {
-            sparse_->erase(pos->first);
+            ring_[pos->first & (ring_.size() - 1)].reset();
+        }
+        else if (sparse_)
+        {
+            // Skip a tree search for ordered ACKs even in a sparse flight.
+            if (const auto first = sparse_->begin(); first->first == pos->first)
+            {
+                sparse_->erase(first);
+            }
+            else
+            {
+                sparse_->erase(pos->first);
+            }
             if (sparse_->empty())
             {
                 sparse_.reset();
             }
-        }
-        else if (!ring_.empty())
-        {
-            ring_[pos->first & (ring_.size() - 1)].reset();
         }
         auto next = ordered_.erase(pos);
         if (empty() && !ring_.empty())
