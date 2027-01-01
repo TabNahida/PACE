@@ -376,7 +376,7 @@ void connection_state::release_datagram(const transmission& frame)
 
 // Rotate a fresh STREAM frame to the tail only when one of this stream's
 // slots leaves the ready queue. Retransmissions and control keep their priority.
-void packet_space::pop_pending()
+void packet_space::pop_pending(std::size_t frame_budget)
 {
     auto& frame = *pending.front();
     frame.queued = false;
@@ -386,8 +386,30 @@ void packet_space::pop_pending()
         {
             if (stream->backlog)
             {
-                pending.push_back(stream->backlog->take());
-                if (stream->backlog->empty())
+                auto& backlog = *stream->backlog;
+                // A lone stream and the interior of a long write already
+                // produce full packets. Only look for gaps when rotating
+                // across streams near the last half-batch of a write.
+                if (frame_budget && backlog.size() <= pacing_batch_packets / 2
+                    && pending.size() > stream_buffer::ready_limit && !stream->send_reset
+                    && backlog.front()->encoded_size() <= frame_budget)
+                {
+                    auto room = frame_budget;
+                    const auto& last = *pending.back();
+                    const auto tail = last.encoded_size();
+                    // Skip tiny gaps and tails already paired with another frame.
+                    if (tail + 128 <= room && last.scheduled && !last.done && !last.transmitted()
+                        && pending[pending.size() - 2]->encoded_size() + tail > room)
+                    {
+                        room -= tail;
+                    }
+                    pending.push_back(backlog.take_aligned(room));
+                }
+                else
+                {
+                    pending.push_back(backlog.take());
+                }
+                if (backlog.empty())
                 {
                     stream->backlog.reset();
                 }
@@ -1724,6 +1746,7 @@ void connection_state::flush()
             // 0-RTT stream data can leave before the peer returns its handshake.
             const bool paced = connected || sent_bytes >= 10 * base_mtu;
             bool single_stream = false;
+            std::size_t frame_budget = 0;
             if (tx_level == kind::application && has_validated_extra())
             {
                 const auto budget = std::max(base_mtu, content->encoded_size() + short_header_budget);
@@ -1784,6 +1807,10 @@ void connection_state::flush()
                     // A full STREAM frame already occupies the whole packet. Avoid
                     // probing the next stream and retaining another frame reference.
                     const auto room = mtu - short_header_budget;
+                    if (pacing && output.batched && mtu <= ethernet_payload)
+                    {
+                        frame_budget = room;
+                    }
                     if (!content->unreliable && content->encoded_size() < room && s.pending.size() > 1)
                     {
                         auto [group, slots] = bundle(s, room);
@@ -1811,14 +1838,14 @@ void connection_state::flush()
                 // Retire slots in wire order, including any abandoned frames skipped by bundle().
                 for (std::size_t i = 1; i < count; ++i)
                 {
-                    s.pop_pending();
+                    s.pop_pending(frame_budget);
                 }
                 if (count > 1)
                 {
                     content->queued = false;
                 }
             }
-            s.pop_pending();
+            s.pop_pending(frame_budget);
             // A full last STREAM packet may leave no room for the ACK. A peer
             // waiting for both directions to finish then sits idle for the
             // entire delayed ACK interval. Use the ordinary ACK writer here.

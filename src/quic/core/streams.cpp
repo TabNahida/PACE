@@ -890,6 +890,100 @@ item stream_backlog::take()
     return frame;
 }
 
+// The head can be consumed in part when a different stream precedes
+// this rotation. Shift its full strides together, leaving FIN on the
+// short last slice. No ready slots or flow-control credit are added.
+void stream_backlog::consume_prefix(std::size_t length)
+{
+    auto& [next, count] = runs[0];
+    const auto stride = next->bytes;
+    const auto full = count - 1;
+    const auto id = next->shared_stream_id;
+    if (full)
+    {
+        // Every shifted start lies between two original starts with the
+        // same varint width. Only the last slice can cross a boundary.
+        auto body = std::allocate_shared<transmission>(send_allocator<transmission>{});
+        body->stream = next->stream;
+        body->bytes = stride;
+        body->offset = next->offset + length;
+        body->order = next->order;
+        body->scheduled = true;
+        body->shared_header_size = next->shared_header_size;
+        body->shared_stream_id = id;
+        body->shared_payload =
+            std::shared_ptr<const std::byte>(next->shared_payload, next->shared_payload.get() + length);
+        runs.head = (runs.head + runs.local.size() - 1) % runs.local.size();
+        runs.local[runs.head] = {std::move(body), full};
+        ++runs.count;
+    }
+    const auto skip = full * stride + length;
+    const auto* tail = next->shared_payload.get() + skip;
+    next->shared_payload = std::shared_ptr<const std::byte>(std::move(next->shared_payload), tail);
+    next->offset += skip;
+    next->order += full;
+    next->bytes -= length;
+    next->shared_header_size = wire::stream_frame::header_size(id, next->offset, next->bytes);
+    count = 1;
+}
+
+item stream_backlog::take_aligned(std::size_t room)
+{
+    const auto& first = *front();
+    if (room <= stream_frame_budget || !first.shared_payload || !first.data.empty() || first.encoded_size() == room)
+    {
+        return take();
+    }
+    const auto id = first.shared_stream_id;
+    const auto capacity = room - wire::stream_frame::header_size(id, first.offset, room);
+    if (first.bytes > capacity)
+    {
+        if (runs[0].count > 1 && runs.count == runs.local.size())
+        {
+            return take();
+        }
+        auto prefix = std::allocate_shared<transmission>(send_allocator<transmission>{});
+        prefix->stream = first.stream;
+        prefix->bytes = capacity;
+        prefix->offset = first.offset;
+        prefix->order = first.order;
+        prefix->scheduled = true;
+        prefix->shared_stream_id = id;
+        prefix->shared_header_size = wire::stream_frame::header_size(id, first.offset, capacity);
+        prefix->shared_payload = first.shared_payload;
+        consume_prefix(capacity);
+        return prefix;
+    }
+    if (first.bytes == capacity || first.fin || runs.size() < 2 || runs[0].count != 1)
+    {
+        return take();
+    }
+    // Reunite a short remainder with its contiguous successor. Never join
+    // different owners, a temporary application prefix or a reset stream.
+    const auto& next = *runs[1].first;
+    if (!next.shared_payload || !next.data.empty() || first.order + 1 != next.order
+        || first.offset + first.bytes != next.offset
+        || first.shared_payload.get() + first.bytes != next.shared_payload.get()
+        || first.shared_payload.owner_before(next.shared_payload)
+        || next.shared_payload.owner_before(first.shared_payload))
+    {
+        return take();
+    }
+    auto part = take();
+    const auto more = std::min(capacity - part->bytes, next.bytes);
+    if (more == next.bytes)
+    {
+        part->fin = take()->fin;
+    }
+    else
+    {
+        consume_prefix(more);
+    }
+    part->bytes += more;
+    part->shared_header_size = wire::stream_frame::header_size(id, part->offset, part->bytes);
+    return part;
+}
+
 void connection_state::send_stream(
     const std::shared_ptr<stream_buffer>& stream,
     bytes data,
@@ -960,9 +1054,9 @@ void connection_state::send_stream(
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;
     frame->fin = fin;
-    // Keep the final fragment of a pinned bulk write available for
-    // extension when the next slice arrives. It has no extra pin charge.
-    if (backing && (tail.size() >= 1024 || (!fin && s.backlog && data.empty() && !tail.empty())))
+    // A private short tail can complete either edge of a contiguous
+    // immutable run, including its FIN. It shares the existing pin.
+    if (backing && (tail.size() >= 1024 || (s.backlog && data.empty() && !tail.empty())))
     {
         // Framing may be temporary even when the following bytes are pinned.
         if (!data.empty())

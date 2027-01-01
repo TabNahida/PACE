@@ -55,6 +55,7 @@ constexpr std::uint64_t max_ack_delay = 25;
 
 constexpr std::size_t ethernet_payload = 1472; // Largest UDP payload in a 1500-byte IPv4 packet.
 constexpr std::size_t pacing_burst = 10 * base_mtu;
+constexpr std::size_t pacing_batch_packets = 64;
 constexpr std::uint64_t nanos_per_second = 1'000'000'000;
 
 inline std::chrono::nanoseconds pacing_interval(std::size_t size, std::uint64_t rate)
@@ -67,9 +68,11 @@ inline std::chrono::nanoseconds pacing_interval(std::size_t size, std::uint64_t 
 // Keep at most one native batch behind a stalled writer. The congestion window is checked separately.
 inline std::size_t pacing_batch(std::uint64_t rate, std::uint64_t delivered, std::size_t mtu)
 {
-    return static_cast<std::size_t>(
-        std::clamp<std::uint64_t>(std::min(rate / 1000, delivered), pacing_burst, 64 * std::min(mtu, ethernet_payload))
-    );
+    return static_cast<std::size_t>(std::clamp<std::uint64_t>(
+        std::min(rate / 1000, delivered),
+        pacing_burst,
+        pacing_batch_packets * std::min(mtu, ethernet_payload)
+    ));
 }
 
 struct packet_pacing
@@ -337,6 +340,10 @@ struct stream_backlog final
     }
 
     item take();
+    item take_aligned(std::size_t room);
+
+private:
+    void consume_prefix(std::size_t length);
 };
 
 struct stream_buffer
@@ -560,7 +567,7 @@ struct packet_space
     std::map<std::uint64_t, std::uint64_t> received;
     sent_history<sent_packet> sent;
     std::deque<item> pending;
-    void pop_pending();
+    void pop_pending(std::size_t frame_budget = 0);
     // Enqueue-time recovery accounts for these numbers before the writer can submit them.
     std::vector<std::uint64_t> awaiting_send;
     static constexpr std::size_t max_skipped_ranges = 256;

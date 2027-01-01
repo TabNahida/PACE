@@ -4160,6 +4160,114 @@ TEST_CASE("QUIC packet bundles count skipped queue slots but only own live relia
     CHECK(packets.pending.size() == 8);
 }
 
+TEST_CASE("QUIC aligns a rotated bulk run after the last packet of another stream")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto native = pace::udp::bind(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            auto& port = *test.owner->port;
+            attach_native(port, native);
+            port.writing = true;
+            auto& c = *test.state;
+            c.confirmed = c.queued = true;
+            c.delivered = stream_window;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.remote.max_bidi = 2;
+            c.remote.max_data = connection_window;
+            c.remote.bidi_remote = stream_window;
+            stream_state bulk;
+            bulk.owner = test.state;
+            bulk.data = c.new_stream(quic::stream_type::bidirectional);
+            const auto other = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(bulk.data);
+            REQUIRE(other);
+            auto data = std::make_shared<const std::string>(32000, 'x');
+            REQUIRE(write_stream(bulk, {}, pace::as_bytes(*data), true, &data) == data->size());
+            const std::string prefix(340, 'p');
+            c.send_stream(other, pace::as_bytes(prefix), true);
+            constexpr auto slots = stream_buffer::ready_limit;
+            auto& space = c.space(kind::application);
+            REQUIRE(space.pending.size() == slots + 1);
+            const auto full = c.pending_packet_size(kind::application, space.pending.front());
+            const auto last = c.pending_packet_size(kind::application, space.pending.back());
+            bool limited = false;
+            SUBCASE("the shared packet fits the window")
+            {
+            }
+            SUBCASE("the other stream may finish on its own")
+            {
+                limited = true;
+                test.controller().window = slots * full + last;
+            }
+            c.flush<false>();
+            REQUIRE(port.packets.size() >= slots + 1);
+            CHECK(c.buffered_send == data->size() + prefix.size());
+            if (limited)
+            {
+                CHECK(port.packets.size() == slots + 1);
+                CHECK(c.flight == test.controller().window);
+                CHECK(port.packets[slots].payload().size() == last);
+                REQUIRE_FALSE(space.pending.empty());
+                CHECK(space.pending.front()->stream.lock() == bulk.data);
+                co_return;
+            }
+
+            REQUIRE(space.pending.empty());
+            REQUIRE(space.sent.size() == port.packets.size());
+            REQUIRE(space.sent.at(slots).content->parts.size() == 2);
+            port.protect_front();
+            auto key = wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+            std::string received;
+            std::size_t endings = 0;
+            for (std::size_t i = 0; i < port.packets.size(); ++i)
+            {
+                const auto packet = port.packets[i].payload();
+                if (i + 1 < port.packets.size())
+                {
+                    CHECK(packet.size() == full);
+                }
+                const auto decoded = key.open(packet, 1 + c.destination.size(), i);
+                REQUIRE(decoded);
+                wire::reader input{decoded->payload};
+                while (!input.rest.empty())
+                {
+                    const auto frame = wire::read_frame(input, kind::application);
+                    const auto* part = std::get_if<wire::stream_frame>(&frame);
+                    REQUIRE(part);
+                    if (part->stream_id == other->id)
+                    {
+                        CHECK(i == slots);
+                        CHECK(pace::as_string_view(part->data) == prefix);
+                        CHECK(part->fin);
+                        ++endings;
+                    }
+                    else
+                    {
+                        CHECK(part->stream_id == bulk.data->id);
+                        CHECK(part->offset == received.size());
+                        received.append(pace::as_string_view(part->data));
+                        CHECK(part->fin == (received.size() == data->size()));
+                    }
+                }
+            }
+            CHECK(endings == 1);
+            CHECK(received == *data);
+            for (std::size_t i = port.packets.size(); i > 0; --i)
+            {
+                c.settle(space.sent.at(i - 1).content);
+            }
+            CHECK(c.buffered_send == 0);
+            CHECK(bulk.data->acknowledged == data->size());
+            CHECK(bulk.data->fin_acked);
+            CHECK(other->fin_acked);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("QUIC sends a full packet before deciding whether the next frames can share the window")
 {
     using namespace quic::detail;

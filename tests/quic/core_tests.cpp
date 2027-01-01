@@ -2991,6 +2991,194 @@ TEST_CASE("QUIC coalesces adjacent immutable runs without skipping another strea
     }
 }
 
+TEST_CASE("QUIC settles a shifted private run after a reliable reset and a smaller MTU")
+{
+    pair test(61);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    auto other = open_stream(test.client);
+    REQUIRE(out);
+    REQUIRE(other);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    c.pmtu.current = core::ethernet_payload;
+    const auto before = c.buffered_send;
+    const auto data = pattern(48000, 19);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), false, &body) == data.size());
+    body.reset();
+    auto& stream = *out->data;
+    REQUIRE(stream.backlog);
+    REQUIRE(stream.backlog->runs.front().count >= 2);
+    const auto original = stream.backlog->size();
+    c.send_stream(other->data, pattern(1230, 1), true);
+    const auto room = core::ethernet_payload - core::short_header_budget;
+    const auto tail = space.pending.back()->encoded_size();
+    auto held = space.pending.front();
+    space.pop_pending(room);
+    REQUIRE(space.pending.back()->encoded_size() + tail == room);
+    REQUIRE(stream.backlog);
+    CHECK(stream.backlog->size() == original);
+    CHECK(stream.ready_frames == core::stream_buffer::ready_limit);
+    REQUIRE(stream.backlog->runs.size() >= 2);
+    const auto& run = stream.backlog->runs.front();
+    const auto& end = stream.backlog->runs[1].first;
+    REQUIRE(end->offset == run.first->offset + run.count * run.first->bytes);
+    const auto reliable = end->offset + 1;
+    c.reset_sending(stream, 9, reliable);
+    c.pmtu.current = core::base_mtu;
+    buffer bytes;
+    held->append_stream_data(bytes);
+    while (!space.pending.empty())
+    {
+        auto frame = space.pending.front();
+        if (!frame->done && !c.fit_application_frame(space, frame, c.pmtu.current))
+        {
+            continue;
+        }
+        if (!frame->done && frame->stream.lock() == out->data)
+        {
+            CHECK(frame->offset == bytes.size());
+            frame->append_stream_data(bytes);
+            CHECK_FALSE(frame->fin);
+        }
+        space.pop_pending(c.pmtu.current - core::short_header_budget);
+        c.settle(frame);
+        c.settle(frame);
+    }
+    CHECK(stream.acknowledged == 0);
+    c.settle(held);
+    c.settle(held);
+    CHECK(stream.acknowledged == reliable);
+    CHECK(bytes.size() == reliable);
+    CHECK(std::ranges::equal(bytes, std::span(data).first(static_cast<std::size_t>(reliable))));
+    CHECK(stream.unsettled == 0);
+    CHECK(stream.ready_frames == 0);
+    CHECK_FALSE(stream.backlog);
+    CHECK(c.buffered_send == before);
+}
+
+TEST_CASE("QUIC shifts a pinned run twice across an offset width change before an MTU reduction")
+{
+    pair test(61);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    auto other = open_stream(test.client);
+    REQUIRE(out);
+    REQUIRE(other);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    const auto before = c.buffered_send;
+    // A one-byte offset fits one extra byte in the first frame. Frame 14 starts at 16381.
+    c.pmtu.current = 1307;
+    const auto data = pattern(14 * 1260 + 1, 19);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), true, &body) == data.size());
+    body.reset();
+    auto& stream = *out->data;
+    REQUIRE(stream.backlog);
+    const auto count = stream.backlog->runs.front().count;
+    REQUIRE(count >= 3);
+
+    std::deque<core::item> sent;
+    buffer bytes;
+    const auto rotate = [&]
+    {
+        const auto& frame = sent.emplace_front(space.pending.front());
+        if (frame->stream.lock() == out->data)
+        {
+            CHECK(frame->offset == bytes.size());
+            frame->append_stream_data(bytes);
+            CHECK(frame->fin == (bytes.size() == data.size()));
+        }
+        space.pop_pending(c.pmtu.current - core::short_header_budget);
+    };
+    // Each sibling tail leaves a smaller gap, splitting the same run twice.
+    for (const auto size : {960U, 1060U})
+    {
+        c.send_stream(other->data, pattern(size, 1), size == 1060);
+        const auto tail = space.pending.back()->encoded_size();
+        rotate();
+        CHECK(space.pending.back()->encoded_size() + tail == c.pmtu.current - core::short_header_budget);
+    }
+    REQUIRE(stream.backlog);
+    CHECK(stream.backlog->runs.front().count == count - 2);
+    CHECK(stream.unsettled == data.size());
+    const auto& last = *stream.backlog->runs.back().first;
+    CHECK(last.offset >= 16384);
+    CHECK(last.shared_header_size == wire::stream_frame::header_size(stream.id, last.offset, last.bytes));
+
+    c.pmtu.current = core::base_mtu;
+    while (!space.pending.empty())
+    {
+        auto frame = space.pending.front();
+        if (c.fit_application_frame(space, frame, c.pmtu.current))
+        {
+            rotate();
+        }
+    }
+    CHECK(bytes == data);
+    for (const auto& frame : sent)
+    {
+        c.settle(frame);
+        c.settle(frame);
+    }
+    CHECK(stream.acknowledged == data.size());
+    CHECK(stream.fin_acked);
+    CHECK(stream.unsettled == 0);
+    CHECK(stream.ready_frames == 0);
+    CHECK_FALSE(stream.backlog);
+    CHECK(c.buffered_send == before);
+}
+
+TEST_CASE("QUIC aligns only consecutive slices of a private immutable stream")
+{
+    for (bool interleave : {false, true})
+    {
+        pair test(41);
+        REQUIRE(test.handshake());
+        test.net.run_for(200ms);
+        auto out = open_stream(test.client);
+        auto other = open_stream(test.client);
+        REQUIRE(out);
+        REQUIRE(other);
+        auto& c = *test.client;
+        auto& stream = *out->data;
+        for (unsigned i = 0; i < core::stream_buffer::ready_limit; ++i)
+        {
+            c.send_stream(out->data, pace::as_bytes("x"), false);
+        }
+        auto body = std::make_shared<const std::string>(2100, 'b');
+        const auto pinned = c.pin_body(body);
+        REQUIRE(pinned);
+        const auto payload = pace::as_bytes(*body);
+        c.send_stream(out->data, {}, false, kind::application, payload.first(1050), pinned);
+        if (interleave)
+        {
+            c.send_stream(other->data, pace::as_bytes("y"), true);
+        }
+        c.send_stream(out->data, {}, true, kind::application, payload.subspan(1050), pinned);
+        REQUIRE(stream.backlog);
+        REQUIRE(stream.backlog->size() == 2);
+        constexpr auto room = core::ethernet_payload - core::short_header_budget;
+        auto first = stream.backlog->take_aligned(room);
+        CHECK(first->encoded_size() == (interleave ? 1050 + first->shared_header_size : room));
+        CHECK_FALSE(first->fin);
+        REQUIRE(stream.backlog->size() == 1);
+        auto last = stream.backlog->take_aligned(room);
+        CHECK(last->fin);
+        CHECK(first->offset + first->bytes == last->offset);
+        CHECK(first->bytes + last->bytes == body->size());
+        CHECK(last->shared_payload.get() == payload.data() + first->bytes);
+        CHECK(stream.backlog->empty());
+        stream.backlog.reset();
+    }
+}
+
 TEST_CASE("QUIC schedules one ready slot per packet of a deferred immutable write")
 {
     pair test(61);
