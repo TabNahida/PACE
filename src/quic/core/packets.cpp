@@ -2,6 +2,7 @@
 
 #include <iterator>
 #include <limits>
+#include <type_traits>
 
 namespace pace::quic::detail
 {
@@ -127,6 +128,31 @@ bool connection_state::send_on(
 template bool connection_state::send_on<true>(std::uint32_t, bytes, item, packet_probe, std::optional<std::uint32_t>);
 template bool connection_state::send_on<false>(std::uint32_t, bytes, item, packet_probe, std::optional<std::uint32_t>);
 
+namespace
+{
+struct packet_options
+{
+    kind level;
+    const path_view* probe;
+    bytes probe_cid;
+    packet_probe purpose;
+    std::optional<std::uint32_t> ack_path;
+    std::optional<ack_delay_slot> ack_delay;
+};
+
+// The ready queue owns an entire immutable STREAM frame. The regular
+// packet builder still guards keys, credit, pacing and admission.
+struct scheduled_stream
+{
+    static constexpr auto level = kind::application;
+    static constexpr const path_view* probe = nullptr;
+    static constexpr bytes probe_cid{};
+    static constexpr auto purpose = packet_probe::none;
+    static constexpr std::optional<std::uint32_t> ack_path{};
+    static constexpr std::optional<ack_delay_slot> ack_delay{};
+};
+} // namespace
+
 template <bool tracing>
 bool connection_state::send_packet(
     kind level,
@@ -141,8 +167,71 @@ bool connection_state::send_packet(
     std::size_t ready_budget
 )
 {
+    return assemble_packet<tracing>(
+        packet_options{level, probe, probe_cid, purpose, ack_path, ack_delay},
+        payload,
+        standalone,
+        turn,
+        ready_budget
+    );
+}
+
+// Stay in the ready queue while consecutive full STREAMs are eligible.
+// Every packet is admitted and charged separately. Return to flush for a
+// due ACK before looking at the next frame, even if it is already ready.
+bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn, std::size_t budget)
+{
+    item standalone;
+    for (;;)
+    {
+        if (next_send > turn.time)
+        {
+            return false;
+        }
+        const auto& frame = *packets.pending.front();
+        if (frame.shared_payload && !frame.unreliable && !zero_abandoned && !candidate && !closing
+            && send_retry_at == never && !packets.may_piggyback(std::max(micros(1000), srtt / 4), &turn))
+        {
+            if (!assemble_packet<false>(scheduled_stream{}, {}, standalone, &turn, budget))
+            {
+                return false;
+            }
+        }
+        else if (!send_packet<
+                     false>(kind::application, frame.data, {}, nullptr, {}, packet_probe::none, &turn, {}, {}, budget))
+        {
+            return false;
+        }
+        if (packets.pending.empty() || packets.ack_at <= turn.time)
+        {
+            return true;
+        }
+        auto& next = *packets.pending.front();
+        if (!next.scheduled || next.done || next.encoded_size() != budget || drop_abandoned(next))
+        {
+            return true;
+        }
+    }
+}
+
+template <bool tracing, class Options>
+bool connection_state::assemble_packet(
+    const Options& options,
+    bytes payload,
+    item& standalone,
+    pacing_turn* turn,
+    std::size_t ready_budget
+)
+{
+    constexpr bool scheduled = std::is_same_v<Options, scheduled_stream>;
+    const auto level = options.level;
+    auto* probe = options.probe;
+    auto probe_cid = options.probe_cid;
+    const auto purpose = options.purpose;
+    const auto& ack_path = options.ack_path;
+    const auto& ack_delay = options.ack_delay;
     std::optional<path_view> surviving;
-    if (level == kind::application && !probe && zero_abandoned)
+    if (!scheduled && level == kind::application && !probe && zero_abandoned)
     {
         if (!usable(selected_path))
         {
@@ -154,7 +243,7 @@ bool connection_state::send_packet(
     }
     const auto path_id = probe ? probe->path_id : 0;
     auto& s = path_id ? paths.at(path_id).packets : space(level);
-    const auto& content = ready_budget ? s.pending.front() : standalone;
+    const auto& content = (scheduled || ready_budget) ? s.pending.front() : standalone;
     auto& tx = key(level).tx;
     if (!tx)
     {
@@ -188,7 +277,7 @@ bool connection_state::send_packet(
     // Once a fresh non-probing packet announces a move, even HANDSHAKE_DONE
     // and ACKs must reach the new address. Charge them to that path's credit.
     std::optional<path_view> responding;
-    if (!probe && level == kind::application && responding_to_migration())
+    if (!scheduled && !probe && level == kind::application && responding_to_migration())
     {
         responding.emplace(
             path_view{
@@ -217,9 +306,9 @@ bool connection_state::send_packet(
         );
     };
 
-    const auto gather = content && payload.empty() && !content->parts.empty();
-    const bool shared = content && content->shared_payload;
-    const auto payload_size = gather || shared ? content->frame_size() : payload.size();
+    const auto gather = !scheduled && content && payload.empty() && !content->parts.empty();
+    const bool shared = scheduled || (content && content->shared_payload);
+    const auto payload_size = scheduled ? ready_budget : (gather || shared ? content->frame_size() : payload.size());
     buffer piggybacked_ack;
     if (content && (level == kind::initial || level == kind::handshake) && !s.received.empty())
     {
@@ -232,7 +321,9 @@ bool connection_state::send_packet(
             piggybacked_ack = std::move(ack);
         }
     }
-    else if (content && !content->unreliable && level == kind::application && !probe && stalled_since == never)
+    else if (
+        !scheduled && content && !content->unreliable && level == kind::application && !probe && stalled_since == never
+    )
     {
         // Behind a blocked writer the standalone ACK needs a later ACK Delay.
         // A DATAGRAM without a length must remain the last frame in its packet.
@@ -246,19 +337,19 @@ bool connection_state::send_packet(
             }
         }
     }
-    const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
+    const bool paced = scheduled || (level == kind::application && (content || purpose == packet_probe::mtu));
     const auto& binding = controller_for(path_id);
     const auto burst = socket->batched && turn
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
     // A shorter handoff limits the queued prefix, never the path's pacing
     // credit. Accepted bytes wake the writer without waiting on a new timer.
-    const auto limit = turn ? std::min(turn->payload_limit, burst) : burst;
+    const auto limit = (scheduled || turn) ? std::min(turn->payload_limit, burst) : burst;
     // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
     const auto available =
         !r.queued_bytes ? std::max(limit, send_mtu(path_id)) : limit - std::min(limit, r.queued_bytes);
     auto payload_limit = std::numeric_limits<std::uint64_t>::max();
-    if (content && purpose != packet_probe::pto)
+    if (scheduled || (content && purpose != packet_probe::pto))
     {
         const auto window = binding.window(binding.controller);
         payload_limit = window - std::min(window, r.in_flight());
@@ -647,7 +738,7 @@ bool connection_state::send_packet(
     {
         return true;
     }
-    if (content)
+    if (scheduled || content)
     {
         const auto now = this->now();
         if (idle_restart)
@@ -675,7 +766,7 @@ bool connection_state::send_packet(
             [&]
             {
                 return sent_packet{
-                    .content = ready_budget ? s.pop_pending(ready_budget) : std::move(standalone),
+                    .content = (scheduled || ready_budget) ? s.pop_pending(ready_budget) : std::move(standalone),
                     .time = now,
                     .size = static_cast<std::uint32_t>(size),
                     .limited = limited,
@@ -709,7 +800,7 @@ bool connection_state::send_packet(
             }
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
-        if (turn)
+        if (scheduled || turn)
         {
             const auto timing = turn->pace(r.next_send, size, rate, burst);
             r.next_send = timing.next_send;

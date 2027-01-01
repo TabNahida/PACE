@@ -2603,6 +2603,111 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
     CHECK(c.datagram_counts.sent == 11);
 }
 
+TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each packet's window")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            auto& packets = c.space(kind::application);
+            port.writing = port.batched = true;
+            c.queued = c.confirmed = true;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.srtt = 0us;
+            c.delivered = stream_window;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = c.remote.bidi_remote = stream_window;
+            stream_state state;
+            state.owner = test.state;
+            state.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(state.data);
+            const auto body = std::make_shared<const std::string>(20 * 1024, 'z');
+            const auto prefix = pace::as_bytes("head");
+            REQUIRE(write_stream(state, prefix, pace::as_bytes(*body), true, &body) == prefix.size() + body->size());
+            REQUIRE(packets.pending.size() == stream_buffer::ready_limit);
+            REQUIRE(packets.pending.front()->shared_payload);
+            const auto full = c.pending_packet_size(kind::application, packets.pending.front());
+            const auto third = packets.pending[2];
+            test.controller().window = full + c.send_mtu(0);
+            bool wide = false;
+            bool feedback = true;
+            SUBCASE("an immutable slice starts with a temporary application prefix")
+            {
+                feedback = false;
+            }
+            SUBCASE("a compact ACK follows the immutable frame in its first packet")
+            {
+            }
+            SUBCASE("a wide ACK precedes the second STREAM even when both slots were full")
+            {
+                wide = true;
+            }
+            const auto now = c.now();
+            if (feedback)
+            {
+                REQUIRE(packets.remember(7, now, 0));
+                packets.ack_at = now;
+            }
+            if (wide)
+            {
+                for (std::uint64_t i = 1; i < 10; ++i)
+                {
+                    REQUIRE(packets.remember(7 + i * 3, now, 0));
+                }
+            }
+            c.flush<false>();
+            CHECK(packets.ack_at == never);
+            REQUIRE(packets.sent.size() == 2);
+            REQUIRE_FALSE(packets.pending.empty());
+            CHECK(packets.pending.front() == third);
+            CHECK_FALSE(third->transmitted());
+            REQUIRE(port.packets.size() == (wide ? 3 : 2));
+            const auto ack_index = wide ? 1U : 0U;
+            REQUIRE(port.packets[ack_index].quic);
+            if (feedback)
+            {
+                CHECK(port.packets[ack_index].quic->ack_path == 0U);
+            }
+            else
+            {
+                CHECK_FALSE(port.packets.front().quic->ack_path.has_value());
+            }
+            CHECK(port.packets.back().payload().size() == full);
+            CHECK(c.flight == port.packets.front().payload().size() + full);
+            CHECK(c.flight <= test.controller().window);
+            port.protect_front();
+            auto receiver =
+                wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+            const auto decoded = receiver.open(port.packets.front().payload(), 1 + c.destination.size(), 0);
+            REQUIRE(decoded);
+            wire::reader frames{decoded->payload};
+            const auto first = std::get<wire::stream_frame>(wire::read_frame(frames, kind::application));
+            CHECK(first.stream_id == state.data->id);
+            CHECK(first.offset == 0);
+            CHECK_FALSE(first.fin);
+            REQUIRE(first.data.size() > prefix.size());
+            CHECK(std::ranges::equal(first.data.first(prefix.size()), prefix));
+            CHECK(
+                std::ranges::equal(
+                    first.data.subspan(prefix.size()),
+                    pace::as_bytes(*body).first(first.data.size() - prefix.size())
+                )
+            );
+            if (feedback && !wide)
+            {
+                const auto ack = std::get<wire::ack_frame>(wire::read_frame(frames, kind::application));
+                REQUIRE(ack.ranges.size() == 1);
+                CHECK(ack.ranges.front().last == 7);
+            }
+            CHECK(frames.rest.empty());
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for accepted bytes")
 {
     using namespace quic::detail;

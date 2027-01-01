@@ -680,12 +680,17 @@ struct packet_space
     // most once per interval. Test repeats at the start of a paced batch,
     // before the writer can submit its first packet. A new ACK never waits
     // for that interval. Sample the actual clock for every ACK Delay.
+    bool may_piggyback(micros interval, const pacing_turn* turn) const
+    {
+        return !received.empty()
+               && (ack_at != never
+                   || (eliciting_through > ack_confirmed_through && (!turn || turn->time - ack_sent >= interval)));
+    }
+
     template <class Now>
     std::optional<stamp> piggyback_time(Now now, micros interval, const pacing_turn* turn = nullptr) const
     {
-        if (received.empty()
-            || (ack_at == never
-                && (eliciting_through <= ack_confirmed_through || (turn && turn->time - ack_sent < interval))))
+        if (!may_piggyback(interval, turn))
         {
             return std::nullopt;
         }
@@ -2228,6 +2233,9 @@ struct connection_state
         std::optional<ack_delay_slot> ack_delay = {},
         std::size_t ready_budget = 0
     );
+    bool send_stream_run(packet_space&, pacing_turn&, std::size_t);
+    template <bool tracing, class Options>
+    bool assemble_packet(const Options&, bytes, item&, pacing_turn*, std::size_t);
     item enqueue(kind, buffer);
     template <bool tracing>
     void ack(kind, const wire::ack_frame&, bool on_active_path, std::uint32_t id = 0);

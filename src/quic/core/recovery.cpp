@@ -1842,9 +1842,7 @@ void connection_state::flush()
             std::size_t frame_budget = 0;
             if (handoff)
             {
-                if (next_send > now
-                    || !send_packet<
-                        tracing>(tx_level, first.data, {}, nullptr, {}, packet_probe::none, pacing, {}, {}, fixed_room))
+                if (!send_stream_run(s, turn, fixed_room))
                 {
                     break;
                 }
