@@ -404,32 +404,37 @@ pace::task<void> request_head_windows(pace::io_context& io)
     // A small request, a burst, and the next small requests all use the
     // same connection. Split the new head at each side of its idle window.
     auto alternating = co_await pace::tcp::connect(address);
-    const auto send_one = [&]() -> pace::task<void>
+    const auto send_one = [&](const std::string& target) -> pace::task<void>
     {
-        co_await alternating.write_all(pace::as_bytes("GET /small HTTP/1.1\r\nHost: local\r\n\r\n"));
+        const auto wire = "GET " + target + " HTTP/1.1\r\nHost: local\r\n\r\n";
+        co_await alternating.write_all(pace::as_bytes(wire));
         std::string result;
         std::array<char, 512> block{};
-        while (!result.ends_with("\r\n\r\n/small"))
+        while (!result.ends_with("\r\n\r\n" + target))
         {
             const auto n = co_await alternating.read_some(pace::as_writable_bytes(block));
             require(n && result.size() + n <= 512, "unexpected compact receive reply");
             result.append(block.data(), n);
         }
+        require(result.starts_with("HTTP/1.1 200"), "wrong status after resizing a compact receive");
     };
-    for (unsigned turn = 0; turn < 2; ++turn)
+    for (const auto window : {160u, 240u, 160u})
     {
+        // Both GET heads fit the shortest window. Only the longer reply needs
+        // the second window when sending from the consumed receive storage.
+        const std::string target = window == 160 ? "/small" : "/" + std::string(60, 'w');
         for (unsigned i = 0; i < 10; ++i)
         {
-            co_await send_one();
+            co_await send_one(target);
         }
         std::string batch;
-        for (auto bytes : {239u, 240u, 241u, 243u, 4097u})
+        for (auto bytes : {window - 1, window, window + 1, window + 3, 4097u})
         {
             batch += head(bytes) + "first";
         }
-        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(0, 240)));
+        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(0, window)));
         co_await io.yield();
-        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(240)));
+        co_await alternating.write_all(pace::as_bytes(std::string_view(batch).substr(window)));
         std::string input;
         std::array<char, 512> buf{};
         for (unsigned i = 0; i < 5; ++i)

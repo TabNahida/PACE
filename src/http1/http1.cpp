@@ -545,8 +545,9 @@ struct received_head
 
 constexpr std::size_t head_window = 8192;
 constexpr std::size_t compact_head_window = 1024;
-// Short, isolated bodyless requests can use a 256-byte allocation including
-// bookkeeping. Leave slack for a changing path and small extra fields.
+// A posted receive owns its window while idle. Leave room for a changing
+// path and small extra fields, and for the reply between successive reads.
+constexpr std::size_t short_head_window = 160;
 constexpr std::size_t idle_head_window = 256 - 16;
 constexpr std::size_t request_head_window = 512 - 16;
 // Fit a 4 KiB body plus common headers, leaving space for string capacity rounding.
@@ -664,7 +665,8 @@ struct request_window
             // not count body or pipelined bytes, and shrink on the first small
             // head. Keep smaller buckets across occasional short requests.
             const bool compact = !has_body && pending.empty() && head.size <= idle_head_window - 48;
-            const auto needed = repeated ? wide : compact ? idle_head_window : bucket(head.size + pending.size());
+            const auto idle = head.size <= short_head_window - 48 ? short_head_window : idle_head_window;
+            const auto needed = repeated ? wide : compact ? idle : bucket(head.size + pending.size());
             if (first || preferred == wide || needed >= preferred || ++short_heads == 8)
             {
                 preferred = static_cast<std::uint16_t>(needed);
@@ -2059,13 +2061,25 @@ struct response_prefix
     static std::string_view copy_inline(request_window& window, const response& reply)
     {
         const auto head = inline_head(reply);
-        if (head.empty() || head.size() + reply.body.size() > window.capacity)
+        if (head.empty())
+        {
+            return {};
+        }
+        // A short request can have a longer inline reply. Keep room for it
+        // on subsequent receives instead of shrinking and growing each time.
+        const auto size = head.size() + reply.body.size();
+        if (size > short_head_window && size <= idle_head_window && window.preferred <= idle_head_window)
+        {
+            window.preferred = idle_head_window;
+            window.short_heads = 0;
+        }
+        if (size > window.capacity)
         {
             return {};
         }
         auto* const body = std::ranges::copy(pace::as_bytes(head), window.bytes.get()).out;
         std::ranges::copy(pace::as_bytes(reply.body), body);
-        return as_string_view({window.bytes.get(), head.size() + reply.body.size()});
+        return as_string_view({window.bytes.get(), size});
     }
 #endif
 };
@@ -5198,7 +5212,7 @@ struct server_session
                         response_batch::next_ready(input.remaining(), bounds.max_header_bytes, batch.get());
                     if ((more || batch) && response_batch::append(batch, outgoing, head_request))
                     {
-                        if (more && (batch->count >= 3 || window.capacity == idle_head_window)
+                        if (more && (batch->count >= 3 || (window.capacity && window.capacity <= idle_head_window))
                             && stream.context().profile() != resource_profile::low_memory)
                         {
                             window.pipelined();
