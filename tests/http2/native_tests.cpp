@@ -300,6 +300,44 @@ TEST_CASE("HPACK borrows indexed fields within the exact section and decoder lim
     CHECK_FALSE(decoder.decode_views(block, 76, 12, 2, fields));
 }
 
+TEST_CASE("HPACK borrowed fields handle extended indices and adjacent literals within exact limits")
+{
+    hpack decoder;
+    hpack_field_block views;
+    // Fill indices 62 through 127. Index 127 no longer fits in one octet.
+    for (unsigned i = 0; i < 66; ++i)
+    {
+        auto update = hex("400178");
+        pace::http::compression::write_string(update, std::to_string(i));
+        REQUIRE(decoder.decode(update, 100, 100, 1).error == hpack_error::none);
+    }
+    // Indexed 126 and 127, empty Huffman literal, then the same indexed name
+    // with a long Huffman value, a raw value, and another indexed field.
+    const std::string text(200, '0');
+    auto block = hex("feff0004800f70");
+    pace::http::compression::write_string(block, text);
+    block += hex("04022f78be");
+    const auto decoded = decoder.decode(block, 4096, 4096, 6);
+    REQUIRE(decoded.error == hpack_error::none);
+    const auto bytes = decoded.list_size - std::size_t{6} * 32;
+    CHECK_FALSE(decoder.decode_views(block, decoded.list_size, bytes - 1, 6, views));
+    CHECK_FALSE(decoder.decode_views(hex("ff01"), 100, 100, 1, views));
+    CHECK_FALSE(decoder.decode_views(hex("80"), 100, 100, 1, views));
+    REQUIRE(decoder.decode_views(block, decoded.list_size, bytes, 6, views));
+    std::fill(block.begin(), block.end(), '!');
+    REQUIRE(views.count == 6);
+    CHECK(views.entries[0].value == "1");
+    CHECK(views.entries[1].value == "0");
+    CHECK(views.entries[2].value.empty());
+    CHECK(views.entries[3].name == "x");
+    CHECK(views.entries[3].value == text);
+    CHECK(views.entries[4].value == "/x");
+    CHECK(views.entries[5].value == "65");
+    CHECK_FALSE(decoder.decode_views(hex("04022f78"), 39, 6, 1, views));
+    REQUIRE(decoder.decode_views(hex("04022f78"), 39, 7, 1, views));
+    CHECK(views.entries[0].value == "/x");
+}
+
 TEST_CASE("HPACK borrowed literals preserve expanded values at the compact block limits")
 {
     hpack decoder;

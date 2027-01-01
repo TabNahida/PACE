@@ -2,6 +2,7 @@
 
 #include "http/field_compression.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -155,30 +156,100 @@ std::optional<std::size_t> read_integer(std::string_view& input, unsigned prefix
     return {};
 }
 
-hpack_error append_string(std::string_view& input, std::string* output, std::size_t& size, std::size_t limit)
+struct encoded_string
 {
-    const bool coded = !input.empty() && (static_cast<unsigned char>(input.front()) & 128) != 0;
+    std::string_view bytes;
+    bool coded;
+};
+
+std::optional<encoded_string> read_string(std::string_view& input)
+{
+    const bool coded = !input.empty() && (static_cast<unsigned char>(input.front()) & 128U) != 0;
     const auto length = read_integer(input, 7);
     if (!length || *length > input.size())
     {
+        return {};
+    }
+    const auto bytes = input.substr(0, *length);
+    input.remove_prefix(*length);
+    return encoded_string{bytes, coded};
+}
+
+hpack_error append_string(std::string_view& input, std::string* output, std::size_t& size, std::size_t limit)
+{
+    const auto literal = read_string(input);
+    if (!literal)
+    {
         return hpack_error::invalid_encoding;
     }
-    const auto value = input.substr(0, *length);
-    input.remove_prefix(*length);
-    if (coded)
+    if (literal->coded)
     {
-        return static_cast<hpack_error>(http::compression::decode_huffman(value, output, size, limit));
+        return static_cast<hpack_error>(http::compression::decode_huffman(literal->bytes, output, size, limit));
     }
-    if (value.size() > limit)
+    if (literal->bytes.size() > limit)
     {
         return hpack_error::header_limit;
     }
-    size = value.size();
+    size = literal->bytes.size();
     if (output)
     {
-        output->append(value);
+        output->append(literal->bytes);
     }
     return hpack_error::none;
+}
+
+bool read_literal_view(
+    std::string_view& input,
+    std::string& scratch,
+    std::size_t& used,
+    std::string_view& value,
+    std::size_t limit
+)
+{
+    const auto literal = read_string(input);
+    if (!literal)
+    {
+        return false;
+    }
+    const auto bytes = literal->bytes;
+    if (bytes.empty())
+    {
+        value = "";
+        return true;
+    }
+    // Each encoded byte emits at most two characters. Size once for the
+    // remaining section before publishing a view into the shared storage.
+    if (used == 0)
+    {
+        const auto bound = 2 * (input.size() + bytes.size());
+        if (scratch.size() < bound)
+        {
+            scratch.resize(bound);
+        }
+    }
+    auto space = std::span(scratch).subspan(used);
+    if (literal->coded)
+    {
+        // A compact section always fits. Never publish a view into spill.
+        std::string spill;
+        if (http::compression::decode_huffman_view(bytes, space, spill, value, limit)
+                != http::compression::string_error::none
+            || value.data() != space.data())
+        {
+            return false;
+        }
+    }
+    else
+    {
+        if (bytes.size() > limit)
+        {
+            return false;
+        }
+        std::copy(bytes.begin(), bytes.end(), space.begin());
+        value = {space.data(), bytes.size()};
+    }
+    used += value.size();
+    return true;
 }
 
 std::size_t field_size(const http::header_field& field)
@@ -304,66 +375,61 @@ bool hpack::decode_views(
     }
     block.count = 0;
     block.list_size = 0;
-
-    // Each encoded byte emits at most two characters. A field needs at least one byte.
-    static_assert(2 * max_input <= std::numeric_limits<std::uint16_t>::max());
-
-    // Offsets survive growth of the shared buffer. Publish views only after the
-    // last append, so a move out of the string's inline storage is safe.
-    struct literal
-    {
-        std::uint16_t field, size;
-    };
-
-    std::array<literal, std::tuple_size_v<decltype(block.entries)>> literals{};
+    const auto fields = std::min(field_limit, block.entries.size());
+    const auto total = list_limit;
+    std::size_t used = 0;
     std::size_t count = 0;
-    block.literals.clear();
     while (!input.empty())
     {
+        if (count == fields || list_limit < 32)
+        {
+            return false;
+        }
         const auto first = static_cast<unsigned char>(input.front());
-        const bool indexed = (first & 128) != 0;
-        if ((!indexed && (first & 0xf0) != 0) || list_limit < 32
-            || block.count == std::min(field_limit, block.entries.size()))
-        {
-            return false;
-        }
-        const auto index = read_integer(input, indexed ? 7 : 4);
-        auto field = index ? lookup(*index) : std::nullopt;
+        const bool indexed = (first & 128U) != 0;
         const auto limit = std::min(list_limit - 32, decoded_limit);
-        if (!field || field->name.size() > limit)
+        auto& field = block.entries[count];
+        // A fully indexed field usually fits into the seven-bit prefix.
+        if (indexed && first != 0xff)
         {
-            return false;
-        }
-        std::size_t size = 0;
-        if (indexed)
-        {
-            size = field->value.size();
-            if (size > limit - field->name.size())
+            const auto item = lookup(first & 127U);
+            if (!item)
             {
                 return false;
             }
+            field = *item;
+            input.remove_prefix(1);
         }
         else
         {
-            if (append_string(input, &block.literals, size, limit - field->name.size()) != hpack_error::none)
+            // Leave table changes and never-indexed fields to the full decoder.
+            if (!indexed && (first & 0xf0U) != 0)
             {
                 return false;
             }
-            literals[count++] = {static_cast<std::uint16_t>(block.count), static_cast<std::uint16_t>(size)};
+            const auto index = read_integer(input, indexed ? 7 : 4);
+            const auto item = index ? lookup(*index) : std::nullopt;
+            if (!item || item->name.size() > limit)
+            {
+                return false;
+            }
+            field = *item;
+            if (!indexed && !read_literal_view(input, block.literals, used, field.value, limit - field.name.size()))
+            {
+                return false;
+            }
         }
-        const auto bytes = field->name.size() + size;
-        block.entries[block.count++] = *field;
-        block.list_size += bytes + 32;
+        if (field.name.size() > limit || field.value.size() > limit - field.name.size())
+        {
+            return false;
+        }
+        const auto bytes = field.name.size() + field.value.size();
+        ++count;
         list_limit -= bytes + 32;
         decoded_limit -= bytes;
     }
-    std::string_view values = block.literals;
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        const auto [field, size] = literals[i];
-        block.entries[field].value = values.substr(0, size);
-        values.remove_prefix(size);
-    }
+    block.count = count;
+    block.list_size = total - list_limit;
     return true;
 }
 
