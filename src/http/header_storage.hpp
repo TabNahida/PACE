@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
@@ -119,20 +120,56 @@ struct idle_file_headers final : pace::detail::idle_cache
     }
 };
 
-// Borrowed HPACK fields still become owned strings. Refill a small worker
-// stack of vectors from retired streams. Each live request owns its array.
-struct idle_headers final : pace::detail::idle_cache
+// The minimum spare count over a whole maintenance interval is the
+// excess over peak demand. Drop only those buffers, even during bursts.
+template <class Storage, std::size_t extent>
+struct idle_slots : pace::detail::idle_cache
 {
-    static constexpr std::size_t bytes = 2048;
-    static constexpr std::size_t slots = 64;
-    std::array<std::vector<header_field>, slots> buffers;
+    static constexpr std::size_t slots = extent;
+    std::array<Storage, slots> buffers;
     std::size_t count{};
     std::size_t cold{};
 
-    idle_headers() noexcept
+    idle_slots() noexcept
         : idle_cache(trim)
     {
     }
+
+    bool full(resource_profile profile) const noexcept
+    {
+        return count >= (profile == resource_profile::low_memory ? 8U : slots);
+    }
+
+    void stored() noexcept
+    {
+        ++count;
+        watch();
+    }
+
+    void taken() noexcept
+    {
+        cold = std::min(cold, --count);
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& pool = static_cast<idle_slots&>(entry);
+        auto remove = pool.cold;
+        while (remove != 0)
+        {
+            --remove;
+            Storage{}.swap(pool.buffers[--pool.count]);
+        }
+        pool.cold = pool.count;
+        return pool.count != 0;
+    }
+};
+
+// Borrowed HPACK fields still become owned strings. Refill a small worker
+// stack of vectors from retired streams. Each live request owns its array.
+struct idle_headers final : idle_slots<std::vector<header_field>, 64>
+{
+    static constexpr std::size_t bytes = 2048;
 
     static idle_headers& local()
     {
@@ -142,11 +179,9 @@ struct idle_headers final : pace::detail::idle_cache
 
     void put(header_map& headers, resource_profile profile) noexcept
     {
-        if (count < (profile == resource_profile::low_memory ? 8U : slots)
-            && header_storage::recycle(headers, buffers[count], bytes))
+        if (!full(profile) && header_storage::recycle(headers, buffers[count], bytes))
         {
-            ++count;
-            watch();
+            stored();
         }
     }
 
@@ -158,27 +193,54 @@ struct idle_headers final : pace::detail::idle_cache
             auto& fields = buffers[count - 1];
             fields.resize(size);
             header_storage::take(headers, fields);
-            cold = std::min(cold, --count);
+            taken();
         }
         else
         {
             header_storage::resize(headers, size);
         }
     }
+};
 
-    // The minimum spare count over a whole maintenance interval is the
-    // excess over peak demand. Drop only those buffers, even during bursts.
-    static bool trim(idle_cache& entry) noexcept
+// A borrowed :path still needs an owned target. Recycle only its empty
+// allocation, after the request leaves the protocol. Short targets avoid
+// touching worker storage entirely.
+struct idle_targets final : idle_slots<std::string, 128>
+{
+    static constexpr std::size_t bytes = 512;
+
+    static idle_targets& local()
     {
-        auto& pool = static_cast<idle_headers&>(entry);
-        auto remove = pool.cold;
-        while (remove != 0)
+        static thread_local idle_targets pool;
+        return pool;
+    }
+
+    static void release(std::string& target, resource_profile profile) noexcept
+    {
+        if (target.capacity() > std::string{}.capacity() && target.capacity() <= bytes)
         {
-            --remove;
-            std::vector<header_field>().swap(pool.buffers[--pool.count]);
+            auto& pool = local();
+            if (!pool.full(profile))
+            {
+                target.clear();
+                pool.buffers[pool.count] = std::move(target);
+                pool.stored();
+            }
         }
-        pool.cold = pool.count;
-        return pool.count != 0;
+    }
+
+    static void assign(std::string& target, std::string_view value)
+    {
+        if (value.size() > target.capacity() && value.size() <= bytes)
+        {
+            auto& pool = local();
+            if (pool.count)
+            {
+                target = std::move(pool.buffers[pool.count - 1]);
+                pool.taken();
+            }
+        }
+        target.assign(value);
     }
 };
 

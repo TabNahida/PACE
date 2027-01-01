@@ -198,6 +198,45 @@ TEST_CASE("shared response metadata recycling isolates edits, retained responses
     CHECK(concurrent.get("big").size() == 4096);
 }
 
+TEST_CASE("multiplexed target buffers are empty on release, bounded and retired on idle workers")
+{
+    using pool_type = pace::http::detail::idle_targets;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    auto& pool = pool_type::local();
+    const std::string path = "/files/" + std::string(96, 'x');
+    while (pool.count)
+    {
+        std::string unused;
+        pool_type::assign(unused, path);
+    }
+    auto first = path;
+    const auto saved = first;
+    pool_type::release(first, pace::resource_profile::balanced);
+    REQUIRE(pool.count == 1);
+    CHECK(pool.buffers[0].empty());
+    std::string next;
+    pool_type::assign(next, "/");
+    CHECK(pool.count == 1);
+    pool_type::assign(next, std::string(pool_type::bytes + 1, 'y'));
+    pool_type::release(next, pace::resource_profile::balanced);
+    CHECK(pool.count == 1);
+    std::string live;
+    const auto replacement = "/other?q=" + std::string(61, 'a');
+    pool_type::assign(live, replacement);
+    CHECK(pool.count == 0);
+    for (unsigned i = 0; i < 10; ++i)
+    {
+        auto spare = path;
+        pool_type::release(spare, pace::resource_profile::low_memory);
+    }
+    CHECK(pool.count == 8);
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(pool.count == 0);
+    CHECK(live == replacement);
+    CHECK(saved == path);
+}
+
 TEST_CASE("multiplexed header slots age while live maps and saved copies stay independent")
 {
     pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};

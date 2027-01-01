@@ -1077,7 +1077,7 @@ struct session
                     request.method = value;
                     break;
                 case 'p':
-                    request.target = value;
+                    http::detail::idle_targets::assign(request.target, value);
                     break;
                 case 's':
                     state.authority_default_port = value == "https" ? 443 : value == "http" ? 80 : 0;
@@ -1378,9 +1378,13 @@ struct session
             }
             discard_input(state);
         }
-        else if (server && dispatch && state.request().headers.size() > 1)
+        else if (server && dispatch)
         {
-            http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
+            http::detail::idle_targets::release(state.request().target, dispatch->io.profile());
+            if (state.request().headers.size() > 1)
+            {
+                http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
+            }
         }
         --application_streams;
     }
