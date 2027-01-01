@@ -2868,6 +2868,17 @@ private:
                 batch_short_replies<true>(output);
             }
         }
+        // Shared files leave a small prefix of HEADERS and control frames
+        // before DATA adds inline fragments. Reuse the completed TLS batch
+        // for that growth instead of growing both alternating buffers. Leave
+        // large prefixes in place and never move an outstanding write.
+        if (batch && batch->fit_data_to_write && batch->synchronous_write && !streams.empty()
+            && output.capacity() > default_frame_size / 4 && output.capacity() > queued.capacity()
+            && queued.size() <= default_frame_size / 8)
+        {
+            output.assign(queued);
+            queued.swap(output);
+        }
         produce(batch);
         if (batch)
         {

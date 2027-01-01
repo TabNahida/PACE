@@ -1695,6 +1695,54 @@ TEST_CASE("HTTP/2 low-memory releases large idle buffers and preserves the next 
     }
 }
 
+TEST_CASE("HTTP/2 reuses a gathered TLS batch across interleaved control frames and shared DATA")
+{
+    server h2;
+    wire::output_batch batch;
+    batch.fit_data_to_write = true;
+    batch.synchronous_write = true;
+    batch.inline_limit = 2 * wire::write_budget;
+    batch.bytes.assign(wire::write_budget, 'x');
+    auto id = 1;
+    std::size_t sent = 0;
+    for (int turn = 0; turn < 3; ++turn)
+    {
+        const std::string ping(8, static_cast<char>('1' + turn));
+        h2.receive(frame(wire::ping, 0, 0, ping));
+        auto heads = frame(wire::ping, wire::flag_ack, 0, ping);
+        std::string data;
+        for (int i = 0; i < 6; ++i, id += 2)
+        {
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            auto& item = h2.engine.open_streams().at(id);
+            const std::size_t length = turn == 1 && i % 2 != 0 ? 8192 : 1024;
+            item.split_body = std::make_shared<std::string>(length, static_cast<char>('a' + i));
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *item.split_body});
+            heads += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+            data += frame(wire::data, wire::flag_end_stream, id, *item.split_body);
+            sent += length;
+        }
+        const auto expected = heads + data;
+        h2.engine.take_output(batch);
+        REQUIRE(h2.engine.open_streams().empty());
+        CHECK(batch.bytes.capacity() >= wire::write_budget);
+        CHECK(h2.engine.scratch_capacity() < wire::default_frame_size);
+        CHECK(h2.engine.connection_send_window() == wire::initial_window - static_cast<std::int64_t>(sent));
+        for (const auto offset : {std::size_t{0}, heads.size() - 1, expected.size() / 2, expected.size() - 1})
+        {
+            std::array<std::string_view, 16> parts;
+            const auto suffix = batch.write_prefix(offset, parts);
+            std::string bytes;
+            for (const auto piece : suffix.parts)
+            {
+                bytes.append(piece);
+            }
+            CHECK(suffix.size == expected.size() - offset);
+            CHECK(bytes == expected.substr(offset));
+        }
+    }
+}
+
 TEST_CASE("HTTP/2 idle reclamation leaves partial input and outstanding writes intact")
 {
     server h2;
