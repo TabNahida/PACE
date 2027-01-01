@@ -1573,6 +1573,53 @@ TEST_CASE("Huffman field views reuse bounded scratch and replace earlier overflo
     }
 }
 
+TEST_CASE("QPACK short dynamic indices retain the absolute reference and byte budgets")
+{
+    qpack codec(4096);
+    std::string instructions;
+    pace::http::compression::write_integer(instructions, 4096, 5, 0x20);
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        instructions += hex("c0 01");
+        instructions.push_back(static_cast<char>('a' + i % 26));
+    }
+    insert(codec, instructions);
+    // 0 and 62 fit the prefix, 63 needs a continuation byte.
+    const auto bytes = hex("41 00 d1 80 be bf 00");
+    auto block = std::string_view(bytes);
+    const auto prefix = codec.read_prefix(block);
+    REQUIRE(prefix.required == 64);
+    REQUIRE(prefix.base == 64);
+    constexpr std::size_t budget = 42 + 3 * 43;
+    const auto fields = codec.decode(block, prefix, budget, 4);
+    REQUIRE(fields.size() == 4);
+    CHECK(fields[0].value == "GET");
+    CHECK(fields[1].value == "l");
+    CHECK(fields[2].value == "b");
+    CHECK(fields[3].value == "a");
+    CHECK_THROWS_AS(codec.decode(block, prefix, budget - 1, 4), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(block, prefix, budget, 3), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(hex("80"), (qpack::prefix{64, 0}), budget, 1), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(hex("80"), (qpack::prefix{63, 64}), budget, 1), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(hex("be"), prefix, budget, 1), const qpack::error&);
+}
+
+TEST_CASE("QPACK zero delta keeps blocked and wrapped insert counts distinct")
+{
+    qpack codec(128);
+    insert(codec, hex("3f 61"));
+    for (char c : std::string_view("abcdefgh"))
+    {
+        insert(codec, hex("c0 01") + c);
+    }
+    CHECK(decode(codec, hex("01 00 80")).front().value == "h");
+    CHECK(decode(codec, hex("08 00 80")).front().value == "g");
+    CHECK_THROWS_AS(decode(codec, hex("02 00 80")), const qpack::error&);
+    CHECK_THROWS_AS(decode(codec, hex("01 00 80 82")), const qpack::error&);
+    CHECK_THROWS_AS(decode(codec, hex("09 00 80")), const qpack::error&);
+    CHECK_THROWS_AS(decode(codec, hex("ff 00")), const qpack::error&);
+}
+
 TEST_CASE("QPACK indexed static fields at the prefix boundary obey the section budgets")
 {
     qpack codec(0);

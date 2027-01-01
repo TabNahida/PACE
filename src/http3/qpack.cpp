@@ -517,10 +517,21 @@ qpack::prefix qpack::read_prefix(std::string_view& input) const
 {
     constexpr auto code = error_code::decompression;
     // A static-only field section usually has both counts encoded as zero.
-    if (input.size() >= 2 && input[0] == 0 && input[1] == 0)
+    if (input.size() >= 2 && input[1] == 0)
     {
-        input.remove_prefix(2);
-        return {};
+        const auto first = static_cast<unsigned char>(input[0]);
+        if (first == 0)
+        {
+            input.remove_prefix(2);
+            return {};
+        }
+        // A single-byte, unwrapped reference to the current insertion
+        // point has zero delta. Other counts still use the full range below.
+        if (first > 1 && first != 255 && first - 1U == decoder_.count && first <= 2 * (capacity_ / 32))
+        {
+            input.remove_prefix(2);
+            return {decoder_.count, decoder_.count};
+        }
     }
     index_type encoded = 0;
     if (!read_integer(input, 8, encoded, code) || input.empty())
@@ -604,6 +615,28 @@ void qpack::decode(
     std::string name_storage;
     std::string value_storage;
     std::uint64_t largest_reference = 0;
+    const auto dynamic_field = [&](index_type index, bool relative) -> const http::header_field&
+    {
+        if (relative)
+        {
+            if (index >= reference.base)
+            {
+                throw error(code);
+            }
+            index = reference.base - index - 1;
+        }
+        else
+        {
+            index += reference.base;
+        }
+        const auto* entry = index < reference.required ? decoder_.lookup(index) : nullptr;
+        if (!entry)
+        {
+            throw error(code);
+        }
+        largest_reference = std::max(largest_reference, index + 1);
+        return *entry;
+    };
     while (!input.empty())
     {
         if (bytes < 32 || !field_count)
@@ -613,19 +646,29 @@ void qpack::decode(
         --field_count;
         bytes -= 32;
         const auto flags = static_cast<unsigned char>(input.front());
-        // An indexed static field whose index fits the six-bit prefix
-        // needs neither a continuation byte nor a dynamic reference.
-        if (flags >= 0xc0 && flags != 0xff)
+        // An indexed field fitting the six-bit prefix carries no literals.
+        // Check dynamic references against Base and the required insert count.
+        if ((flags & 0x80U) && (flags & 0x3fU) != 0x3fU)
         {
-            const auto& entry = static_table[flags - 0xc0U];
-            const auto size = entry.name.size() + entry.value.size();
+            const auto offset = flags & 0x3fU;
+            field_view field;
+            if (flags & 0x40U)
+            {
+                field = static_table[offset];
+            }
+            else
+            {
+                const auto& entry = dynamic_field(offset, true);
+                field = {entry.name, entry.value};
+            }
+            const auto size = field.name.size() + field.value.size();
             if (size > bytes)
             {
                 throw error(error_code::field_limit);
             }
             input.remove_prefix(1);
             bytes -= size;
-            sink.field(entry.name, entry.value, false);
+            sink.field(field.name, field.value, false);
             continue;
         }
         const bool indexed = (flags & 0x80) != 0;
@@ -667,28 +710,11 @@ void qpack::decode(
             }
             else
             {
-                if (indexed || name_reference)
-                {
-                    if (index >= reference.base)
-                    {
-                        throw error(code);
-                    }
-                    index = reference.base - index - 1;
-                }
-                else
-                {
-                    index += reference.base;
-                }
-                const auto* entry = index < reference.required ? decoder_.lookup(index) : nullptr;
-                if (!entry)
-                {
-                    throw error(code);
-                }
-                largest_reference = std::max(largest_reference, index + 1);
-                name = entry->name;
+                const auto& entry = dynamic_field(index, indexed || name_reference);
+                name = entry.name;
                 if (indexed || post_indexed)
                 {
-                    value = entry->value;
+                    value = entry.value;
                 }
             }
             if (name.size() > bytes || value.size() > bytes - name.size())
