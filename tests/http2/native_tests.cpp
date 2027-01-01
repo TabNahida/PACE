@@ -943,7 +943,12 @@ TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
     hpack client;
     for (const auto& malformed :
          {pace::http::header_field{":method", "bad method"},
+          pace::http::header_field{":method", "\tGET"},
           pace::http::header_field{":scheme", "9http"},
+          pace::http::header_field{":scheme", "http "},
+          pace::http::header_field{":protocol", "chat\r"},
+          pace::http::header_field{":path", "/path\n"},
+          pace::http::header_field{":path", std::string("/a\0b", 4)},
           pace::http::header_field{":authority", "person@localhost"},
           pace::http::header_field{":authority", "[invalid]"},
           pace::http::header_field{":authority", "[v1.a%20]"},
@@ -988,6 +993,30 @@ TEST_CASE("HTTP/2 native rejects invalid pseudo-header values before dispatch")
     CHECK(dispatched == id);
     id += 2;
     h2.receive(frame(wire::headers, 5, id, get_block));
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 pseudo-field lookup requires the full spelling before dispatch")
+{
+    replaying_server h2;
+    hpack client;
+    std::int32_t id = 1;
+    for (const auto* name : {":", ":x", ":xethod", ":schem", ":patH", ":authOrity", ":protocols", ":stats"})
+    {
+        const pace::http::header_map
+            fields{{":method", "GET"}, {":scheme", "http"}, {":authority", "localhost"}, {":path", "/"}, {name, "x"}};
+        // The second block may borrow the invalid field from the dynamic table.
+        for (int repeat = 0; repeat < 2; ++repeat)
+        {
+            h2.receive(frame(wire::headers, 5, id, client.encode(fields)));
+            CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+            id += 2;
+        }
+    }
+    std::int32_t dispatched = 0;
+    h2.events.respond = [&](auto&, std::int32_t stream_id) { dispatched = stream_id; };
+    h2.receive(frame(wire::headers, 5, id, get_block));
+    CHECK(dispatched == id);
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 

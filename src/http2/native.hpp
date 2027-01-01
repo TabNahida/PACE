@@ -862,19 +862,31 @@ struct engine_state
         {
             const auto& name = field.name;
             const auto& value = field.value;
-            if (!valid_field_value(value))
-            {
-                return false;
-            }
+            // The method, scheme, protocol, status and path each have
+            // stricter grammars below, including the asterisk exception.
             if (name.starts_with(':'))
             {
                 if (regular || state.received_head)
                 {
                     return false;
                 }
-                const auto index =
-                    static_cast<std::size_t>(std::find(names.begin(), names.end(), name) - names.begin());
-                if (index == names.size() || (pseudo & (1U << index)) != 0)
+                // Every legal pseudo-field has a distinct third byte. Use
+                // that to select one candidate, then match the full name.
+                static constexpr auto by_third = []
+                {
+                    std::array<unsigned char, 256> lookup{};
+                    for (std::size_t i = 0; i < names.size(); ++i)
+                    {
+                        lookup[static_cast<unsigned char>(names[i][2])] = static_cast<unsigned char>(i);
+                    }
+                    return lookup;
+                }();
+                if (name.size() < 3)
+                {
+                    return false;
+                }
+                const auto index = by_third[static_cast<unsigned char>(name[2])];
+                if (name != names[index] || (pseudo & (1U << index)) != 0)
                 {
                     return false;
                 }
@@ -883,7 +895,8 @@ struct engine_state
                 continue;
             }
             regular = true;
-            if (!valid_regular_field(name, value) || (name == "te" && (!server || state.received_head)))
+            if (!valid_field_value(value) || !valid_regular_field(name, value)
+                || (name == "te" && (!server || state.received_head)))
             {
                 return false;
             }
@@ -921,7 +934,7 @@ struct engine_state
             constexpr unsigned status_bit = 1U << 5;
             constexpr unsigned protocol_bit = 1U << 4;
             if ((pseudo & status_bit) != 0 || !valid_token(method)
-                || ((pseudo & (1U << 3)) != 0 && !valid_authority(authority))
+                || ((pseudo & (1U << 3)) != 0 && (!valid_field_value(authority) || !valid_authority(authority)))
                 || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
             {
                 return false;
