@@ -43,6 +43,9 @@ struct hpack_name
         pseudo{":method", ":scheme", ":path", ":authority", ":protocol", ":status"};
     static constexpr std::uint8_t regular = pseudo.size();
     static constexpr std::uint8_t other = regular + 1;
+    static constexpr std::uint8_t authority = 3;
+    static constexpr std::uint8_t checked = 0x80;
+    static_assert(pseudo[authority] == ":authority");
 
     static constexpr std::uint8_t classify(std::string_view name)
     {

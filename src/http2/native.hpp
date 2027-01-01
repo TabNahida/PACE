@@ -921,6 +921,7 @@ struct engine_state
         using namespace http::multiplex_fields;
         bool regular = false;
         bool saw_cookie = false;
+        bool checked_authority = false;
         std::string_view host;
         std::array<std::string_view, hpack_name::pseudo.size()> values{};
         std::size_t position = 0;
@@ -933,7 +934,8 @@ struct engine_state
             const auto& value = field.value;
             // The method, scheme, protocol, status and path each have
             // stricter grammars below, including the asterisk exception.
-            const auto index = kinds.empty() ? hpack_name::classify(name) : kinds[position++];
+            const auto kind = kinds.empty() ? hpack_name::classify(name) : kinds[position++];
+            const auto index = static_cast<std::uint8_t>(kind & ~hpack_name::checked);
             if (index < values.size())
             {
                 if (regular || state.received_head || (pseudo & (1U << index)) != 0)
@@ -942,12 +944,13 @@ struct engine_state
                 }
                 pseudo |= 1U << index;
                 values[index] = value;
+                checked_authority |= kind == (hpack_name::checked | hpack_name::authority);
                 continue;
             }
             regular = true;
             if (index == hpack_name::regular)
             {
-                if (!valid_field_value(value))
+                if (kind == hpack_name::regular && !valid_field_value(value))
                 {
                     return false;
                 }
@@ -1017,7 +1020,7 @@ struct engine_state
             // The common HTTP methods and schemes are complete valid tokens.
             // Keep the full grammar for extension methods and other schemes.
             if ((pseudo & status_bit) != 0 || (method != "GET" && method != "POST" && !valid_token(method))
-                || ((pseudo & (1U << 3)) != 0 && !valid_authority_field(authority))
+                || ((pseudo & (1U << 3)) != 0 && !checked_authority && !valid_authority_field(authority))
                 || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
             {
                 return false;

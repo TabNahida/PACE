@@ -1337,6 +1337,21 @@ TEST_CASE("borrowed HPACK names follow eviction and new literal values retain th
     send("8286840101785c0131", false);
     send("828684010178be", false);
     send("8286840101780f2f0130", true);
+    // The authority value is intrinsic to a fully indexed entry. Both
+    // literals borrowing its name and a separate Host are still checked.
+    send("8286844103613a31", true); // :authority a:1
+    send("828684be", true);
+    send("8286840f2f03623a32", true);    // :authority b:2
+    send("8286840f2f03623a78", false);   // :authority b:x
+    send("828684be0f1703623a32", false); // Host b:2 disagrees with a:1
+    send("828684bebe", false);
+    send("828684be", true);
+    send("8286844103613a78", false); // Evict with an invalid a:x
+    send("828684be", false);
+    send("8286840f2f0161", true);
+    send("8286840101787a03206162", false); // User-Agent with leading space
+    send("828684010178be", false);
+    send("8286840101780f2f0161", true);
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 

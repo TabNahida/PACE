@@ -2,6 +2,7 @@
 
 #include "http/field_compression.hpp"
 #include "http/header_storage.hpp"
+#include "http/multiplex_fields.hpp"
 
 #include <algorithm>
 #include <array>
@@ -329,8 +330,19 @@ void hpack::insert(const http::header_field& field, bool encoding)
     {
         evict();
     }
-    entries_.emplace_front(field.name, field.value);
-    if (encoding)
+    auto& entry = entries_.emplace_front(field.name, field.value);
+    if (!encoding)
+    {
+        // This property belongs to the immutable table entry. An invalid
+        // field still updates HPACK even when HTTP rejects the stream.
+        if ((entry.kind == hpack_name::regular && http::multiplex_fields::valid_field_value(entry.value))
+            || (entry.kind == hpack_name::authority && !entry.value.starts_with('[')
+                && http::multiplex_fields::valid_authority_field(entry.value)))
+        {
+            entry.kind |= hpack_name::checked;
+        }
+    }
+    else
     {
         ++revision_;
         const auto& inserted = entries_.front();
@@ -422,10 +434,14 @@ bool hpack::decode_views(
                 return false;
             }
             field = *item;
-            if (!indexed
-                && !read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
+            if (!indexed)
             {
-                return false;
+                // A literal with an indexed name supplies its own value.
+                block.kinds[count] &= ~hpack_name::checked;
+                if (!read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
+                {
+                    return false;
+                }
             }
         }
         total += field.name.size() + field.value.size();
