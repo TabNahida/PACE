@@ -4992,6 +4992,12 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
                              {"/a", "text/plain"},
                              {"/a", "text/html"},
                              {"/longer", "text/html"},
+                             // Change the decimal width without changing other managed fields.
+                             {"/" + std::string(8, 'a'), "text/html"},
+                             {"/" + std::string(9, 'b'), "text/html"},
+                             {"/" + std::string(98, 'c'), "text/html"},
+                             {"/" + std::string(99, 'd'), "text/html"},
+                             {"/" + std::string(9, 'e'), "text/html"},
                              {"/b", "text/html"},
                              // Interleave colliding lengths and change metadata on reuse.
                              {"/0123456789abcdef0123456789abcdef", "text/plain"},
@@ -5007,6 +5013,7 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
                     {
                         pace::http::request request{.method = "GET", .target = path, .headers = {{"accept", type}}};
                         const auto response = co_await client.request(std::move(request));
+                        CHECK(response.header("date").size() == 29);
                         if (path == "/empty")
                         {
                             CHECK(response.status == 204);
@@ -5019,10 +5026,83 @@ TEST_CASE("HTTP/2 repeated response heads follow the handler's media type, lengt
                             CHECK(response.body == path);
                             CHECK(response.content_type == type);
                             CHECK(response.header("content-length") == std::to_string(path.size()));
+                            CHECK(std::ranges::distance(response.headers.get_all("content-length")) == 1);
                         }
                     }
                     client.close();
                     co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 rechecks the field budget when a buffered response length grows wider")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            bool rejected = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto handler = [](const pace::http::request& req)
+                            {
+                                return pace::http::response{
+                                    .body = std::string(req.target == "/a" ? 9 : 10, 'x'),
+                                    .content_type = "text/" + std::string(53, 'a')
+                                };
+                            };
+                            // Status 42 + length 47 + Date 65 + type 102 fit exactly for a one-digit length.
+                            pace::http2::server_options options;
+                            options.bounds.max_header_bytes = 256;
+                            try
+                            {
+                                co_await pace::http2::serve_connection(co_await listener.accept(), handler, options);
+                            }
+                            catch (const std::invalid_argument&)
+                            {
+                                rejected = true;
+                            }
+                        }
+                    );
+                    pace::http2::connection client(co_await pace::tcp::connect(listener.local_endpoint()), "localhost");
+                    const auto first = co_await client.request({.method = "GET", .target = "/a"});
+                    REQUIRE(first.status == 200);
+                    CHECK(first.header("content-length") == "9");
+                    // The peer can reset TCP or disconnect before the client shuts down its send side.
+                    bool closed = false;
+                    try
+                    {
+                        const auto response = co_await client.request({.method = "GET", .target = "/b"});
+                        CHECK(response.status != 200);
+                    }
+                    catch (const pace::http::protocol_error&)
+                    {
+                        closed = true;
+                    }
+                    catch (const std::system_error& error)
+                    {
+#ifdef _WIN32
+                        closed = error.code() == std::error_code(WSAECONNRESET, std::system_category());
+#else
+                        closed =
+                            error.code() == std::errc::connection_reset || error.code() == std::errc::not_connected;
+#endif
+                        if (!closed)
+                        {
+                            throw;
+                        }
+                    }
+                    client.close();
+                    co_await std::move(server);
+                    CHECK(rejected);
+                    CHECK(closed);
                 }
             );
         }

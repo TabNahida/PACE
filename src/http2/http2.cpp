@@ -30,6 +30,7 @@
 #include <climits>
 #include <ctime>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -777,6 +778,37 @@ struct response_head
             spelling.remove_prefix(size);
             ++expected;
         }
+        return true;
+    }
+
+    // Called only on a head with a managed Content-Length. In independent
+    // mode regenerate the digits even when the numeric value is unchanged.
+    bool write_length(std::uint64_t value, const limits& bounds)
+    {
+        auto& field = headers[1].value;
+        if (value < 10)
+        {
+            field.assign(1, static_cast<char>('0' + value));
+            return true;
+        }
+        std::array<char, std::numeric_limits<std::uint64_t>::digits10 + 1> digits{};
+        const auto* end = std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
+        const auto size = static_cast<std::size_t>(end - digits.data());
+        if (size > field.size())
+        {
+            // Only a wider decimal field can exceed the previously checked
+            // limit. Leave the old head intact on a miss.
+            auto total = size - field.size();
+            for (const auto& item : headers)
+            {
+                total += 32 + item.name.size() + item.value.size();
+            }
+            if (total > bounds.max_header_bytes)
+            {
+                return false;
+            }
+        }
+        field.assign(digits.data(), size);
         return true;
     }
 
@@ -1764,6 +1796,44 @@ struct session
         engine.submit_informational(id, headers);
     }
 
+    // A buffered reply with no application fields or trailers needs only
+    // the managed fields. The cached head has already passed field validation.
+    bool reuse_buffered(int32_t id, wire::stream& state, http::response& result)
+    {
+        if (last_head.status != result.status || !last_head.length || last_head.extra || !last_head.generated_date
+            || last_head.second != std::time(nullptr)
+            || (last_head.typed ? last_head.headers.back().value != result.content_type : !result.content_type.empty()))
+        {
+            return false;
+        }
+        const auto length = result.body.size();
+        const bool changed = *last_head.length != length;
+        if ((!http::detail::cache_request_fields || changed) && !last_head.write_length(length, bounds))
+        {
+            return false;
+        }
+        if (changed)
+        {
+            last_head.length = length;
+            last_encoding = {};
+            last_encoding.generated_date = last_head.generated_date;
+        }
+        state.outgoing = std::move(result.body);
+        if (auto* observation = state.delivery.get())
+        {
+            observation->outcome.status = result.status;
+        }
+        engine.submit_response(
+            id,
+            state,
+            last_head.headers,
+            {.buffered = state.outgoing, .provided = true},
+            &last_encoding
+        );
+        state.replied = true;
+        return true;
+    }
+
     void respond(int32_t id, wire::stream& state, http::response& result, bool streaming = false)
     {
         if (result.status < 200 || result.status > 599 || (result.status == 204 && !valid_value(result.content_type)))
@@ -1773,6 +1843,12 @@ struct session
         const bool tunnel = state.connect_request && result.status < 300;
         const bool no_body =
             !tunnel && (state.head_request || result.status == 204 || result.status == 205 || result.status == 304);
+        if (!result.body.empty() && !streaming && !no_body && !tunnel && result.headers.empty()
+            && result.trailers.empty() && state.outgoing_trailers.empty() && !state.split_body
+            && reuse_buffered(id, state, result))
+        {
+            return;
+        }
         std::optional<std::uint64_t> length =
             streaming ? state.flow->declared : std::optional(result.body_view().size());
         if ((state.head_request || result.status == 304) && result.representation_length && result.status != 204
@@ -1932,8 +2008,7 @@ struct session
         {
             // The match above checks the current representation length against
             // the HPACK hint. Regenerate its field in our reusable storage.
-            auto& digits = last_head.headers[1].value;
-            std::to_chars(digits.data(), digits.data() + digits.size(), *length);
+            last_head.write_length(*length, bounds);
         }
         const auto& headers = cacheable ? cached->headers : *temporary;
         if (!no_body)
