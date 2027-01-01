@@ -622,6 +622,7 @@ struct engine_state
     static constexpr std::uint32_t max_frame_size = 0xff'ffff;
     static constexpr std::uint64_t service_interval = std::uint64_t{64} * 1024;
     static constexpr std::size_t batch_size = write_budget;
+    static constexpr std::size_t inline_body_limit = 64;
 
     bool server;
     limits bounds;
@@ -1171,7 +1172,7 @@ struct engine_state
         // A whole small body costs less to copy next to its frame header than
         // to keep an owner and two extra scatter/gather entries. A split DATA
         // frame must still retain its original owner across credit updates.
-        if (payload.size() <= 64 && payload.size() == owner.size())
+        if (payload.size() <= inline_body_limit && payload.size() == owner.size())
         {
             return false;
         }
@@ -2238,10 +2239,8 @@ private:
             borrow = chunk.borrowed && batch && batch->synchronous_write && chunk.size >= default_frame_size / 2;
             payload = {chunk.borrowed ? chunk.borrowed : reinterpret_cast<const char*>(body_buffer.data()), chunk.size};
         }
-        const auto count = static_cast<std::int64_t>(payload.size());
         const bool end = status == body_status::end;
-        const bool eof = end || status == body_status::trailers;
-        if (count != 0 || end)
+        if (!payload.empty() || end)
         {
             const auto flags_out = end ? flag_end_stream : flag_none;
             if (!batch || (!buffered && !borrow) || !gather_data(*batch, item, flags_out, id, payload, borrow))
@@ -2249,9 +2248,19 @@ private:
                 send_frame(data, flags_out, id, payload);
             }
         }
+        finish_data(selected, status, payload.size());
+    }
+
+    void finish_data(stream_table::iterator selected, body_status status, std::size_t size)
+    {
+        const auto id = selected->first;
+        auto& item = selected->second;
+        const auto count = static_cast<std::int64_t>(size);
+        const bool end = status == body_status::end;
+        const bool eof = end || status == body_status::trailers;
         if (auto* observation = item.delivery.get(); observation && !failed && (count || end))
         {
-            observation->accepted(frame_header_size + payload.size(), payload.size());
+            observation->accepted(frame_header_size + size, size);
         }
         send_window -= count;
         item.send_window -= count;
@@ -2286,6 +2295,58 @@ private:
         else if (count == 0 || status == body_status::pause)
         {
             item.deferred = true;
+        }
+    }
+
+    // A gathered TLS write with only complete, short replies can finish
+    // each response next to its HEADERS without changing the order of
+    // either HPACK updates or DATA service. Do not commit a partial plan.
+    void pair_replies(std::string& output)
+    {
+        auto heads = std::string_view(queued);
+        const auto limit = std::min(batch_size, bounds.max_queued_output_bytes);
+        if (failed || prioritized || streams.size() < 2 || heads.empty() || heads.size() >= limit)
+        {
+            return;
+        }
+        auto room = limit - heads.size();
+        auto credit = send_window;
+        auto sent = data_bytes;
+        output.clear();
+        for (const auto& [id, item] : streams)
+        {
+            const auto payload = item.body.buffered;
+            const auto count = static_cast<std::int64_t>(payload.size());
+            if (payload.empty() || payload.size() > inline_body_limit || !item.remote_closed || item.deferred
+                || item.flow || item.split_body || !item.outgoing_trailers.empty() || item.delivery.get()
+                || count > credit || count > item.send_window || sent - last_fair_service >= service_interval
+                || room < 2 * frame_header_size || frame_header_size + payload.size() > room)
+            {
+                return;
+            }
+            const auto head = read_frame_header(heads);
+            if (!head || head->type != headers || head->flags != flag_end_headers || head->stream_id != id
+                || head->length > heads.size() - frame_header_size)
+            {
+                return;
+            }
+            const auto prefix = frame_header_size + head->length;
+            output.append(heads.substr(0, prefix));
+            heads.remove_prefix(prefix);
+            write_frame(output, data, flag_end_stream, id, payload);
+            credit -= count;
+            sent += payload.size();
+            room -= frame_header_size + payload.size();
+        }
+        if (!heads.empty())
+        {
+            return;
+        }
+        queued.swap(output);
+        for (auto remaining = streams.size(); remaining && !failed; --remaining)
+        {
+            const auto first = streams.begin();
+            finish_data(first, body_status::end, first->second.body.buffered.size());
         }
     }
 
@@ -2373,6 +2434,10 @@ private:
         for (const auto id : std::exchange(local_ends, {}))
         {
             retire(id, no_error);
+        }
+        if (batch && batch->fit_data_to_write && server)
+        {
+            pair_replies(output);
         }
         produce(batch);
         if (batch)

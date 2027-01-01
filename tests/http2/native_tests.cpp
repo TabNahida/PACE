@@ -1946,6 +1946,80 @@ TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from dis
     CHECK(batch.size() <= batch.write_limit);
 }
 
+TEST_CASE("HTTP/2 TLS pairs complete short bodies only in HPACK and DATA service order")
+{
+    server h2;
+    wire::output_batch batch;
+    batch.fit_data_to_write = true;
+    h2.receive(frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, get_block));
+    hpack reference;
+    const auto submit = [&](int id, std::string text)
+    {
+        auto& item = h2.engine.open_streams().at(id);
+        item.outgoing = std::move(text);
+        const pace::http::header_map fields{
+            {":status", "200"},
+            {"content-length", std::to_string(item.outgoing.size())},
+            {"date", "Fri, 01 Jan 2027 00:00:00 GMT"},
+            {"content-type", "text/plain"}
+        };
+        h2.engine.submit_response(id, fields, {.buffered = item.outgoing});
+        return frame(wire::headers, wire::flag_end_headers, id, reference.encode(fields));
+    };
+    const auto a = frame(wire::data, wire::flag_end_stream, 1, "a");
+    const auto b = frame(wire::data, wire::flag_end_stream, 3, "bb");
+    SUBCASE("a complete write preserves both encoded field sections and retires the streams")
+    {
+        const auto first = submit(1, "a");
+        const auto second = submit(3, "bb");
+        h2.engine.take_output(batch);
+        CHECK(batch.bytes == first + a + second + b);
+    }
+    SUBCASE("out-of-order handlers preserve the original header sequence")
+    {
+        const auto second = submit(3, "bb");
+        const auto first = submit(1, "a");
+        h2.engine.take_output(batch);
+        CHECK(batch.bytes == second + first + a + b);
+    }
+    SUBCASE("a priority update still takes effect before the first DATA")
+    {
+        const auto first = submit(1, "a");
+        const auto second = submit(3, "bb");
+        h2.receive(frame(wire::priority_update, 0, 0, hex("00000003") + "u=0"));
+        h2.engine.take_output(batch);
+        CHECK(batch.bytes == first + second + b + a);
+    }
+    SUBCASE("an incomplete second reply leaves the first untouched until ordinary scheduling")
+    {
+        const auto wire_bytes = [&]
+        {
+            std::array<std::string_view, 8> parts;
+            std::string result;
+            const auto count = batch.buffers(0, parts);
+            for (const auto part : std::span(parts).first(count))
+            {
+                result += part;
+            }
+            return result;
+        };
+        h2.receive(frame(wire::settings, 0, 0, hex("000400000001")));
+        (void)h2.send();
+        const auto first = submit(1, "a");
+        const auto second = submit(3, "bb");
+        h2.engine.take_output(batch);
+        CHECK(wire_bytes() == first + second + a + frame(wire::data, 0, 3, "b"));
+        CHECK(h2.engine.credit_starved());
+        CHECK(h2.engine.connection_send_window() == wire::initial_window - 2);
+        h2.receive(frame(wire::window_update, 0, 3, hex("00000001")));
+        h2.engine.take_output(batch);
+        CHECK(wire_bytes() == frame(wire::data, wire::flag_end_stream, 3, "b"));
+    }
+    CHECK(h2.engine.connection_send_window() == wire::initial_window - 3);
+    CHECK(h2.engine.sent_data_bytes() == 3);
+    CHECK(h2.engine.open_streams().empty());
+}
+
 TEST_CASE("HTTP/2 TLS DATA shares a single wire budget across control, gathered and streamed bytes")
 {
     server h2;
