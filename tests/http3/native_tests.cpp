@@ -1940,6 +1940,30 @@ TEST_CASE("QPACK indexed static fields at the prefix boundary obey the section b
     CHECK_THROWS_AS(codec.decode(block, (qpack::prefix{1, 1}), size, 2), const qpack::error&);
 }
 
+TEST_CASE("QPACK name references and literal lengths require continuations at their prefix limits")
+{
+    qpack codec(0);
+    for (const unsigned length : {0U, 1U, 126U, 127U, 128U, 255U})
+    {
+        const std::string value(length, 'v');
+        std::string block = hex("7e"); // Static index 14, marked never indexed.
+        pace::http::compression::write_integer(block, length, 7, 0);
+        block += value;
+        block += hex("5f 00 03") + "GET"; // Static index 15.
+        const auto fields = codec.decode(block, {}, 8192, 2);
+        REQUIRE(fields.size() == 2);
+        CHECK(fields[0].name == "set-cookie");
+        CHECK(fields[0].value == value);
+        CHECK(fields[0].never_index);
+        CHECK(fields[1].name == ":method");
+        CHECK(fields[1].value == "GET");
+        CHECK_FALSE(fields[1].never_index);
+    }
+    CHECK_THROWS_AS(codec.decode(hex("5f"), {}, 8192, 2), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(hex("51 7f"), {}, 8192, 2), const qpack::error&);
+    CHECK_THROWS_AS(codec.decode(hex("51 7f 00") + std::string(126, 'v'), {}, 8192, 2), const qpack::error&);
+}
+
 TEST_CASE("QPACK keeps Huffman names and values distinct across short and long literals")
 {
     // Five bits per character give 32/33 encoded name bytes and 64/65 encoded value bytes.
@@ -2055,6 +2079,47 @@ TEST_CASE("HTTP/3 classifies complete pseudo-field names before expanding regula
         CHECK(bad.invalid);
         CHECK(bad.seen == 0);
     }
+}
+
+TEST_CASE("HTTP/3 static QPACK request fields preserve validation and accounting")
+{
+    detail::engine_state state(true, {}, false, 8);
+    const auto check = [&](std::string_view block)
+    {
+        decoded_request expected;
+        decoded_request actual;
+        for (const auto& field : state.compression.decode(block, {}, 8192, 100))
+        {
+            expected.add(field.name, field.value, field.never_index);
+        }
+        state.read_request(block, {}, actual);
+        CHECK(actual.seen == expected.seen);
+        CHECK(actual.invalid == expected.invalid);
+        CHECK(actual.pseudo == expected.pseudo);
+        CHECK(actual.bytes == expected.bytes);
+        CHECK(actual.count == expected.count);
+        CHECK(actual.never_index_host == expected.never_index_host);
+        REQUIRE(actual.fields.size() == expected.fields.size());
+        for (std::size_t i = 0; i < expected.fields.size(); ++i)
+        {
+            CHECK(actual.fields[i].name == expected.fields[i].name);
+            CHECK(actual.fields[i].value == expected.fields[i].value);
+            CHECK(actual.fields[i].never_index == expected.fields[i].never_index);
+        }
+    };
+    for (unsigned i = 0; i < 99; ++i)
+    {
+        std::string field;
+        pace::http::compression::write_integer(field, i, 6, 0xc0);
+        check(field);
+        check(field + field);
+        check(hex("c4") + field);
+    }
+    // Name references still carry an untrusted literal value, even for a
+    // name that has a complete entry in the static table.
+    check(hex("5f 02 03") + "G T");
+    check(hex("51 03") + "/%x");
+    check(hex("70 03") + "one" + hex("d1 d7 c1 c4"));
 }
 
 TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path arrives before method")

@@ -338,6 +338,23 @@ struct request_sink final : qpack::field_sink
         }
         head.add(name, value, never_index);
     }
+
+    void request_pseudo(known_field key, std::string_view name, std::string_view value) override
+    {
+        // Only the individual value grammar is known. Ordering, duplicates
+        // and the relationships between fields still depend on this request.
+        static constexpr std::array slots{pseudo_index(":method"), pseudo_index(":scheme"), pseudo_index(":path")};
+        const auto slot = slots[static_cast<unsigned>(key)];
+        ++head.count;
+        head.bytes += 32 + name.size() + value.size();
+        if (!head.fields.empty() || (head.seen & (1U << slot)))
+        {
+            head.invalid = true;
+            return;
+        }
+        head.seen |= 1U << slot;
+        head.pseudo[slot] = value;
+    }
 };
 
 // The state of one connection, and the parts of the protocol that raise no handler event.

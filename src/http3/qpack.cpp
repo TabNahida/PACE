@@ -183,6 +183,19 @@ std::optional<unsigned> static_index(std::string_view name, std::optional<std::s
 
 bool read_integer(std::string_view& input, unsigned prefix, index_type& value, error_code code)
 {
+    // Most name references and literal lengths fit in the prefix. An
+    // all-ones prefix, even for the exact boundary, needs a continuation.
+    if (!input.empty())
+    {
+        const auto mask = (1U << prefix) - 1;
+        const auto first = static_cast<unsigned char>(input.front()) & mask;
+        if (first != mask)
+        {
+            value = first;
+            input.remove_prefix(1);
+            return true;
+        }
+    }
     const auto result = http::compression::read_integer(input, prefix, value);
     if (result == parse_result::invalid || (result == parse_result::complete && value > max_wire_integer))
     {
@@ -668,7 +681,18 @@ void qpack::decode(
             }
             input.remove_prefix(1);
             bytes -= size;
-            sink.field(field.name, field.value, false);
+            // RFC 9204 Appendix A. Only :path "/", the seven methods and
+            // the two schemes are complete valid request pseudo-fields.
+            if ((flags & 0x40U) && (offset == 1 || (offset >= 15 && offset <= 23)))
+            {
+                using known = field_sink::known_field;
+                const auto key = offset == 1 ? known::path : offset <= 21 ? known::method : known::scheme;
+                sink.request_pseudo(key, field.name, field.value);
+            }
+            else
+            {
+                sink.field(field.name, field.value, false);
+            }
             continue;
         }
         const bool indexed = (flags & 0x80) != 0;

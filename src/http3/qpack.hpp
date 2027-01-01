@@ -54,6 +54,20 @@ public:
         // The views are valid only during the call.
         virtual void field(std::string_view name, std::string_view value, bool never_index) = 0;
 
+        enum class known_field
+        {
+            method,
+            scheme,
+            path,
+        };
+
+        // Both strings come from the static table. Name references and
+        // dynamic indices always go through the ordinary value checks.
+        virtual void request_pseudo(known_field, std::string_view name, std::string_view value)
+        {
+            field(name, value, false);
+        }
+
     protected:
         ~field_sink() = default;
     };
