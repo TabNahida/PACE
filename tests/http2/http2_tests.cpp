@@ -90,6 +90,8 @@ pace::task<pace::http::response> echo(pace::http::request request)
         result.body = request.body;
         result.trailers.push_back({"X-Trailer", "response"});
         result.trailers.push_back({"X-Trailer", std::string(128, 'T'), true});
+        result.trailers.push_back({"X-Space", "a \tb"});
+        result.trailers.push_back({"X-Empty", ""});
     }
     else
     {
@@ -128,13 +130,14 @@ void check_responses(const std::vector<pace::http::response>& replies)
     require(replies[0].body == payload(), "large response flow control");
     const auto& trailers = replies[0].trailers;
     require(
-        trailers.size() == 2 && trailers[0].name == "x-trailer" && trailers[0].value == "response",
+        trailers.size() == 4 && trailers[0].name == "x-trailer" && trailers[0].value == "response",
         "response trailers"
     );
     require(
         trailers[1].name == "x-trailer" && trailers[1].value == std::string(128, 'T') && trailers[1].never_index,
         "trailer order, ownership and indexing"
     );
+    require(trailers[2].value == "a \tb" && trailers[3].value.empty(), "interior whitespace and empty fields");
     require(
         replies[1].status == 200 && replies[1].body.empty() && replies[1].header("content-length") == "13",
         "HEAD response"
@@ -428,7 +431,7 @@ void interop_server()
 
 void validation()
 {
-    for (unsigned variant = 0; variant < 8; ++variant)
+    for (unsigned variant = 0; variant < 12; ++variant)
     {
         CAPTURE(variant);
         std::vector<pace::http::request> batch(1);
@@ -453,6 +456,13 @@ void validation()
         if (variant == 6)
         {
             batch[0].target = "*";
+        }
+        if (variant >= 8)
+        {
+            // RFC 9113 section 8.2.1 covers both initial and trailing fields.
+            static constexpr std::array values{" padded", "padded\t", "\tpadded", "padded "};
+            auto& fields = variant < 10 ? batch[0].headers : batch[0].trailers;
+            fields.push_back({"X-Value", values[variant - 8]});
         }
         pace::http2::limits limits;
         if (variant == 7)

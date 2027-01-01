@@ -20,7 +20,6 @@
 #include "tls/protocol_driver.hpp"
 #endif
 #ifdef PACE_HAS_HTTP2
-#include "http/field_scan.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http2/native.hpp"
 
@@ -575,7 +574,8 @@ void wake_driver(io_context& io, Driver& driver)
 
 bool valid_value(std::string_view value)
 {
-    return http::field_scan::valid_value(value);
+    // RFC 9113 section 8.2.1 applies to sent fields and trailers too.
+    return http::multiplex_fields::valid_field_value(value);
 }
 
 bool forbidden(std::string_view name)
