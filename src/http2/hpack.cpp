@@ -374,25 +374,28 @@ bool hpack::decode_views(
 ) const
 {
     constexpr std::size_t max_input = 256;
-    if (require_update_ || input.size() > max_input)
+    // Each field borrows at most one table entry. Allow room for a
+    // literal value (at most two bytes per input byte), a static name
+    // and the list overhead even if every field repeats the same entry.
+    constexpr auto max_entry = std::numeric_limits<std::size_t>::max() / hpack_field_block::capacity;
+    if (require_update_ || input.size() > max_input || size_ > max_entry - 2 * max_input - 32)
     {
         return false;
     }
     block.count = 0;
     block.list_size = 0;
     const auto fields = std::min(field_limit, block.entries.size());
-    const auto total = list_limit;
+    std::size_t total = 0;
     std::size_t used = 0;
     std::size_t count = 0;
     while (!input.empty())
     {
-        if (count == fields || list_limit < 32)
+        if (count == fields)
         {
             return false;
         }
         const auto first = static_cast<unsigned char>(input.front());
         const bool indexed = (first & 128U) != 0;
-        const auto limit = std::min(list_limit - 32, decoded_limit);
         auto& field = block.entries[count];
         // A fully indexed field usually fits into the seven-bit prefix.
         if (indexed && first != 0xff)
@@ -414,27 +417,29 @@ bool hpack::decode_views(
             }
             const auto index = read_integer(input, indexed ? 7 : 4);
             const auto item = index ? lookup(*index, &block.kinds[count]) : std::nullopt;
-            if (!item || item->name.size() > limit)
+            if (!item)
             {
                 return false;
             }
             field = *item;
-            if (!indexed && !read_literal_view(input, block.literals, used, field.value, limit - field.name.size()))
+            if (!indexed
+                && !read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
             {
                 return false;
             }
         }
-        if (field.name.size() > limit || field.value.size() > limit - field.name.size())
-        {
-            return false;
-        }
-        const auto bytes = field.name.size() + field.value.size();
+        total += field.name.size() + field.value.size();
         ++count;
-        list_limit -= bytes + 32;
-        decoded_limit -= bytes;
+    }
+    // Nothing has been published and the dynamic table is unchanged.
+    // On failure the full decoder retains its usual error precedence.
+    const auto list_size = total + 32 * count;
+    if (total > decoded_limit || list_size > list_limit)
+    {
+        return false;
     }
     block.count = count;
-    block.list_size = total - list_limit;
+    block.list_size = list_size;
     return true;
 }
 

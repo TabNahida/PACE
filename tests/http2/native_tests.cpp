@@ -482,6 +482,32 @@ TEST_CASE("HPACK borrows indexed fields within the exact section and decoder lim
     CHECK_FALSE(decoder.decode_views(block, 76, 12, 2, fields));
 }
 
+TEST_CASE("HPACK charges the full decoded size of each repeated dynamic reference")
+{
+    hpack decoder;
+    hpack_field_block views;
+    const auto entry = hex("4001787f01") + std::string(128, 'a'); // x: (128 bytes) at index 62.
+    REQUIRE(decoder.decode(entry, 161, 129, 1).error == hpack_error::none);
+    constexpr auto count = hpack_field_block::capacity;
+    const auto fields = std::string(count - 1, '\xbe') + hex("0f2f026162"); // Last field borrows the name only.
+    constexpr auto decoded = 129 * (count - 1) + 3;
+    constexpr auto list = decoded + 32 * count;
+    REQUIRE(decoder.decode_views(fields, list, decoded, count, views));
+    REQUIRE(views.count == count);
+    CHECK(views.list_size == list);
+    CHECK(views.entries.front().value.size() == 128);
+    CHECK(views.entries.back().value == "ab");
+    CHECK_FALSE(decoder.decode_views(fields, list, decoded - 1, count, views));
+    CHECK(views.count == 0);
+    CHECK_FALSE(decoder.decode_views(fields, list - 1, decoded, count, views));
+    CHECK(views.list_size == 0);
+    CHECK_FALSE(decoder.decode_views(fields, list, decoded, count - 1, views));
+    CHECK(decoder.decode(fields, list, decoded - 1, count).error == hpack_error::header_limit);
+    CHECK(decoder.decode(fields, list - 1, decoded, count).error == hpack_error::header_limit);
+    REQUIRE(decoder.decode_views(fields, list, decoded, count, views));
+    CHECK(views.entries.back().name == "x");
+}
+
 TEST_CASE("HPACK borrowed fields handle extended indices and adjacent literals within exact limits")
 {
     hpack decoder;
