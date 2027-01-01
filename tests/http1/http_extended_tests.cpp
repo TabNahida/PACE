@@ -7221,6 +7221,57 @@ TEST_CASE("HTTP route resolution materializes only a fallback reply")
     }
 }
 
+TEST_CASE("HTTP/1 starts a buffered task with a live request and orders factory errors behind earlier replies")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            unsigned calls = 0;
+            const auto delay = [&](const request& incoming) -> pace::task<response>
+            {
+                co_await io.yield();
+                co_return pace::http::text(std::string(incoming.path_param("id")) + incoming.body);
+            };
+            pace::http::router routes;
+            routes.get("/first", [] { return pace::http::text("one"); });
+            routes.post(
+                "/wait/:id",
+                [&](const request& incoming)
+                {
+                    ++calls;
+                    if (incoming.path_param("id") == "fail")
+                    {
+                        throw std::runtime_error("handler factory failed");
+                    }
+                    return delay(incoming);
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, std::move(routes)));
+                    const auto wire = co_await raw_exchange(
+                        io,
+                        listener.local_endpoint(),
+                        "GET /first HTTP/1.1\r\nHost: test\r\n\r\n"
+                        "POST /wait/two HTTP/1.1\r\nHost: test\r\nContent-Length: 2\r\n\r\n42"
+                        "POST /wait/fail HTTP/1.1\r\nHost: test\r\nContent-Length: 0\r\n\r\n"
+                        "POST /wait/unused HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                    );
+                    require(wire.starts_with("HTTP/1.1 200 "), "first reply");
+                    require(wire.find("\r\n\r\noneHTTP/1.1 200 ") != std::string::npos, "late first reply");
+                    require(wire.find("\r\n\r\ntwo42HTTP/1.1 500 ") != std::string::npos, "request lost across await");
+                    require(wire.ends_with("\r\n\r\nInternal Server Error\n"), "factory error reply");
+                    require(calls == 2, "handler ran after failed factory");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 synchronous handler errors follow complete earlier replies in a pipeline")
 {
     pace::run(

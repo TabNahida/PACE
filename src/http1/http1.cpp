@@ -4980,7 +4980,20 @@ struct server_session
                                 co_await flush_batch(stall);
                                 flushing = false;
                             }
-                            reply = co_await chosen->call(message, true);
+                            // A static handler and its request stay alive in this session.
+                            // Dynamic dispatch still needs its coroutine's selection pin.
+                            if (chosen->start_async && !message.route_snapshot)
+                            {
+                                cancellation.throw_if_cancelled();
+                                http::detail::handler_base::async_binding active;
+                                reply = co_await chosen->start_async(*chosen, message, active);
+                                // A factory can return a task bound to another token.
+                                cancellation.throw_if_cancelled();
+                            }
+                            else
+                            {
+                                reply = co_await chosen->call(message, true);
+                            }
                         }
                     }
                     else

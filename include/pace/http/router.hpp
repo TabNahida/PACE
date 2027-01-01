@@ -85,7 +85,10 @@ public:
 
     // Used inside a running server handler task that has already checked cancellation. It can start the
     // application task directly because dispatch owns both the implementation and the request across suspension.
-    task<response> (*start_async)(const handler_base&, request&) = nullptr;
+    // Parameter routes borrow their immutable binding from this handler.
+    // The awaiting server frame keeps the guard until the callback has finished.
+    using async_binding = std::optional<path_match::scope>;
+    task<response> (*start_async)(const handler_base&, request&, async_binding&) = nullptr;
     response (*call_sync)(const handler_base&, request&) = nullptr;
 
     // Only an app that requests write completion reports installs this on the root handler.
@@ -543,7 +546,8 @@ public:
     {
         if constexpr (std::is_same_v<decltype(invoke(*this, std::declval<request&>())), task<response>>)
         {
-            start_async = &buffered_handler::invoke;
+            start_async = [](const handler_base& self, request& incoming, async_binding&)
+            { return invoke(self, incoming); };
         }
         else
         {

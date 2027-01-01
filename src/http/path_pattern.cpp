@@ -546,25 +546,46 @@ class pattern_handler final : public detail::handler_base
 #endif
     }
 
-    static response invoke_sync(const detail::handler_base& self, request& incoming)
+    bool borrow_binding(request& incoming) const
+    {
+        // A regex with captures already put its groups on the request.
+        // Copies and moves of the request still acquire their own binding.
+        if (has_captures())
+        {
+            return false;
+        }
+        if (!incoming.matched_path)
+        {
+            return true;
+        }
+        if (incoming.matched_path->pattern != binding_->pattern)
+        {
+            incoming.matched_path = binding_;
+        }
+        return false;
+    }
+
+    static response invoke_sync(const handler_base& self, request& incoming)
     {
         const auto& route = static_cast<const pattern_handler&>(self);
         const auto& inner = *detail::handler_access::get(route.inner_);
-        if (!route.has_captures())
+        if (route.borrow_binding(incoming))
         {
-            if (!incoming.matched_path)
-            {
-                // A synchronous call cannot outlive this scope. Copies and
-                // moves of the request acquire their own binding as usual.
-                const detail::path_match::scope binding(incoming.matched_path, route.binding_);
-                return inner.call_sync(inner, incoming);
-            }
-            if (incoming.matched_path->pattern != route.binding_->pattern)
-            {
-                incoming.matched_path = route.binding_;
-            }
+            const detail::path_match::scope binding(incoming.matched_path, route.binding_);
+            return inner.call_sync(inner, incoming);
         }
         return inner.call_sync(inner, incoming);
+    }
+
+    static task<response> invoke_async(const handler_base& self, request& incoming, async_binding& active)
+    {
+        const auto& route = static_cast<const pattern_handler&>(self);
+        const auto& inner = *detail::handler_access::get(route.inner_);
+        if (route.borrow_binding(incoming))
+        {
+            active.emplace(incoming.matched_path, route.binding_);
+        }
+        return inner.start_async(inner, incoming, active);
     }
 
 public:
@@ -573,9 +594,16 @@ public:
         , inner_(std::move(inner))
         , binding_(std::make_unique<detail::path_binding>(std::move(pattern)))
     {
-        if (inner_ && detail::handler_access::get(inner_)->call_sync)
+        if (const auto* target = detail::handler_access::get(inner_))
         {
-            call_sync = &pattern_handler::invoke_sync;
+            if (target->call_sync)
+            {
+                call_sync = &pattern_handler::invoke_sync;
+            }
+            if (target->start_async)
+            {
+                start_async = &pattern_handler::invoke_async;
+            }
         }
         if (streams())
         {

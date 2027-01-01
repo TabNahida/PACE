@@ -1438,6 +1438,60 @@ std::filesystem::path certificates()
 #endif
 } // namespace
 
+TEST_CASE("multiplexed async route parameters survive suspension and request ownership changes")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            namespace h = pace::http;
+            h::request copied;
+            h::request moved;
+            {
+                pace::cancellation_source parent;
+                h::router routes;
+                routes.get(
+                    "/lookup/:key",
+                    [&](const h::request& req) -> pace::task<h::response>
+                    {
+                        co_await io.yield();
+                        copied = req;
+                        co_return h::text(std::string(req.path_param("key")));
+                    }
+                );
+                routes.get(
+                    "/save/{other}",
+                    [&](h::request req) -> pace::task<h::response>
+                    {
+                        co_await io.yield();
+                        moved = std::move(req);
+                        co_return h::text(std::string(moved.path_param("other")));
+                    }
+                );
+                auto owner = std::make_shared<h::http_dispatch>(io, h::make_handler(std::move(routes)), parent.token());
+                const h::close_http_dispatch close{*owner};
+                std::int64_t id = 1;
+                for (const auto* target : {"/lookup/a", "/save/b"})
+                {
+                    h::request req;
+                    req.method = "GET";
+                    req.target = target;
+                    owner->start(id, std::move(req), {}, 0, true);
+                    id += 2;
+                    co_await owner->wait_completion();
+                    require(owner->completed.size() == 1, "missing completion");
+                    const std::string_view path = target;
+                    require(
+                        owner->completed.front().response.body == path.substr(path.rfind('/') + 1),
+                        "wrong asynchronous capture"
+                    );
+                    owner->completed.clear();
+                }
+            }
+            require(copied.path_param("key") == "a" && moved.path_param("other") == "b", "expired parameter binding");
+        }
+    );
+}
+
 TEST_CASE("multiplexed dispatch retains stream credit and reply ownership across synchronous errors")
 {
     pace::run(

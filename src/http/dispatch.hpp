@@ -542,7 +542,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                 impl && impl->start_async && !request.route_snapshot
             )
             {
-                finished.response = co_await impl->start_async(*impl, request);
+                detail::handler_base::async_binding binding;
+                finished.response = co_await impl->start_async(*impl, request, binding);
                 // A task explicitly bound by its factory may have a different token.
                 token.throw_if_cancelled();
             }
