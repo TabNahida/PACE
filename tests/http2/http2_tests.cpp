@@ -2294,9 +2294,18 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
         {
             auto listener = pace::tcp::listen({"127.0.0.1", 0});
             std::vector<pace::http::request> requests;
-            const auto handler = [&](pace::http::request request)
+            const auto handler = [&](pace::http::request&& request)
             {
-                requests.push_back(std::move(request));
+                // Leave the first two maps with the session for reuse. The
+                // later requests take their storage with them.
+                if (requests.size() < 2)
+                {
+                    requests.push_back(request);
+                }
+                else
+                {
+                    requests.push_back(std::move(request));
+                }
                 return pace::http::text("ok");
             };
             co_await pace::with_task_group(
@@ -2321,17 +2330,22 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                                       + std::string("\x0f\x04\x03", 3) + "two";
                     // A regular Host can supply the authority. No synthetic Host should be added.
                     const auto host = std::string("\x86\x83\x84\x0f\x17\x07", 6) + "example";
-                    for (unsigned id : {1U, 3U, 5U, 7U, 9U})
+                    // A smaller field list reuses storage after the two inline
+                    // requests. An empty Accept precedes a regular Host.
+                    const auto late = std::string("\x86\x83\x84\x0f\x04\x00\x0f\x17\x07", 9) + "another";
+                    const std::array<std::string_view, 6> blocks{rich, rich, host, host, late, basic_request};
+                    unsigned id = 1;
+                    for (const auto block : blocks)
                     {
-                        const auto& block = id < 5 ? rich : id < 9 ? host : basic_request;
                         co_await peer.write_all(pace::as_bytes(frame(1, 5, id, block)));
                         co_await expect_body(peer, id, "ok");
+                        id += 2;
                     }
                     co_await peer.close_gracefully();
                     co_await std::move(server);
                 }
             );
-            REQUIRE(requests.size() == 5);
+            REQUIRE(requests.size() == 6);
             for (std::size_t i = 0; i < 2; ++i)
             {
                 const auto& request = requests[i];
@@ -2352,6 +2366,11 @@ TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and H
                 CHECK(next.headers.front().name == "host");
                 CHECK(next.headers.front().value == "example");
             }
+            REQUIRE(requests[4].headers.size() == 2);
+            CHECK(requests[4].headers[0].name == "accept");
+            CHECK(requests[4].headers[0].value.empty());
+            CHECK(requests[4].headers[1].name == "host");
+            CHECK(requests[4].headers[1].value == "another");
             REQUIRE(requests.back().headers.size() == 1);
             CHECK(requests.back().headers.front().value == "localhost");
         }

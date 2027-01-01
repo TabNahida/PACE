@@ -1044,27 +1044,34 @@ struct session
     {
         static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
         auto& request = state.request();
-        // Exactly method, path and scheme have separate slots. Authority
-        // is the first ordinary field because pseudo-fields precede them.
-        http::header_field* next = nullptr;
-        if (fields.size() > 4)
+        // Exactly method, path and scheme have separate slots. Validation
+        // requires at least one other field (:authority or a regular Host).
+        // Set up contiguous destinations once, including the inline slot.
+        if (fields.size() == 4)
+        {
+            request.headers.push_back({});
+        }
+        else
         {
             http::detail::idle_headers::local().take(request.headers, fields.size() - 3);
-            next = request.headers.begin();
         }
+        auto* next = request.headers.begin();
         const auto append = [&](std::string_view name, std::string_view value)
         {
-            if (next)
+            if constexpr (http::detail::cache_request_fields)
             {
                 next->name = name;
                 next->value = value;
-                next->never_index = false;
-                ++next;
             }
             else
             {
-                http::detail::header_storage::append(request.headers, name, value);
+                // Fresh and independently recycled fields are empty. Appending
+                // disjoint decoder views avoids the general replace path.
+                next->name.append(name);
+                next->value.append(value);
             }
+            next->never_index = false;
+            ++next;
         };
         for (const auto& field : fields)
         {
@@ -1078,7 +1085,7 @@ struct session
             switch (name[1])
             {
                 case 'm':
-                    request.method = value;
+                    request.method.append(value);
                     break;
                 case 'p':
                     http::detail::idle_targets::assign(request.target, value);
