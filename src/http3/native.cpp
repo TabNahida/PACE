@@ -30,6 +30,43 @@ bool valid_request_pseudo(std::size_t index, std::string_view value)
 }
 } // namespace
 
+void decoded_request::append_regular(std::string_view name, std::string_view value, bool never_index)
+{
+    constexpr auto authority = pseudo_index(":authority");
+    // A nonempty :authority also becomes Host. When two fields are
+    // certain, reuse the first pair of string buffers. Overwrite every
+    // field member before publishing it, even on repeated input.
+    if (fields.empty() && !pseudo[authority].empty() && name != "host")
+    {
+        auto& pool = http::detail::idle_headers::local();
+        if (pool.count)
+        {
+            pool.take(fields, 1);
+            auto& field = fields.front();
+            field.name = name;
+            field.value = value;
+            field.never_index = never_index;
+            return;
+        }
+        fields.reserve(4);
+    }
+    fields.push_back({std::string(name), std::string(value), never_index});
+}
+
+void decoded_request::add_ordinary(std::string_view name, std::string_view value, bool never_index)
+{
+    ++count;
+    bytes += name.size() + value.size() + 32;
+    // Only a consecutive prefix may bypass the general scan. Check the
+    // actual value every time. HTTP errors still follow complete QPACK decoding.
+    if (checked == fields.size() && checked != std::numeric_limits<std::uint8_t>::max()
+        && http::multiplex_fields::valid_field_value(value))
+    {
+        ++checked;
+    }
+    append_regular(name, value, never_index);
+}
+
 void decoded_request::add(std::string_view name, std::string_view value, bool never_index)
 {
     constexpr auto authority = pseudo_index(":authority");
@@ -37,24 +74,7 @@ void decoded_request::add(std::string_view name, std::string_view value, bool ne
     bytes += name.size() + value.size() + 32;
     if (!name.starts_with(':'))
     {
-        // A nonempty :authority also becomes Host. When two fields are
-        // certain, reuse the first pair of string buffers. Overwrite every
-        // field member before publishing it, even on repeated input.
-        if (fields.empty() && !pseudo[authority].empty() && name != "host")
-        {
-            auto& pool = http::detail::idle_headers::local();
-            if (pool.count)
-            {
-                pool.take(fields, 1);
-                auto& field = fields.front();
-                field.name = name;
-                field.value = value;
-                field.never_index = never_index;
-                return;
-            }
-            fields.reserve(4);
-        }
-        fields.push_back({std::string(name), std::string(value), never_index});
+        append_regular(name, value, never_index);
         return;
     }
     const auto index = pseudo_index(name);

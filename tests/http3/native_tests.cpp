@@ -2,6 +2,7 @@
 #include <pace/runtime/run.hpp>
 #include "http/field_compression.hpp"
 #include "http/header_storage.hpp"
+#include "http/multiplex_fields.hpp"
 #include "http3/frame.hpp"
 #include "http3/native.hpp"
 #include "http3/qpack.hpp"
@@ -2047,6 +2048,111 @@ TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch w
     CHECK(result.count == 3);
 }
 
+TEST_CASE("HTTP/3 saturates the ordinary field prefix without hiding subsequent fields")
+{
+    pace::http3::limits bounds;
+    bounds.max_header_fields = 400;
+    bounds.max_header_bytes = 64000;
+    detail::engine_state state(true, bounds, false, 8);
+    const std::string fields(300, static_cast<char>(0xdf));
+    decoded_request head;
+    state.read_request(fields + hex("c4"), {}, head);
+    REQUIRE(head.fields.size() == 301);
+    REQUIRE_FALSE(head.unchecked().empty());
+    CHECK(head.unchecked().back().name == "content-length");
+    CHECK(head.unchecked().size() == 46);
+    CHECK(head.count == 301);
+}
+
+TEST_CASE("HTTP/3 rechecks values, ordering and context after every QPACK name reference")
+{
+    detail::engine_state state(true, {}, false, 8);
+    auto read = [&](std::string_view block, qpack::prefix prefix = {})
+    {
+        decoded_request head;
+        state.read_request(block, prefix, head);
+        return head;
+    };
+    const auto agent = hex("5f 50");
+    auto valid = read(agent + hex("02") + "ok");
+    REQUIRE(valid.fields.size() == 1);
+    CHECK(valid.fields.front().name == "user-agent");
+    CHECK(valid.unchecked().empty());
+    for (std::string_view value : {" a", "a ", "a\r", "\nb"})
+    {
+        auto invalid = read(agent + hex("02") + std::string(value));
+        REQUIRE(invalid.unchecked().size() == 1);
+        CHECK(invalid.unchecked().front().value == value);
+    }
+    // A prefix of plain fields does not hide cookies, Content-Length,
+    // a later Priority field or an invalid subsequent pseudo-field.
+    auto mixed = read(hex("df c5 c4 df"));
+    REQUIRE(mixed.unchecked().size() == 3);
+    CHECK(mixed.unchecked().front().name == "cookie");
+    CHECK(mixed.unchecked()[1].name == "content-length");
+    CHECK(read(hex("df d1")).invalid);
+    auto never = read(hex("7f 50 02") + "ok");
+    REQUIRE(never.unchecked().empty());
+    CHECK(never.fields.front().never_index);
+
+    const auto insert = [&](std::string_view bytes)
+    {
+        REQUIRE(state.compression.read_encoder(bytes));
+        REQUIRE(bytes.empty());
+    };
+    insert(hex("3f 61"));
+    insert(hex("df 02") + "br");
+    auto indexed = read(hex("80"), {1, 1});
+    CHECK(indexed.unchecked().empty());
+    CHECK(indexed.fields.front().value == "br");
+    auto copied = indexed;
+    indexed.fields.front().value = "deflate";
+    auto post_base = read(hex("10"), {1, 0});
+    CHECK(post_base.unchecked().empty());
+    auto changed = read(hex("60 02") + "ok", {1, 1});
+    CHECK(changed.fields.front().never_index);
+    CHECK(changed.fields.front().value == "ok");
+    CHECK(changed.unchecked().empty());
+    CHECK(read(hex("40 02") + " x", {1, 1}).unchecked().size() == 1);
+    CHECK(read(hex("00 02") + "x ", {1, 0}).unchecked().size() == 1);
+    CHECK_THROWS_AS(read(hex("80 81"), {1, 1}), qpack::error);
+    CHECK_THROWS_AS(read(hex("80"), {1, 0}), qpack::error);
+    // Duplicate, replace its value, then evict the entries. A copied
+    // request remains independent while old absolute indices expire.
+    insert(hex("00"));
+    CHECK(read(hex("80"), {2, 2}).unchecked().empty());
+    insert(hex("80 02") + "a ");
+    CHECK(read(hex("80"), {3, 3}).unchecked().size() == 1);
+    CHECK_THROWS_AS(read(hex("80"), {1, 1}), qpack::error);
+    insert(hex("45") + "x-tag" + hex("01") + "a");
+    CHECK(read(hex("80"), {4, 4}).unchecked().empty());
+    for (const auto* name : {"host", "cookie", "content-length", "te", "priority", "connection", "X-A"})
+    {
+        const std::string_view text = name;
+        insert(std::string(1, static_cast<char>(0x40U | text.size())) + name + hex("01") + "1");
+        const auto n = state.compression.insert_count();
+        auto current = read(hex("80"), {n, n});
+        REQUIRE(current.unchecked().size() == 1);
+        CHECK(current.unchecked().front().name == name);
+    }
+    CHECK(copied.fields.front().name == "accept-encoding");
+    CHECK(copied.fields.front().value == "br");
+    CHECK(copied.unchecked().empty());
+    // A failed field section remains a compression error even after a
+    // malformed value. Insertion with a replacement value can evict its source.
+    CHECK_THROWS_AS(read(agent + hex("02") + "x " + hex("80")), qpack::error);
+    insert(hex("20"));
+    CHECK_THROWS_AS(read(hex("80"), {4, 4}), qpack::error);
+    insert(hex("3f 21"));
+    insert(hex("45") + "x-new" + hex("03") + "one");
+    const auto old = state.compression.insert_count();
+    insert(hex("80 03") + "two");
+    auto replacement = read(hex("80"), {old + 1, old + 1});
+    CHECK(replacement.unchecked().empty());
+    CHECK(replacement.fields.front().value == "two");
+    CHECK_THROWS_AS(read(hex("80"), {old, old}), qpack::error);
+}
+
 TEST_CASE("HTTP/3 classifies complete pseudo-field names before expanding regular fields")
 {
     decoded_request head;
@@ -2100,6 +2206,20 @@ TEST_CASE("HTTP/3 static QPACK request fields preserve validation and accounting
         CHECK(actual.count == expected.count);
         CHECK(actual.never_index_host == expected.never_index_host);
         REQUIRE(actual.fields.size() == expected.fields.size());
+        // This request must not skip a contextual field or a malformed
+        // value just because an indexed field preceded it.
+        REQUIRE(actual.checked <= actual.fields.size());
+        for (std::size_t i = 0; i < actual.checked; ++i)
+        {
+            const auto& field = actual.fields[i];
+            CHECK(pace::http::multiplex_fields::valid_regular_field(field.name, field.value));
+            CHECK(pace::http::multiplex_fields::valid_field_value(field.value));
+            CHECK(field.name != "host");
+            CHECK(field.name != "content-length");
+            CHECK(field.name != "cookie");
+            CHECK(field.name != "priority");
+            CHECK(field.name != "te");
+        }
         for (std::size_t i = 0; i < expected.fields.size(); ++i)
         {
             CHECK(actual.fields[i].name == expected.fields[i].name);

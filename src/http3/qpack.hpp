@@ -54,6 +54,13 @@ public:
         // The views are valid only during the call.
         virtual void field(std::string_view name, std::string_view value, bool never_index) = 0;
 
+        // A syntactically valid regular name with no request-specific
+        // semantics. Its value and position remain untrusted.
+        virtual void ordinary(std::string_view name, std::string_view value, bool never_index)
+        {
+            field(name, value, never_index);
+        }
+
         enum class known_field
         {
             method,
@@ -102,7 +109,9 @@ public:
 private:
     struct entry
     {
-        http::header_field field;
+        std::string name, value;
+        // Never-index is a field representation flag, not table metadata.
+        bool ordinary_name = false;
         std::size_t references = 0;
     };
 
@@ -113,9 +122,9 @@ private:
         std::size_t size = 0;
         std::size_t capacity = 0;
 
-        const http::header_field* lookup(std::uint64_t index) const noexcept;
+        const entry* lookup(std::uint64_t index) const noexcept;
         void evict(std::size_t target);
-        void insert(http::header_field field);
+        void insert(http::header_field field, bool ordinary_name = false);
         bool can_insert(std::size_t bytes, std::uint64_t known) const;
         entry& at(std::uint64_t index);
     };

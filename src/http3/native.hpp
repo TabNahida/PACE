@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -106,7 +107,20 @@ struct decoded_request
     // Set on delivery, even when the field section came from a cache.
     bool ends_stream = false;
 
+    // Keep the counter in the request's spare byte. After saturation
+    // the general field validator simply checks the remaining fields.
+    std::uint8_t checked = 0;
+
+    std::span<const http::header_field> unchecked() const noexcept
+    {
+        return std::span(fields).subspan(checked);
+    }
+
     void add(std::string_view name, std::string_view value, bool never_index);
+    void add_ordinary(std::string_view name, std::string_view value, bool never_index);
+
+private:
+    void append_regular(std::string_view name, std::string_view value, bool never_index);
 };
 
 // The events of one connection, which the engine calls directly. A stream_error the handler throws resets that
@@ -337,6 +351,15 @@ struct request_sink final : qpack::field_sink
             never_indexed |= never_index;
         }
         head.add(name, value, never_index);
+    }
+
+    void ordinary(std::string_view name, std::string_view value, bool never_index) override
+    {
+        if constexpr (http::detail::cache_request_fields)
+        {
+            never_indexed |= never_index;
+        }
+        head.add_ordinary(name, value, never_index);
     }
 
     void request_pseudo(known_field key, std::string_view name, std::string_view value) override
@@ -1762,7 +1785,7 @@ private:
                     check_control_output();
                     if (!stream.priority_update)
                     {
-                        for (const auto& field : head.fields)
+                        for (const auto& field : head.unchecked())
                         {
                             if (field.name == "priority")
                             {

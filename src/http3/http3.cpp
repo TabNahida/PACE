@@ -857,7 +857,7 @@ struct session
         state.header_bytes = head.bytes;
         auto& block = head.fields;
         regular_fields regular;
-        for (const auto& field : block)
+        for (const auto& field : head.unchecked())
         {
             regular.check(field, true, false);
         }
