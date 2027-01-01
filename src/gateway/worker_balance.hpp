@@ -356,19 +356,20 @@ private:
 struct keep_alive_transfer
 {
     worker_activity& activity;
-    std::size_t local = 0;
+    // This is the owner until requested() selects a different worker.
+    // A failed handoff resets it before resuming the same connection.
+    std::size_t target = 0;
     keep_alive_position position;
-    std::size_t target = local;
     worker_activity::sample sample{};
 
-    bool requested(std::size_t served)
+    bool requested(std::size_t served, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
     {
-        const auto now = std::chrono::steady_clock::now();
-        target = activity.choose(local, sample, now);
-        if (target == local)
+        const auto chosen = activity.choose(target, sample, now);
+        if (chosen == target)
         {
             return false;
         }
+        target = chosen;
         position = {served, now};
         return true;
     }

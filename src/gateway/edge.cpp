@@ -279,6 +279,30 @@ struct gateway_dispatch
         }
     }
 
+    // Select a single task before suspending, so idle sessions retain
+    // neither protocol dispatch state nor other protocols' awaiters.
+    task<void> serve_protocol(
+        net::edge_protocol protocol,
+        tcp::stream& stream,
+        std::string& prefix,
+        deadline expires,
+        http1::socket_cancellations* shared,
+        keep_alive_transfer* movement
+    ) const
+    {
+#ifdef PACE_HAS_HTTP2
+        if (protocol == net::edge_protocol::http2)
+        {
+            return start_http2(std::move(stream), std::move(prefix), expires);
+        }
+#endif
+        if (protocol == net::edge_protocol::tls)
+        {
+            return serve_tls(std::move(stream), prefix, expires);
+        }
+        return serve_prefixed_http1(stream, handle, options.http1, std::move(prefix), expires, drain, movement, shared);
+    }
+
     // The reservation follows the connection, including time queued for another worker.
     task<void> serve_one(
         tcp::stream stream,
@@ -286,7 +310,7 @@ struct gateway_dispatch
         deadline expires,
         http1::socket_cancellations* shared = nullptr,
         connection_slot slot = {},
-        keep_alive_position position = {},
+        std::optional<keep_alive_transfer> transfer = {},
         group_access::isolated_root lifetime = {}
     ) const
     {
@@ -295,7 +319,7 @@ struct gateway_dispatch
             lifetime.check();
             // A later request cannot start another protocol handshake.
             auto protocol =
-                position.served && rebalancer ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
+                transfer && transfer->position.served ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
             if (protocol == net::edge_protocol::incomplete)
             {
                 protocol = co_await read_protocol(stream, prefix, expires, shared);
@@ -304,57 +328,33 @@ struct gateway_dispatch
             {
                 co_return;
             }
-            // Keep only one protocol awaiter alive for the lifetime of the connection.
-            auto serve = [&](keep_alive_transfer* movement)
-            {
-#ifdef PACE_HAS_HTTP2
-                if (protocol == net::edge_protocol::http2)
-                {
-                    return start_http2(std::move(stream), std::move(prefix), expires);
-                }
-#endif
-                if (protocol == net::edge_protocol::tls)
-                {
-                    return serve_tls(std::move(stream), prefix, expires);
-                }
-                return serve_prefixed_http1(
-                    stream,
-                    handle,
-                    options.http1,
-                    std::move(prefix),
-                    expires,
-                    drain,
-                    movement,
-                    shared
-                );
-            };
             // The connection frame owns the transfer state. A move does not
             // need another coroutine suspended for every keep-alive.
-            if (rebalancer)
+            if (transfer)
             {
-                keep_alive_transfer transfer{rebalancer->activity, worker_index, position};
                 for (;;)
                 {
-                    co_await serve(&transfer);
-                    if (transfer.target == worker_index || (drain && drain->requested()))
+                    co_await serve_protocol(protocol, stream, prefix, expires, shared, &*transfer);
+                    if (transfer->target == worker_index || (drain && drain->requested()))
                     {
                         co_return;
                     }
-                    (co_await this_task::cancellation()).throw_if_cancelled();
-                    if (rebalancer->move_idle(worker_index, transfer.target, stream, slot, transfer.position))
+                    // launch() binds the task to this listener group.
+                    lifetime.check();
+                    if (rebalancer->move_idle(worker_index, transfer->target, stream, slot, transfer->position))
                     {
                         co_return;
                     }
                     // The inbox filled or closed. Resume locally with the original
                     // request count and idle time, without reading another preface.
-                    transfer.target = worker_index;
+                    transfer->target = worker_index;
                     prefix.clear();
                     expires = {};
                 }
             }
             else
             {
-                co_await serve(nullptr);
+                co_await serve_protocol(protocol, stream, prefix, expires, shared, nullptr);
             }
         }
         catch (...) // NOLINT(bugprone-empty-catch): isolate failures on an accepted connection
@@ -375,13 +375,18 @@ struct gateway_dispatch
         keep_alive_position position = {}
     ) const
     {
+        std::optional<keep_alive_transfer> transfer;
+        if (rebalancer)
+        {
+            transfer.emplace(rebalancer->activity, worker_index, position);
+        }
         auto work = serve_one(
             std::move(socket),
             {},
             expires,
             &shared,
             std::move(slot),
-            position,
+            std::move(transfer),
             group_access::isolated_root(group)
         );
         this_context().spawn(task_access::bind(std::move(work), group.token()));

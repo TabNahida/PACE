@@ -2121,6 +2121,41 @@ TEST_CASE("worker activity sees a recovered peer before its first response of th
     }
 }
 
+TEST_CASE("a rejected keep-alive move keeps its original worker and request budget")
+{
+    g::worker_activity activity(2);
+    std::vector<g::keep_alive_transfer> busy(32, g::keep_alive_transfer{activity, 1, {}});
+    std::array<g::worker_activity::sample, 8> quiet{};
+    const auto start = std::chrono::steady_clock::time_point{} + 2s;
+    unsigned moved = 0;
+    for (unsigned period = 0; period < 3; ++period)
+    {
+        const auto now = start + 125ms * period;
+        for (auto& entry : busy)
+        {
+            const auto served = 100U + period;
+            if (entry.requested(served, now))
+            {
+                ++moved;
+                CHECK(entry.target == 0);
+                CHECK(entry.position.served == served);
+                CHECK(entry.position.idle_since == now);
+                // The destination filled between selection and delivery.
+                entry.target = 1;
+                CHECK_FALSE(entry.requested(served + 1, now));
+                CHECK(entry.position.served == served);
+                CHECK(entry.position.idle_since == now);
+            }
+            CHECK(entry.target == 1);
+        }
+        for (auto& entry : quiet)
+        {
+            (void)activity.choose(0, entry, now);
+        }
+    }
+    CHECK(moved == 8);
+}
+
 TEST_CASE("worker activity limits offers by the sustained gap when several senders share a target")
 {
     for (const unsigned quiet : {248U, 232U, 128U})
