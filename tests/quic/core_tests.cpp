@@ -4005,6 +4005,75 @@ TEST_CASE("QUIC copied STREAM payloads preserve both spans across header widths"
     CHECK(c.buffered_send == before);
 }
 
+TEST_CASE("QUIC borrows short ready STREAM slices from an existing immutable extent")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& stream = *out->data;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    const auto before = c.buffered_send;
+    const auto room = c.largest_send_mtu() - core::short_header_budget;
+    const auto first = room - wire::stream_frame::header_size(stream.id, 0, room);
+    const auto second = room - wire::stream_frame::header_size(stream.id, first, room);
+    REQUIRE(first > 791);
+    const auto prefix = pattern(first - 791, 17);
+    constexpr auto suffix = 11U;
+    const auto data = pattern(791 + second + 17 + suffix, 29);
+    auto input = prefix;
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    std::weak_ptr<const std::string> lifetime = body;
+    stream.send_limit = prefix.size() + data.size() - suffix;
+    REQUIRE(core::write_stream(*out, input, pace::as_bytes(*body), true, &body) == stream.send_limit);
+    REQUIRE(packets.pending.size() == 3);
+    REQUIRE(packets.pending.front()->shared_payload);
+    CHECK(packets.pending.front()->data == prefix);
+    REQUIRE(packets.pending.back()->shared_payload);
+    CHECK(packets.pending.back()->data.empty());
+    CHECK(packets.pending.back()->bytes == 17);
+    CHECK_FALSE(packets.pending.back()->fin);
+    // The remaining contiguous bytes and FIN fit in the same unsent frame.
+    const auto sequence = c.frames_queued;
+    stream.send_limit += suffix;
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body).last(suffix), true, &body) == suffix);
+    CHECK(c.frames_queued == sequence);
+    REQUIRE(packets.pending.size() == 3);
+    CHECK(packets.pending.back()->bytes == 17 + suffix);
+    CHECK(packets.pending.back()->fin);
+    CHECK(c.buffered_send == before + prefix.size() + data.size());
+    // The prefix can immediately be reused, even if the final slice is ACKed first.
+    std::ranges::fill(input, std::byte{});
+    body.reset();
+    auto first_frame = packets.pop_pending();
+    auto middle = packets.pop_pending();
+    auto last = packets.pop_pending();
+    buffer expected = prefix;
+    wire::append(expected, data);
+    buffer actual;
+    for (const auto* part : {first_frame.get(), middle.get(), last.get()})
+    {
+        part->append_stream_data(actual);
+    }
+    CHECK(actual == expected);
+    c.settle(last);
+    last.reset();
+    CHECK(stream.fin_acked);
+    CHECK(stream.acknowledged == 0);
+    c.settle(first_frame);
+    first_frame.reset();
+    CHECK(stream.acknowledged == first);
+    CHECK_FALSE(lifetime.expired());
+    c.settle(middle);
+    middle.reset();
+    CHECK(lifetime.expired());
+    CHECK(stream.acknowledged == expected.size());
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("QUIC short final writes reuse a scrubbed frame across lengths and pinned prefixes")
 {
     pair test;

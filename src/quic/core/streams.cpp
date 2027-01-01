@@ -1264,14 +1264,19 @@ void connection_state::send_stream(
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;
     frame->fin = fin;
-    // A private short tail can complete either edge of a contiguous
-    // immutable run, including its FIN. It shares the existing pin.
-    if (backing && (tail.size() >= 1024 || (s.backlog && data.empty() && !tail.empty())))
+    // A preceding frame can leave little space for the first slice. Use the
+    // existing pin even for short ready slices and retain only their framing.
+    // Keep the backlog rules unchanged: take_aligned may join private slices.
+    if (backing && !tail.empty()
+        && (tail.size() >= 1024 || (s.backlog && data.empty()) || s.ready_frames < stream_buffer::ready_limit))
     {
         // Framing may be temporary even when the following bytes are pinned.
         if (!data.empty())
         {
-            frame->data = take_stream_buffer(data.size());
+            // A short slice used to leave a packet-sized spare behind.
+            // Keep the same reserve without copying the file into it.
+            const auto capacity = tail.size() < 1024 ? stream_frame_budget + size : data.size();
+            frame->data = take_stream_buffer(capacity);
             wire::append(frame->data, data);
         }
         frame->shared_stream_id = s.id;
