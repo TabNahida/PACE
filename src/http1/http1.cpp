@@ -26,6 +26,7 @@
 #include "http1/socket_deadline.hpp"
 #include "http1/upgrade.hpp"
 #include "net/gather_write.hpp"
+#include "net/proxy_protocol.hpp"
 #include "net/read_storage.hpp"
 #include "net/socket_ops.hpp"
 #include "net/socket_result.hpp"
@@ -5543,25 +5544,48 @@ task<void> run_session(
                             co_return;
                         }
                     }
-                    else if (count && !session.window.capacity && tcp::read_hint::needs_readiness(stream))
+                    else if (
+                        !session.window.capacity
+                        && (tcp::read_hint::needs_readiness(stream)
+                            || (!count && !pace::detail::proxy_policy::pending(stream)
+                                && !tcp::read_hint::completion(stream)))
+                    )
                     {
-                        // No header reader, TCP child or buffer while idle.
-                        // A spurious wakeup falls through to read_request_head.
+                        // A plain listener can receive a complete first head
+                        // immediately. EAGAIN parks in this frame without
+                        // retaining a child reader or buffer.
                         request_window::release_empty(pending);
                         auto guard = tcp::read_hint::reserve_read(stream);
-                        net::socket_wait ready(stream.context(), stream.native_handle(), false);
-                        if (auto error = co_await socket_deadline::posted(*wait, stream, ready))
+                        bool wait_first = tcp::read_hint::needs_readiness(stream);
+                        for (;;)
                         {
-                            throw std::system_error(error.code(), "TCP read_some");
-                        }
-                        if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
-                        {
-                            size = *n;
-                            if (!size)
+                            if (wait_first)
                             {
-                                session.window.release_consumed();
-                                co_return;
+                                net::socket_wait readable(stream.context(), stream.native_handle(), false);
+                                if (auto error = co_await socket_deadline::posted(*wait, stream, readable))
+                                {
+                                    throw std::system_error(error.code(), "TCP read_some");
+                                }
                             }
+                            else
+                            {
+                                session.cancellation.throw_if_cancelled();
+                            }
+                            if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
+                            {
+                                if (!wait_first)
+                                {
+                                    session.cancellation.throw_if_cancelled();
+                                }
+                                size = *n;
+                                if (!size)
+                                {
+                                    session.window.release_consumed();
+                                    co_return;
+                                }
+                                break;
+                            }
+                            wait_first = true;
                         }
                     }
                     if (size)
