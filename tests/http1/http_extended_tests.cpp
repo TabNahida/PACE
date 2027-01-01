@@ -3391,6 +3391,32 @@ TEST_CASE("HTTP/1 reads a large streaming echo while uploading and stops on an e
     );
 }
 
+TEST_CASE("HTTP/1 field boundaries preserve the first complete separator and the resume offset")
+{
+    using namespace pace::http1::header_scan;
+    for (std::size_t offset = 0; offset < 64; ++offset)
+    {
+        std::string bytes(offset, 'x');
+        bytes.append("\r\n\r\n\r\nNext: ");
+        bytes.append(35, '\r');
+        bytes.append("\n\r\n");
+        for (std::size_t length = offset; length <= offset + 8; ++length)
+        {
+            const auto input = std::string_view(bytes).substr(0, length);
+            CHECK(find_fields_end(input) == input.find("\r\n\r\n"));
+            CHECK(find_crlf(input) == input.find("\r\n"));
+        }
+        for (std::size_t start = 0; start <= bytes.size() + 1; ++start)
+        {
+            CHECK(find_fields_end(bytes, start) == bytes.find("\r\n\r\n", start));
+        }
+        bytes[offset + 1] = '\0';
+        CHECK(find_crlf(bytes) == bytes.find("\r\n"));
+        CHECK(find_fields_end(bytes) == bytes.find("\r\n\r\n"));
+    }
+    CHECK(find_fields_end("\r\n\r\n", std::string_view::npos) == std::string_view::npos);
+}
+
 TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector boundaries")
 {
     using namespace pace::http1::header_scan;

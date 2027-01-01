@@ -760,7 +760,7 @@ task<std::optional<received_head>> read_head(
         {
             *response_started = true;
         }
-        const auto end = input.find("\r\n\r\n", search);
+        const auto end = header_scan::find_fields_end(input, search);
         if (end != std::string_view::npos)
         {
             if (end + 4 > max_header_bytes)
@@ -864,7 +864,7 @@ task<std::string> read_line(Transport& stream, std::string& pending, std::size_t
     std::array<char, 1024> buffer;
     for (;;)
     {
-        const auto end = pending.find("\r\n");
+        const auto end = header_scan::find_crlf(pending);
         if (end != std::string::npos)
         {
             if (end + 2 > maximum)
@@ -1024,7 +1024,7 @@ bool consume_buffered_chunks(request_input& pending, const limits& bounds, std::
     std::size_t total = 0;
     for (std::size_t count = 0; count < bounds.max_chunks; ++count)
     {
-        const auto end = input.find("\r\n");
+        const auto end = header_scan::find_crlf(input);
         if (end == std::string_view::npos || end + 2 > bounds.max_chunk_line_bytes)
         {
             return false;
@@ -2481,7 +2481,7 @@ task<void> read_response(
             throw parse_failure{400};
         }
         const auto head = received->fields();
-        const auto end = head.find("\r\n");
+        const auto end = header_scan::find_crlf(head);
         const auto first = head.substr(0, end);
         if (first.size() < 13 || (first.substr(0, 8) != "HTTP/1.1" && first.substr(0, 8) != "HTTP/1.0")
             || first[8] != ' ' || first[12] != ' ' || !valid_value(first.substr(13)))
@@ -4399,7 +4399,7 @@ struct response_batch
         {
             return received_head{input, size, true};
         }
-        const auto end = bounded.find("\r\n\r\n");
+        const auto end = header_scan::find_fields_end(bounded);
         if (end != std::string_view::npos)
         {
             return received_head{input, end + 4, true};
@@ -5263,7 +5263,7 @@ task<void> run_session(
             // the ordinary path. The same parser consumes either result.
             if (count && !pending.empty())
             {
-                const auto end = pending.find("\r\n\r\n");
+                const auto end = header_scan::find_fields_end(pending);
                 if (end != std::string::npos && end + 4 <= bounds.max_header_bytes)
                 {
                     session.cancellation.throw_if_cancelled();
@@ -5301,7 +5301,7 @@ task<void> run_session(
                         co_return;
                     }
                     const auto bytes = as_string_view(buffer.first(size));
-                    const auto end = bytes.find("\r\n\r\n");
+                    const auto end = header_scan::find_fields_end(bytes);
                     if (end != std::string_view::npos)
                     {
                         head_request = bytes.starts_with("HEAD ");
