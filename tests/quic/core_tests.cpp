@@ -349,7 +349,7 @@ namespace
 // Queues one DATAGRAM frame, as connection_base::send_datagram() does.
 void queue_datagram(core::connection_state& c, std::string_view text)
 {
-    auto frame = std::make_shared<core::transmission>();
+    auto frame = core::item::make();
     frame->unreliable = true;
     wire::datagram_frame{{reinterpret_cast<const std::byte*>(text.data()), text.size()}}.write(frame->data);
     c.enqueue_datagram(std::move(frame));
@@ -4142,6 +4142,59 @@ TEST_CASE("QUIC reclaims cold STREAM buffers without disturbing active or retain
     CHECK(cached() == 0);
 }
 
+TEST_CASE("QUIC packet recovery pins survive bundle replacement and the last stream owner")
+{
+    core::item probe;
+    std::weak_ptr<const std::string> backing;
+    {
+        core::body_slice::pins pins;
+        auto data = std::make_shared<const std::string>(4096, 'q');
+        backing = data;
+        auto frame = core::item::make();
+        frame->bytes = data->size();
+        frame->shared_payload = pins.acquire(data, data->capacity());
+        REQUIRE(frame->shared_payload);
+        core::sent_packet packet{.content = frame};
+        probe = core::item::make();
+        probe->parts.push_back(std::move(frame));
+        REQUIRE(packet.content.use_count() == 2);
+        CHECK(probe->parts.front() == packet.content);
+        // A retransmission is still holding the frame after the original
+        // packet and the connection's body lookup slots have gone away.
+        packet.content.reset();
+        CHECK_FALSE(packet.content);
+        CHECK(packet.content.use_count() == 0);
+        REQUIRE(probe->parts.front().use_count() == 1);
+    }
+
+    REQUIRE_FALSE(backing.expired());
+    SUBCASE("copy a part before dropping the containing probe")
+    {
+        probe = probe->parts.front();
+    }
+    SUBCASE("move a part before dropping the containing probe")
+    {
+        probe = std::move(probe->parts.front());
+    }
+    REQUIRE(probe);
+    REQUIRE(probe.use_count() == 1);
+    REQUIRE(probe->payload_tail().size() == 4096);
+    CHECK(probe->payload_tail().front() == std::byte{'q'});
+    auto retransmission = probe;
+    probe->done = true;
+    probe.reset();
+    CHECK(retransmission->done);
+    CHECK_FALSE(backing.expired());
+    retransmission.reset();
+    CHECK(backing.expired());
+    const auto next = core::item::make();
+    CHECK(next.use_count() == 1);
+    CHECK(next->queued);
+    CHECK_FALSE(next->done);
+    CHECK_FALSE(next->shared_payload);
+    CHECK(next->parts.empty());
+}
+
 TEST_CASE("QUIC recycles private queue storage without retaining unsent STREAM frames")
 {
     using backlog = core::stream_backlog;
@@ -4150,15 +4203,17 @@ TEST_CASE("QUIC recycles private queue storage without retaining unsent STREAM f
     const auto cached = backlog::storage::retained();
     for (std::size_t i = 0; i <= queue->runs.local.size(); ++i)
     {
-        queue->runs.push_back({std::make_shared<core::transmission>(), 1});
+        queue->runs.push_back({core::item::make(), 1});
         ++queue->frames;
     }
     REQUIRE(queue->runs.overflow);
-    std::weak_ptr<core::transmission> first = queue->front();
-    std::weak_ptr<core::transmission> last = queue->runs.back().first;
+    const auto first = queue->front();
+    const auto last = queue->runs.back().first;
+    CHECK(first.use_count() == 2);
+    CHECK(last.use_count() == 2);
     queue.reset();
-    CHECK(first.expired());
-    CHECK(last.expired());
+    CHECK(first.use_count() == 1);
+    CHECK(last.use_count() == 1);
     CHECK(backlog::storage::retained() == cached + 1);
     queue = std::make_unique<backlog>();
     CHECK(backlog::storage::retained() == cached);
@@ -4486,7 +4541,7 @@ TEST_CASE("a QUIC STREAM frame split for a smaller MTU keeps its loss count")
     auto& c = *test.client;
     auto& s = c.spaces[2];
     const auto data = pattern(3000, 5);
-    auto frame = std::make_shared<core::transmission>(
+    auto frame = core::item::make(
         core::transmission{wire::encode(wire::stream_frame{0, 0, data, false}), {}, data.size(), 0, false}
     );
     frame->losses = 5;

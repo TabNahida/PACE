@@ -77,10 +77,10 @@ item connection_state::immediate_probe(const item& probe) const
 {
     // IMMEDIATE_ACK needs no retransmission (Section 5): it travels as an unreliable part of the probe, whose other
     // frames are retransmitted or settled as usual.
-    auto immediate = std::make_shared<transmission>(
+    auto immediate = item::make(
         transmission{.data = wire::encode(wire::immediate_ack_frame{}), .queued = false, .unreliable = true}
     );
-    auto wrapped = std::make_shared<transmission>(transmission{.queued = false});
+    auto wrapped = item::make(transmission{.queued = false});
     probe->append_to(wrapped->data);
     wire::append(wrapped->data, immediate->data);
     if (probe->parts.empty())

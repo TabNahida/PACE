@@ -7,6 +7,7 @@
 #include <cstring>
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 namespace pace::quic::detail
 {
@@ -162,4 +163,118 @@ private:
 // Nodes past the inline stack use the released storage itself as links.
 template <class T>
 using flight_allocator = send_allocator<T, 2048>;
+
+// Only the connection reactor owns these references. Each copy keeps a
+// record alive independently of the queue that first published it. The
+// count belongs to the allocation, so replacing the value cannot reset it.
+template <class T, class Pool = send_allocator<std::remove_const_t<T>>>
+class send_pin
+{
+    struct record
+    {
+        std::size_t references = 1;
+        T value;
+
+        template <class... Args>
+        explicit record(Args&&... args)
+            : value(std::forward<Args>(args)...)
+        {
+        }
+    };
+
+    using storage = std::allocator_traits<Pool>::template rebind_alloc<record>;
+    record* owner_{};
+
+public:
+    send_pin() = default;
+
+    template <class... Args>
+    static send_pin make(Args&&... args)
+    {
+        send_pin result;
+        auto* slot = storage{}.allocate(1);
+        try
+        {
+            result.owner_ = std::construct_at(slot, std::forward<Args>(args)...);
+        }
+        catch (...)
+        {
+            storage{}.deallocate(slot, 1);
+            throw;
+        }
+        return result;
+    }
+
+    send_pin(const send_pin& other) noexcept
+        : owner_(other.owner_)
+    {
+        if (owner_)
+        {
+            ++owner_->references;
+        }
+    }
+
+    send_pin(send_pin&& other) noexcept
+        : owner_(std::exchange(other.owner_, nullptr))
+    {
+    }
+
+    send_pin& operator=(const send_pin& other) noexcept
+    {
+        if (this != &other)
+        {
+            *this = send_pin(other);
+        }
+        return *this;
+    }
+
+    send_pin& operator=(send_pin&& other) noexcept
+    {
+        // Take the new reference first. It can be inside the old bundle.
+        send_pin moved(std::move(other));
+        std::swap(owner_, moved.owner_);
+        return *this;
+    }
+
+    ~send_pin()
+    {
+        if (owner_ && !--owner_->references)
+        {
+            std::destroy_at(owner_);
+            storage{}.deallocate(owner_, 1);
+        }
+    }
+
+    void reset() noexcept
+    {
+        *this = send_pin{};
+    }
+
+    T* get() const noexcept
+    {
+        return owner_ ? &owner_->value : nullptr;
+    }
+
+    T* operator->() const noexcept
+    {
+        return get();
+    }
+
+    T& operator*() const noexcept
+    {
+        return owner_->value;
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return owner_ != nullptr;
+    }
+
+    std::size_t use_count() const noexcept
+    {
+        return owner_ ? owner_->references : 0;
+    }
+
+    bool operator==(const send_pin&) const noexcept = default;
+};
 } // namespace pace::quic::detail

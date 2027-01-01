@@ -86,7 +86,7 @@ void connection_state::fit_initial_frame(packet_space& s, const item& content)
 
     auto first = wire::encode(wire::crypto_frame{offset, data.first(length)});
     auto rest = wire::encode(wire::crypto_frame{offset + length, data.subspan(length)});
-    auto part = std::make_shared<transmission>(transmission{.data = std::move(rest)});
+    auto part = item::make(transmission{.data = std::move(rest)});
     part->losses = content->losses;
     part->first_loss = content->first_loss;
     s.pending.insert(std::next(s.pending.begin()), std::move(part));

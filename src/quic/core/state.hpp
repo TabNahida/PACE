@@ -111,50 +111,7 @@ struct packet_route;
 // A pacing turn, its port queue and the writer run on one reactor.
 // The backend borrows only bytes and addresses. Each slot can pin
 // the route independently, including across partial sends and suspension.
-class route_pin
-{
-    packet_route* value_{};
-
-public:
-    route_pin() = default;
-    route_pin(const route_pin& other) noexcept;
-
-    route_pin(route_pin&& other) noexcept
-        : value_(std::exchange(other.value_, nullptr))
-    {
-    }
-
-    ~route_pin();
-
-    route_pin& operator=(const route_pin& other) noexcept
-    {
-        return *this = route_pin(other);
-    }
-
-    route_pin& operator=(route_pin&& other) noexcept
-    {
-        route_pin moved(std::move(other));
-        std::swap(value_, moved.value_);
-        return *this;
-    }
-
-    template <class... Args>
-    static route_pin make(Args&&... args);
-
-    const packet_route* operator->() const noexcept
-    {
-        return value_;
-    }
-
-    explicit operator bool() const noexcept
-    {
-        return value_ != nullptr;
-    }
-
-    std::size_t use_count() const noexcept;
-
-    bool operator==(const route_pin&) const noexcept = default;
-};
+using route_pin = send_pin<const packet_route>;
 
 // One flush uses a single eligibility time. Only reuse the arithmetic:
 // the controller is read after every send and the exact charge remains
@@ -317,7 +274,11 @@ struct receive_window
 };
 
 struct transmission;
-using item = std::shared_ptr<transmission>;
+
+// One connection reactor owns the ready queue, recovery, probes and
+// frame bundles. The socket writer gets sealed bytes and packet numbers,
+// never a frame. Application buffers keep their independent shared owner.
+using item = send_pin<transmission, flight_allocator<transmission>>;
 
 // A private queue never enters recovery. A run represents consecutive
 // full frames from the same immutable write, with a common payload size.
@@ -551,7 +512,7 @@ struct transmission
     std::uint64_t order{};
     // A bundle carries several queued frames in one packet. Its parts are acknowledged and
     // retransmitted individually. Only a rebuilt PTO probe materializes the concatenation.
-    std::vector<std::shared_ptr<transmission>> parts{};
+    std::vector<item> parts{};
     // When this frame was first declared lost: each time the peer acknowledged later packets but no copy of it
     // (connection_state::retransmitted). Parts split from it keep this and `losses`.
     stamp first_loss{};
@@ -1181,11 +1142,6 @@ struct send_slice
 // across suspension. Each packet independently keeps the snapshot alive.
 struct packet_route
 {
-private:
-    friend class route_pin;
-    std::size_t references_ = 1;
-
-public:
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
     std::weak_ptr<connection_state> connection;
@@ -1232,46 +1188,6 @@ public:
                && source->ecn == from->ecn && source->segment_size == from->segment_size;
     }
 };
-
-template <class... Args>
-route_pin route_pin::make(Args&&... args)
-{
-    route_pin pin;
-    auto* slot = send_allocator<packet_route>{}.allocate(1);
-    try
-    {
-        pin.value_ = std::construct_at(slot, std::forward<Args>(args)...);
-    }
-    catch (...)
-    {
-        send_allocator<packet_route>{}.deallocate(slot, 1);
-        throw;
-    }
-    return pin;
-}
-
-inline route_pin::route_pin(const route_pin& other) noexcept
-    : value_(other.value_)
-{
-    if (value_)
-    {
-        ++value_->references_;
-    }
-}
-
-inline std::size_t route_pin::use_count() const noexcept
-{
-    return value_ ? value_->references_ : 0;
-}
-
-inline route_pin::~route_pin()
-{
-    if (value_ && !--value_->references_)
-    {
-        std::destroy_at(value_);
-        send_allocator<packet_route>{}.deallocate(value_, 1);
-    }
-}
 
 struct outgoing_packet
 {

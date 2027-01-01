@@ -2036,7 +2036,7 @@ struct paced_test_connection
 
     quic::detail::item pending(kind level, std::size_t size, std::uint8_t type = 1)
     {
-        auto data = std::make_shared<quic::detail::transmission>();
+        auto data = quic::detail::item::make();
         data->data.resize(size);
         data->data.front() = std::byte{type};
         state->space(level).pending.push_back(data);
@@ -2156,7 +2156,7 @@ TEST_CASE("QUIC recovery accounts for injected packets wider than a UDP length f
     pacing_turn turn{.time = c.now()};
     for (const auto bytes : {70000U, 1200U})
     {
-        auto frame = std::make_shared<transmission>();
+        auto frame = item::make();
         frame->data.assign(bytes, std::byte{1});
         REQUIRE(c.send_packet<false>(kind::application, frame->data, frame, nullptr, {}, packet_probe::none, &turn));
     }
@@ -2270,7 +2270,7 @@ TEST_CASE("a paced QUIC run pins exactly its slab and header context across part
             {
                 tx.emplace(wire::protection::initial(c.version, other, false, pace::crypto::direction::encrypt));
             }
-            auto frame = std::make_shared<transmission>();
+            auto frame = item::make();
             frame->data.assign(1400, static_cast<std::byte>(i));
             REQUIRE(
                 c.send_packet<false>(kind::application, frame->data, frame, nullptr, {}, packet_probe::none, &turn)
@@ -3416,7 +3416,7 @@ TEST_CASE("QUIC repairs the earliest gap first across a batch of packet losses")
     auto& c = *test.state;
     auto& s = c.space(kind::application);
     const auto now = c.now();
-    const auto sent = [] { return std::make_shared<transmission>(transmission{.queued = false}); };
+    const auto sent = [] { return item::make(transmission{.queued = false}); };
     const auto first = sent(), second = sent(), third = sent(), done = sent(), datagram = sent();
     done->done = true;
     datagram->unreliable = true;
@@ -3424,7 +3424,7 @@ TEST_CASE("QUIC repairs the earliest gap first across a batch of packet losses")
     bundle->parts = {first, done, second};
     const auto probe = sent();
     probe->parts = {second, third};
-    const auto fresh = std::make_shared<transmission>();
+    const auto fresh = item::make();
     s.pending.push_back(fresh);
     for (const auto& content : {bundle, datagram, probe})
     {
@@ -3454,7 +3454,7 @@ TEST_CASE("QUIC packet threshold excludes local packet number gaps")
     auto& c = *test.state;
     auto& s = c.space(kind::application);
     const auto now = clock::now();
-    auto frame = std::make_shared<transmission>();
+    auto frame = item::make();
     s.sent[0] = {.content = frame, .time = now, .size = 1200};
     s.next = 4;
     s.skip(1);
@@ -3510,7 +3510,7 @@ TEST_CASE("QUIC schedules loss detection when a second binding's ACK precedes ha
             REQUIRE(s.awaiting_send == std::vector<std::uint64_t>{0});
             s.sent.at(0).time -= 1s;
             const path_view route{test.owner->preferred_port, c.peer};
-            const auto second = std::make_shared<transmission>(transmission{.data = control({1})});
+            const auto second = item::make(transmission{.data = control({1})});
             REQUIRE(c.send_packet<false>(kind::application, second->data, second, &route, c.destination));
             while (route.socket->writing)
             {
@@ -3546,8 +3546,8 @@ TEST_CASE("QUIC bounds skipped packet ranges while settling outstanding sends")
     paced_test_connection test(io);
     auto& c = *test.state;
     auto& s = c.space(kind::application);
-    auto sent = std::make_shared<transmission>();
-    auto filtered = std::make_shared<transmission>();
+    auto sent = item::make();
+    auto filtered = item::make();
     const auto now = clock::now();
     s.sent[0] = {.content = sent, .time = now};
     s.sent[1] = {.content = filtered, .time = now, .filtered = true};
@@ -3593,7 +3593,7 @@ TEST_CASE("QUIC exposes one fresh RTT per ACK and none when the largest packet w
     s.next = 10;
     for (std::uint64_t number = 0; number < s.next; ++number)
     {
-        s.sent[number] = {.content = std::make_shared<transmission>(), .time = sent, .size = 100};
+        s.sent[number] = {.content = item::make(), .time = sent, .size = 100};
         c.flight += 100;
     }
     c.ack<false>(kind::application, wire::ack_frame{.ranges = {{9, 9}, {0, 7}}}, true);
@@ -3622,8 +3622,8 @@ TEST_CASE("QUIC ignores ECN feedback spanning pruned packet-number gaps")
         s.skip(number);
     }
     REQUIRE(s.skipped_floor == 2);
-    const auto old_send = std::make_shared<transmission>();
-    const auto new_send = std::make_shared<transmission>();
+    const auto old_send = item::make();
+    const auto new_send = item::make();
     const auto now = clock::now();
     s.sent[0] = {.content = old_send, .time = now};
     s.sent[s.next - 1] = {.content = new_send, .time = now};
@@ -3718,7 +3718,7 @@ TEST_CASE("QUIC settles an ACK range once around a write that completes later")
     std::array<item, 4> frames;
     for (auto& frame : frames)
     {
-        frame = std::make_shared<transmission>();
+        frame = item::make();
         s.sent[s.next++] = {
             .content = frame,
             .time = now,
@@ -4844,7 +4844,7 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     s.next = 1;
     path.recovery.flight = 30;
     s.last_sent = clock::now() - 20s;
-    s.sent[0] = {.content = std::make_shared<transmission>(), .time = s.last_sent, .size = 30};
+    s.sent[0] = {.content = item::make(), .time = s.last_sent, .size = 30};
     for (unsigned admitted = 0; admitted < 3; ++admitted)
     {
         fill_packets(test.owner->port->packets);
@@ -5617,7 +5617,7 @@ TEST_CASE("QUIC rechecks congestion after waiting to submit a UDP datagram")
             REQUIRE(c.primary_port()->packets.empty()); // The writer is waiting inside UDP.
             REQUIRE(c.primary_port()->writing);
             test.controller().window = 0;
-            auto ping = std::make_shared<transmission>(transmission{.data = control({1}), .queued = false});
+            auto ping = item::make(transmission{.data = control({1}), .queued = false});
             REQUIRE(c.send_packet<false>(kind::application, ping->data, ping, nullptr, {}, packet_probe::pto));
             REQUIRE(c.send_packet<false>(kind::application, control({2, 0, 0, 0, 0})));
             pace::udp::send_test_access::release(shared);
@@ -6216,7 +6216,7 @@ TEST_CASE("Initial PING and duplicate ClientHello can recover consecutive losses
     connection_state c(owner);
     c.key(kind::initial).fragments.next = 1;
     auto& initial = c.space(kind::initial);
-    auto hello = std::make_shared<transmission>();
+    auto hello = item::make();
     hello->data = pace::test::bytes_of(6);
     hello->queued = false;
     hello->latest_packet = 0;
@@ -6250,7 +6250,7 @@ TEST_CASE("application PTO selects outstanding STREAM data by its latest packet"
     packet_space packets;
     auto add = [&](std::uint64_t pn, std::uint8_t frame, std::size_t bytes)
     {
-        auto content = std::make_shared<transmission>();
+        auto content = item::make();
         content->data = pace::test::bytes_of(frame);
         content->bytes = bytes;
         content->latest_packet = pn;

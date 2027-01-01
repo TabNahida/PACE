@@ -195,7 +195,7 @@ std::size_t connection_state::send_probe(path_view route, bytes frame, bool resp
     item charged;
     if (response && (!validation || (route.path_id && validation->validated)))
     {
-        charged = std::make_shared<transmission>(transmission{.queued = false, .unreliable = true});
+        charged = item::make(transmission{.queued = false, .unreliable = true});
     }
     const bool sent =
         log ? send_packet<true>(kind::application, payload, charged, &route, cid, packet_probe::validation)

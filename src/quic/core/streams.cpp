@@ -1086,7 +1086,7 @@ item stream_backlog::take()
 
     // Materialize one independent recovery record per ready slot. The run
     // never aliases a transmitted record, even across loss and PTO.
-    auto frame = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+    auto frame = item::make();
     frame->stream = next->stream;
     frame->bytes = next->bytes;
     frame->offset = next->offset;
@@ -1116,7 +1116,7 @@ void stream_backlog::consume_prefix(std::size_t length)
     {
         // Every shifted start lies between two original starts with the
         // same varint width. Only the last slice can cross a boundary.
-        auto body = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+        auto body = item::make();
         body->stream = next->stream;
         body->bytes = stride;
         body->offset = next->offset + length;
@@ -1153,7 +1153,7 @@ item stream_backlog::take_aligned(std::size_t room)
         {
             return take();
         }
-        auto prefix = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+        auto prefix = item::make();
         prefix->stream = first.stream;
         prefix->bytes = capacity;
         prefix->offset = first.offset;
@@ -1259,7 +1259,7 @@ void connection_state::send_stream(
     }
     // STREAM frames need no owner outside the queue. Publish the complete
     // frame, including its backing, before a deferred flush can see it.
-    auto frame = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+    auto frame = item::make();
     frame->stream = stream->observe();
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;
@@ -1364,8 +1364,7 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
         const auto offset = frame.offset + begin;
         const bool fin = frame.fin && end == frame.data.size();
         auto payload = stream_payload(frame.stream_id, offset, frame.data.subspan(begin, length), fin);
-        auto part =
-            std::make_shared<transmission>(transmission{std::move(payload), original->stream, length, offset, fin});
+        auto part = item::make(transmission{std::move(payload), original->stream, length, offset, fin});
         // The last fragment releases the original ready slot.
         part->scheduled = std::exchange(original->scheduled, false);
         part->order = original->order;

@@ -367,7 +367,7 @@ buffer packet_space::ack_frame(
 item connection_state::enqueue(kind level, buffer data)
 {
     // Control frames such as NEW_CONNECTION_ID can have an external owner.
-    auto content = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+    auto content = item::make();
     content->data = std::move(data);
     content->order = frames_queued++;
     space(level).pending.push_back(content);
@@ -644,7 +644,7 @@ item probe_payload(const item& content)
 {
     if (!can_retransmit(content) || content->parts.empty())
     {
-        return can_retransmit(content) ? content : nullptr;
+        return can_retransmit(content) ? content : item{};
     }
     item probe;
     for (const auto& part : content->parts)
@@ -653,7 +653,7 @@ item probe_payload(const item& content)
         {
             if (!probe)
             {
-                probe = std::make_shared<transmission>();
+                probe = item::make();
                 probe->queued = false;
             }
             frame->append_to(probe->data);
@@ -665,7 +665,7 @@ item probe_payload(const item& content)
 
 item pto_ping()
 {
-    return std::make_shared<transmission>(transmission{.data = wire::encode(wire::ping_frame{}), .queued = false});
+    return item::make(transmission{.data = wire::encode(wire::ping_frame{}), .queued = false});
 }
 } // namespace
 
@@ -712,7 +712,7 @@ void connection_state::select_pto(kind level, std::uint32_t id, bool ping_only)
             add(other, crypto);
         }
     }
-    const auto stream = level == kind::application ? s.outstanding_payload(level) : nullptr;
+    const auto stream = level == kind::application ? s.outstanding_payload(level) : item{};
     if (stream)
     {
         add(level, stream);
@@ -1641,7 +1641,7 @@ std::pair<item, std::size_t> connection_state::bundle(
     }
     // Skipped slots are still retired in wire order. Size the ownership
     // list for the live frames only, including across abandoned streams.
-    auto combined = std::allocate_shared<transmission>(flight_allocator<transmission>{});
+    auto combined = item::make();
     combined->parts.reserve(ready);
     if (ready_bytes && *ready_bytes)
     {
