@@ -462,7 +462,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                         {
                             if (shared)
                             {
-                                detail::idle_file_headers::local().put(reply.headers);
+                                detail::idle_file_headers::local().put(reply);
                             }
                             return;
                         }

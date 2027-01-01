@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/http/header_map.hpp>
+#include <pace/http/types.hpp>
 #include <pace/runtime/resource_profile.hpp>
 #include "http/request_cache.hpp"
 #include "runtime/idle_cache.hpp"
@@ -89,7 +90,9 @@ struct header_storage
 struct idle_file_headers final : pace::detail::idle_cache
 {
     static constexpr std::size_t bytes = 2048;
+    static constexpr std::size_t type_limit = 128;
     std::vector<header_field> spare;
+    std::string spare_type;
 
     idle_file_headers() noexcept
         : idle_cache(trim)
@@ -102,28 +105,48 @@ struct idle_file_headers final : pace::detail::idle_cache
         return pool;
     }
 
-    void copy(header_map& destination, const header_map& metadata)
+    void copy(response& destination, const response& snapshot)
     {
+        auto& type = destination.content_type;
+        const auto& original = snapshot.content_type;
+        const auto& metadata = snapshot.headers;
+        // Representation negotiation may replace a long fallback type with
+        // a short one. Reuse its capacity only for an independent owner.
+        if (original.size() > type.capacity() && original.size() <= spare_type.capacity())
+        {
+            type.swap(spare_type);
+        }
+        type.assign(original);
         // Move out first so allocation failure cannot leave a partial
         // response registered as spare capacity.
         auto storage = std::move(spare);
         storage.reserve(std::max<std::size_t>(8, metadata.size()));
         storage.assign(metadata.begin(), metadata.end());
-        header_storage::take(destination, storage);
+        header_storage::take(destination.headers, storage);
     }
 
-    void put(header_map& fields) noexcept
+    void put(response& message) noexcept
     {
-        if (!spare.capacity() && header_storage::recycle(fields, spare, bytes))
+        auto& type = message.content_type;
+        const bool keep = type.capacity() > spare_type.capacity() && type.capacity() <= type_limit;
+        const auto budget = bytes - (keep ? type : spare_type).capacity();
+        if (spare.capacity() || !header_storage::recycle(message.headers, spare, budget))
         {
-            header_storage::clear_fields(spare);
-            watch();
+            return;
         }
+        if (keep)
+        {
+            type.clear();
+            spare_type.swap(type);
+        }
+        header_storage::clear_fields(spare);
+        watch();
     }
 
     static bool trim(idle_cache& entry) noexcept
     {
         auto& pool = static_cast<idle_file_headers&>(entry);
+        std::string().swap(pool.spare_type);
         std::vector<header_field>().swap(pool.spare);
         return false;
     }

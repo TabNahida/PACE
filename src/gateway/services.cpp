@@ -1423,14 +1423,15 @@ struct static_files::implementation
             [this](auto&& owner, std::chrono::seconds)
             {
                 const auto& value = *owner;
-                response copy{.body = {}, .content_type = value.content_type};
+                response copy{.body = {}, .content_type = {}};
                 if (options.share_cached_body && !value.body.empty())
                 {
-                    http::detail::idle_file_headers::local().copy(copy.headers, value.headers);
+                    http::detail::idle_file_headers::local().copy(copy, value);
                     copy.shared_body =
                         std::shared_ptr<const std::string>(std::forward<decltype(owner)>(owner), &value.body);
                     return copy;
                 }
+                copy.content_type = value.content_type;
                 copy.headers = value.headers;
                 http::response_body_buffer::acquire(copy.body, value.body.size());
                 copy.body.assign(value.body);

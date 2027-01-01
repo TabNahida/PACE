@@ -5446,7 +5446,7 @@ struct server_session
                 recycle_request_head(incoming.message);
                 if (!outgoing.headers.empty())
                 {
-                    http::detail::idle_file_headers::local().put(outgoing.headers);
+                    http::detail::idle_file_headers::local().put(outgoing);
                 }
             }
             transferable = keep_alive;

@@ -159,46 +159,62 @@ using replaying_server = basic_server<true>;
 
 TEST_CASE("shared response metadata recycling isolates edits, retained responses and idle workers")
 {
-    using pace::http::header_map;
+    using pace::http::response;
     pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
     pace::http::detail::idle_file_headers pool;
-    const header_map metadata{{"ETag", std::string(72, 'e')}, {"Accept-Ranges", "bytes"}};
-    header_map first;
+    const response metadata{
+        .content_type = std::string(72, 't'),
+        .headers = {{"ETag", std::string(72, 'e')}, {"Accept-Ranges", "bytes"}},
+    };
+    response first{.content_type = {}};
     pool.copy(first, metadata);
-    first.push_back({"Content-Encoding", "br"});
-    first.push_back({"Vary", "Accept-Encoding"});
-    const auto* original = first.begin();
+    first.headers.push_back({"Content-Encoding", "br"});
+    first.headers.push_back({"Vary", "Accept-Encoding"});
+    const auto* original = first.headers.begin();
+    const auto* type = first.content_type.data();
     const auto saved = first;
-    first[0].value = "edited";
+    first.headers[0].value = "edited";
+    first.content_type[0] = 'x';
     pool.put(first);
-    CHECK(first.empty());
+    CHECK(first.headers.empty());
+    CHECK(pool.spare_type.empty());
     REQUIRE(pool.spare.size() == 4);
     for (const auto& field : pool.spare)
     {
         CHECK(field.name.empty());
         CHECK(field.value.empty());
     }
-    header_map next;
+    response next{.content_type = {}};
     pool.copy(next, metadata);
-    CHECK(next.begin() == original);
-    CHECK(next.size() == 2);
-    CHECK(next.get("etag") == std::string(72, 'e'));
-    CHECK(next.get("vary").empty());
-    CHECK(saved.get("content-encoding") == "br");
-    header_map concurrent;
+    CHECK(next.content_type.data() == type);
+    CHECK(next.content_type == metadata.content_type);
+    CHECK(next.headers.begin() == original);
+    CHECK(next.headers.size() == 2);
+    CHECK(next.headers.get("etag") == std::string(72, 'e'));
+    CHECK(next.headers.get("vary").empty());
+    CHECK(saved.headers.get("content-encoding") == "br");
+    response concurrent{.content_type = {}};
     pool.copy(concurrent, metadata);
-    CHECK(concurrent.begin() != original);
-    concurrent[0].never_index = true;
+    CHECK(concurrent.content_type.data() != type);
+    CHECK(concurrent.headers.begin() != original);
+    concurrent.headers[0].never_index = true;
     pool.put(concurrent);
-    CHECK(concurrent.size() == 2);
-    concurrent[0] = {"big", std::string(4096, 'b')};
+    CHECK(concurrent.headers.size() == 2);
+    CHECK(concurrent.content_type == metadata.content_type);
+    concurrent.headers[0] = {"big", std::string(4096, 'b')};
     pool.put(concurrent);
-    CHECK(concurrent.size() == 2);
+    CHECK(concurrent.headers.size() == 2);
+    CHECK(concurrent.content_type == metadata.content_type);
     pool.put(next);
     CHECK(worker.poll_timeout(-1) == -1);
     CHECK(pool.spare.capacity() == 0);
-    CHECK(saved.get("etag") == std::string(72, 'e'));
-    CHECK(concurrent.get("big").size() == 4096);
+    CHECK(pool.spare_type.capacity() == std::string().capacity());
+    CHECK(saved.headers.get("etag") == std::string(72, 'e'));
+    CHECK(concurrent.headers.get("big").size() == 4096);
+    next = metadata;
+    next.content_type.assign(4096, 'm');
+    pool.put(next);
+    CHECK(pool.spare_type.capacity() == std::string().capacity());
 }
 
 TEST_CASE("multiplexed target buffers are empty on release, bounded and retired on idle workers")
