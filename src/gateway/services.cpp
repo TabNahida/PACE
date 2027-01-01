@@ -509,6 +509,29 @@ struct response_cache::implementation
         const file_hint* previous = nullptr;
         std::uint8_t consecutive = 0;
 
+        // Alternating files can collide on every lookup. Probe a few nearby
+        // weak hints before falling back to the shared shard. The caller
+        // still checks the full key, expiry, generation and file metadata.
+        file_hint& select_hint(std::string_view name, clock_type::time_point now)
+        {
+            const auto first = string_hash{}(name) % hints.size();
+            auto index = first;
+            const auto limit = std::min<std::size_t>(4, hints.size());
+            for (std::size_t i = 0; i < limit; ++i)
+            {
+                auto& candidate = hints[index];
+                if (candidate.generation == UINT64_MAX || now >= candidate.expiry || candidate.key == name)
+                {
+                    return candidate;
+                }
+                if (++index == hints.size())
+                {
+                    index = 0;
+                }
+            }
+            return hints[first];
+        }
+
         explicit reader(std::shared_ptr<implementation> p)
             : owner(std::move(p))
         {
@@ -659,7 +682,7 @@ struct response_cache::implementation
         const bool remember = shared_file && key.size() <= reader::max_hint_key && self->options.max_entries > 1;
         if (remember && !local->hints.empty())
         {
-            hint = &local->hints[string_hash{}(key) % local->hints.size()];
+            hint = &local->select_hint(key, now);
             if (hint->generation != UINT64_MAX && now < hint->expiry && hint->key == key
                 && hint->source->generation.load(std::memory_order_acquire) == hint->generation)
             {
@@ -706,7 +729,7 @@ struct response_cache::implementation
         if (rotating)
         {
             local->hints.resize(std::min<std::size_t>(self->options.max_entries, reader::hint_slots));
-            hint = &local->hints[string_hash{}(key) % local->hints.size()];
+            hint = &local->select_hint(key, now);
         }
         if (hint)
         {

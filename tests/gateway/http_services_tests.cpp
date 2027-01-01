@@ -10,10 +10,12 @@
 #include "http1/forwarded_head.hpp"
 #include "support/pace_test.hpp"
 
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <thread>
 
 #ifdef _WIN32
@@ -1319,6 +1321,61 @@ TEST_CASE("rotating shared file hits respect TTL, clear and outstanding replies"
             dir.write("b", "after expiry");
             co_await pace::sleep_for(1100ms);
             require(files.serve(b).body_view() == "after expiry", "file hint extended TTL");
+        }
+    );
+}
+
+TEST_CASE("colliding static file hints never revive an invalidated reply")
+{
+    // Find five keys with one initial hint slot regardless of the platform's
+    // string hash. This also exercises replacement when all four probes fill.
+    constexpr std::size_t slots = 8;
+    std::array<std::vector<std::string>, slots> buckets;
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i <= 4 * slots; ++i)
+    {
+        const auto name = "asset-" + std::to_string(i);
+        auto& bucket = buckets[std::hash<std::string_view>{}(name) % slots];
+        bucket.push_back(name);
+        if (bucket.size() == 5)
+        {
+            names = std::move(bucket);
+            break;
+        }
+    }
+    REQUIRE(names.size() == 5);
+    directory dir;
+    g::static_files_options options;
+    options.cache = {.max_bytes = 65536, .max_entries = slots, .ttl = 30s, .shards = 1};
+    options.share_cached_body = true;
+    g::static_files files("/", dir.path, options);
+    for (const auto& name : names)
+    {
+        dir.write(name, name);
+        REQUIRE(files.serve(request("/" + name)).body_view() == name);
+    }
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            const auto read_all = [&]
+            {
+                for (const auto& name : names)
+                {
+                    const auto reply = files.serve(request("/" + name));
+                    require(reply.shared_body && reply.body_view() == name, "colliding hint returned a neighbor");
+                }
+            };
+            read_all();
+            read_all();
+            const auto path = "/" + names[2];
+            const auto held = files.serve(request(path));
+            dir.write(names[2], "replacement");
+            require(files.invalidate(path), "missing cached file");
+            require(files.serve(request(path)).body_view() == "replacement", "invalidated hint survived");
+            require(files.serve(request(path)).body_view() == "replacement", "replacement was not cached");
+            require(held.shared_body && held.body_view() == names[2], "old reply changed");
+            require(files.cache_statistics().hits == 12, "one hit must count once");
+            co_return;
         }
     );
 }
