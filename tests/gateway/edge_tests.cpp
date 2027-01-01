@@ -518,6 +518,45 @@ TEST_CASE("a complete prefetched HTTP/1 head respects the absolute first-head de
     );
 }
 
+TEST_CASE("gateway probing preserves a partial HTTP preface after a trusted PROXY header")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            const tcp::listen_options options{.proxy_protocol = tcp::proxy_protocol_options{{"127.0.0.1"}, 2s, 128}};
+            tcp::listener listener(io, {"127.0.0.1", 0}, options);
+            h::router routes;
+            routes.post(
+                "/",
+                [](h::request req)
+                {
+                    const auto& transport = req.connection;
+                    require(transport && transport->proxy_header && transport->peer, "missing PROXY metadata");
+                    require(transport->peer->address == "192.0.2.1" && transport->peer->port == 12345, "wrong peer");
+                    return h::text(std::move(req.body));
+                }
+            );
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(g::serve_gateway(listener, routes));
+                    auto client = co_await tcp::connect(listener.local_endpoint());
+                    co_await pace::write(client, "PROXY TCP4 192.0.2.1 198.51.100.1 12345 80\r\nP");
+                    co_await io.sleep_for(1ms);
+                    co_await pace::write(
+                        client,
+                        "OST / HTTP/1.1\r\nHost: local\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    );
+                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "lost POST prefix");
+                    require(as_string_view(co_await client.read_exact(2)) == "ok", "lost body");
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTTP/2 frames following the preface")
 {
     pace::run(

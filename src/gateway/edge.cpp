@@ -9,6 +9,7 @@
 #include "net/proxy_protocol.hpp"
 #include "net/read_storage.hpp"
 #include "net/socket_address.hpp"
+#include "runtime/socket_io.hpp"
 
 #ifdef PACE_HAS_HTTP2
 #include "http2/serve.hpp"
@@ -261,8 +262,21 @@ struct gateway_dispatch
         return count;
     }
 
-    // Keep the completion operation out of idle readiness connections.
-    template <bool posted>
+    enum class probe_mode
+    {
+        readiness,
+        stream,
+        posted
+    };
+
+    static bool needs_stream_read(const tcp::stream& stream) noexcept
+    {
+        return pace::detail::proxy_policy::pending(stream) || tcp::read_hint::completion(stream);
+    }
+
+    // A readiness socket without a pending PROXY header never needs a posted
+    // operation or child read. Keep both out of its frame while it waits.
+    template <probe_mode mode>
     static task<net::edge_protocol> probe_protocol(
         tcp::stream& stream,
         std::string& prefix,
@@ -274,13 +288,14 @@ struct gateway_dispatch
         http1::socket_deadline probe(stream.context(), parent, shared);
         for (;;)
         {
-            if (posted || pace::detail::proxy_policy::pending(stream) || tcp::read_hint::completion(stream))
+            // A stream probe may switch to readiness after consuming its PROXY header.
+            if (mode == probe_mode::posted || (mode == probe_mode::stream && needs_stream_read(stream)))
             {
                 const auto offset = prefix.size();
                 prefix.resize(probe_size);
                 const auto space = as_writable_bytes(std::span(prefix).subspan(offset));
                 std::size_t count = 0;
-                if constexpr (posted)
+                if constexpr (mode == probe_mode::posted)
                 {
                     socket_io_result result;
                     {
@@ -326,7 +341,7 @@ struct gateway_dispatch
                 {
                     if (wait)
                     {
-                        net::socket_wait ready(stream.context(), stream.native_handle(), false);
+                        socket_completion_access::watched_read ready(stream.context(), stream.native_handle());
                         if (const auto error = co_await http1::socket_deadline::posted(probe, stream, ready, expires))
                         {
                             throw std::system_error(error.code(), "TCP read_some");
@@ -365,10 +380,14 @@ struct gateway_dispatch
 #if defined(__linux__)
         if (tcp::read_hint::completion(stream))
         {
-            return probe_protocol<true>(stream, prefix, expires, shared);
+            return probe_protocol<probe_mode::posted>(stream, prefix, expires, shared);
         }
 #endif
-        return probe_protocol<false>(stream, prefix, expires, shared);
+        if (needs_stream_read(stream))
+        {
+            return probe_protocol<probe_mode::stream>(stream, prefix, expires, shared);
+        }
+        return probe_protocol<probe_mode::readiness>(stream, prefix, expires, shared);
     }
 
     // A single protocol task is all the dispatcher should retain. Inlining
