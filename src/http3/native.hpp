@@ -426,6 +426,13 @@ struct engine_state
 
     using schedule = stream_map<schedule_key, wire_stream*>;
     schedule sendable{schedule::allocator_type{scheduler_nodes}};
+    // The application normally submits one urgency class in stream-ID order.
+    // Its eligible streams are already ordered in streams. Reuse the stable
+    // rows and their scheduled flags instead of allocating a tree node per reply.
+    using ready_row = stream_table<wire_stream>::iterator;
+    ready_row first_ready{};
+    stream_id highest_ready{}; // An upper bound until the run drains.
+    std::size_t in_order{};
     std::map<stream_id, http::priority_parameters> priorities;
     std::array<stream_id, 3> local{-1, -1, -1}, peer{-1, -1, -1};
     std::string control_output, encoder_output, decoder_output;
@@ -515,11 +522,94 @@ struct engine_state
         got_settings = true;
     }
 
+    [[nodiscard]] std::size_t queued() const noexcept
+    {
+        return in_order + sendable.size();
+    }
+
+    [[nodiscard]] wire_stream* front_stream(stream_id id) const noexcept
+    {
+        if (in_order)
+        {
+            return first_ready->first == id ? &first_ready->second : nullptr;
+        }
+        return !sendable.empty() && sendable.begin()->first.id == id ? sendable.begin()->second : nullptr;
+    }
+
+    // Only used when at least one more scheduled row follows.
+    static ready_row next_ready(ready_row it)
+    {
+        do
+        {
+            ++it;
+        } while (!it->second.input.scheduled);
+        return it;
+    }
+
+    bool include_ready(stream_id id, const wire_stream& stream)
+    {
+        const auto priority = stream.input.priority;
+        if (id < 0 || priority.incremental)
+        {
+            return false;
+        }
+        if (!in_order)
+        {
+            first_ready = streams.find(id);
+            highest_ready = id;
+        }
+        else
+        {
+            // Bound the work even if a peer fills a gap with idle streams.
+            constexpr auto span = stream_id{128} * 4;
+            const auto highest = std::max(id, highest_ready);
+            if (priority.urgency != first_ready->second.input.priority.urgency
+                || highest - std::min(id, first_ready->first) >= span)
+            {
+                return false;
+            }
+            if (id < first_ready->first)
+            {
+                first_ready = streams.find(id);
+            }
+            highest_ready = highest;
+        }
+        ++in_order;
+        return true;
+    }
+
+    // A different class, a live priority update or a sparse range needs
+    // the general ordering. Leave the run intact until every node exists.
+    void index_ready()
+    {
+        if (!in_order)
+        {
+            return;
+        }
+        schedule pending{schedule::allocator_type{scheduler_nodes}};
+        auto it = first_ready;
+        for (auto left = in_order; left; --left)
+        {
+            auto& [id, stream] = *it;
+            pending.emplace_hint(pending.end(), schedule_key{id, stream.input.priority}, &stream);
+            if (left > 1)
+            {
+                it = next_ready(it);
+            }
+        }
+        sendable.swap(pending);
+        in_order = 0;
+    }
+
     void schedule_output(stream_id id, wire_stream& stream)
     {
         if (!stream.input.scheduled)
         {
-            sendable.emplace_hint(sendable.end(), schedule_key{id, stream.input.priority}, &stream);
+            if (!sendable.empty() || !include_ready(id, stream))
+            {
+                index_ready();
+                sendable.emplace_hint(sendable.end(), schedule_key{id, stream.input.priority}, &stream);
+            }
             stream.input.scheduled = true;
         }
     }
@@ -530,7 +620,14 @@ struct engine_state
         {
             return;
         }
-        if (sendable.begin()->first.id == id)
+        if (in_order)
+        {
+            if (--in_order && first_ready->first == id)
+            {
+                first_ready = next_ready(first_ready);
+            }
+        }
+        else if (sendable.begin()->first.id == id)
         {
             sendable.erase(sendable.begin());
         }
@@ -550,6 +647,7 @@ struct engine_state
         }
         if (input.scheduled)
         {
+            index_ready();
             auto node = sendable.extract(schedule_key{id, input.priority});
             node.key() = schedule_key{id, value};
             sendable.insert(std::move(node));
@@ -718,7 +816,7 @@ struct engine_state
         schedule_output(id, stream);
     }
 
-    auto choose()
+    auto choose_priority()
     {
         auto best = sendable.begin();
         if (sendable.size() < 2)
@@ -758,6 +856,37 @@ struct engine_state
             }
         }
         return best;
+    }
+
+    struct output_selection
+    {
+        stream_id id{};
+        wire_stream* stream{};
+    };
+
+    output_selection choose()
+    {
+        if (in_order)
+        {
+            // The oldest service wins a fairness turn. Iterating rows
+            // in ID order preserves the tie break, including new streams.
+            auto best = first_ready;
+            if (sent_body_bytes - fair_at >= fair_interval)
+            {
+                auto it = best;
+                for (auto left = in_order; left > 1 && best->second.output.last_service; --left)
+                {
+                    it = next_ready(it);
+                    if (it->second.output.last_service < best->second.output.last_service)
+                    {
+                        best = it;
+                    }
+                }
+            }
+            return {best->first, &best->second};
+        }
+        const auto it = choose_priority();
+        return it == sendable.end() ? output_selection{} : output_selection{it->first.id, it->second};
     }
 
     std::string* control_buffer(stream_id id)
@@ -946,8 +1075,8 @@ struct engine_state
     {
         // The writer usually advances and then blocks the first scheduled stream.
         // Recheck its ID since a priority change can move the stream in between.
-        auto& stream =
-            blocked && !sendable.empty() && sendable.begin()->first.id == id ? *sendable.begin()->second : streams[id];
+        auto* front = blocked ? front_stream(id) : nullptr;
+        auto& stream = front ? *front : streams[id];
         auto& item = stream.send();
         item.blocked = blocked;
         if (blocked)
@@ -1012,7 +1141,7 @@ public:
 
     [[nodiscard]] bool has_scheduled_output() const noexcept
     {
-        return !sendable.empty();
+        return queued() != 0;
     }
 
     [[nodiscard]] std::size_t pending_framing(stream_id id) const
@@ -1147,13 +1276,12 @@ public:
         }
         while (true)
         {
-            auto it = choose();
-            if (it == sendable.end())
+            const auto [id, selected] = choose();
+            if (!selected)
             {
                 return {};
             }
-            const auto id = it->first.id;
-            auto& item = it->second->output;
+            auto& item = selected->output;
             try
             {
                 if (item.framing.bytes().empty() && item.body.empty() && item.trailers)
@@ -1169,17 +1297,18 @@ public:
                 item.head_pending = false;
                 if (item.deferred && item.framing.bytes().empty())
                 {
-                    unschedule(id, it->second->input);
+                    unschedule(id, selected->input);
                     continue;
                 }
                 if (!item.body.empty() && !item.body_slice_remaining)
                 {
                     auto limit = detail::data_chunk_size;
-                    if (item.large_frames && !it->first.incremental && item.body.size() >= detail::fair_interval)
+                    if (item.large_frames && !selected->input.priority.incremental
+                        && item.body.size() >= detail::fair_interval)
                     {
                         // A larger DATA frame must not postpone another ready stream's fairness turn.
                         const auto served = sent_body_bytes - fair_at;
-                        if (sendable.size() == 1)
+                        if (queued() == 1)
                         {
                             limit = detail::large_data_chunk_size;
                         }
@@ -1225,7 +1354,7 @@ public:
             catch (const stream_error& error)
             {
                 item.deferred = true;
-                unschedule(id, it->second->input);
+                unschedule(id, selected->input);
                 events_.on_reset(id, error.code);
             }
         }
@@ -1238,12 +1367,12 @@ public:
     {
         constexpr auto slice = detail::data_chunk_size;
         const auto first = offer.chunks[1].size();
-        if (!offer.backing || offer.fin || !first || first > slice || sendable.empty())
+        if (!offer.backing || offer.fin || !first || first > slice)
         {
             return 0;
         }
-        const auto& [key, stream] = *sendable.begin();
-        if (key.id != offer.id || key.incremental)
+        const auto* stream = front_stream(offer.id);
+        if (!stream || stream->input.priority.incremental)
         {
             return 0;
         }
@@ -1284,8 +1413,8 @@ public:
             bytes->erase(0, count);
             return;
         }
-        auto& stream =
-            !sendable.empty() && sendable.begin()->first.id == id ? *sendable.begin()->second : streams.at(id);
+        auto* front = front_stream(id);
+        auto& stream = front ? *front : streams.at(id);
         auto& item = stream.output;
         const auto framing = std::min(count, item.framing.bytes().size() - item.offset);
         item.offset += framing;

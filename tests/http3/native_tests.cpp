@@ -767,6 +767,8 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
         pace::io_context io({}, selected);
         const auto budget = pace::detail::limits_for(io.profile()).http3_idle_nodes;
         pace::http3::wire::detail::engine_state state(true, {}, false, budget);
+        // Exercise the general scheduler, including its node budget.
+        state.set_priority(0, state.streams[0].input, {3, true});
         for (stream_id id = 0; id < 32 * 4; id += 4)
         {
             state.queue_head(id, "head", false);
@@ -780,6 +782,7 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
         CHECK(state.wire_nodes.retained() == expected);
         CHECK(state.scheduler_nodes.retained() == expected);
 
+        state.set_priority(128, state.streams[128].input, {3, true});
         state.queue_head(128, "next", false);
         CHECK(state.wire_nodes.retained() == expected - 1);
         CHECK(state.scheduler_nodes.retained() == expected - 1);
@@ -787,6 +790,65 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
         CHECK(state.wire_nodes.retained() == expected);
         CHECK(state.scheduler_nodes.retained() == expected);
     }
+}
+
+TEST_CASE("HTTP/3 serves ready rows in ID order across gaps, resets and late arrivals")
+{
+    detail::engine_state state(true, {}, false, 8);
+    for (stream_id id : {8, 16, 0, 4})
+    {
+        state.queue_head(id, "head", false);
+    }
+    // Inserting idle streams may promote the stream index without moving any row.
+    for (stream_id id = 0; id <= 2048; id += 4)
+    {
+        state.streams.try_emplace(id);
+    }
+    REQUIRE(state.queued() == 4);
+    CHECK(state.sendable.empty());
+    CHECK(state.choose().id == 0);
+    state.close(4, no_error);
+    state.block(8, true);
+    state.close(0, no_error);
+    CHECK(state.choose().id == 16);
+    state.block(8, false);
+    state.queue_head(12, "head", false);
+    CHECK(state.choose().id == 8);
+    state.streams.at(8).output.last_service = 1;
+    state.sent_body_bytes = detail::fair_interval;
+    CHECK(state.choose().id == 12);
+    state.stop_output(12);
+    CHECK(state.choose().id == 16);
+    state.close(16, no_error);
+    state.close(8, no_error);
+    CHECK(state.queued() == 0);
+    CHECK(state.scheduler_nodes.retained() == 0);
+}
+
+TEST_CASE("HTTP/3 falls back to priority ordering for sparse and reprioritized responses")
+{
+    detail::engine_state state(true, {}, false, 8);
+    for (stream_id id : {0, 4, 8})
+    {
+        state.queue_head(id, "head", false);
+    }
+    state.block(4, true);
+    SUBCASE("sparse stream IDs")
+    {
+        state.queue_head(1'000'000, "head", false);
+        CHECK(state.choose().id == 0);
+    }
+    SUBCASE("a priority change before the next write")
+    {
+        state.set_priority(8, state.streams.at(8).input, {0, true});
+        CHECK(state.choose().id == 8);
+        state.block(4, false);
+    }
+    REQUIRE(state.sendable.size() == 3);
+    state.streams.at(0).output.last_service = 9;
+    state.streams.at(8).output.last_service = 8;
+    state.sent_body_bytes = detail::fair_interval;
+    CHECK(state.choose().id != 0);
 }
 
 TEST_CASE("HTTP/3 keeps a static HEADERS frame and the first DATA prefix inline until the buffer fills")
