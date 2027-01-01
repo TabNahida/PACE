@@ -1438,6 +1438,67 @@ std::filesystem::path certificates()
 #endif
 } // namespace
 
+TEST_CASE("multiplexed dispatch retains stream credit and reply ownership across synchronous errors")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            namespace h = pace::http;
+            pace::cancellation_source parent;
+            h::router routes;
+            routes.post(
+                "/reject",
+                [](h::request&& message) -> h::response
+                {
+                    const auto moved = std::move(message);
+                    throw std::runtime_error(moved.target);
+                }
+            );
+            auto content = std::make_shared<const std::string>(4096, 'a');
+            routes.get(
+                "/asset",
+                [content] { return h::response{.headers = {{"etag", "v1"}}, .shared_body = content}; }
+            );
+            auto owner = std::make_shared<h::http_dispatch>(io, h::make_handler(std::move(routes)), parent.token());
+            const h::close_http_dispatch close{*owner};
+            unsigned failures = 0;
+            owner->on_error = [&](const h::handler_failure& failed) -> std::optional<h::response>
+            {
+                ++failures;
+                return h::response{.status = 503, .body = std::string(failed.target)};
+            };
+            h::detail::handler_base::route_key key;
+            h::detail::handler_base::route_hint hint{.exact = &key};
+            unsigned offered = 0;
+            const auto decline = [&](const h::response&, std::size_t)
+            {
+                ++offered;
+                return false;
+            };
+            owner->start(1, {.method = "GET", .target = "/asset"}, {}, 0, true, decline, nullptr, &hint);
+            owner->start(
+                3,
+                {.method = "POST", .target = "/reject", .body = "body"},
+                {},
+                4,
+                true,
+                decline,
+                nullptr,
+                &hint
+            );
+            owner->start(5, {.method = "GET", .target = "/missing"}, {}, 0, true, decline, nullptr, &hint);
+            require(failures == 1 && offered == 1 && owner->completed.size() == 3, "completion order");
+            const auto& asset = owner->completed.front().response;
+            require(asset.shared_body == content && asset.header("etag") == "v1", "declined reply lost ownership");
+            const auto& failed = owner->completed.at(1);
+            require(failed.id == 3 && failed.buffered_body == 4, "failed stream identity or credit");
+            require(failed.response.status == 503 && failed.response.body == "/reject", "error replacement");
+            require(owner->completed.back().response.status == 404, "immediate router result");
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("multiplexed dispatch avoids child state for synchronous replies and keeps cancellation boundaries")
 {
     pace::run(

@@ -49,6 +49,29 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
         bool cancelled = false;
         bool tunnel_transport_failure = false;
         bool malformed_capsule = false;
+
+        result(std::int64_t stream_id, std::size_t bytes)
+            : id(stream_id)
+            , response{.content_type = {}}
+            , buffered_body(bytes)
+        {
+        }
+
+        result(std::int64_t stream_id, std::size_t bytes, http::response&& immediate)
+            : id(stream_id)
+            , response(std::move(immediate))
+            , buffered_body(bytes)
+        {
+        }
+
+        // Construct the response in its destination, even when it has
+        // fields, trailers or a shared body. The callback may throw.
+        result(std::int64_t stream_id, std::size_t bytes, const detail::handler_base& target, http::request& message)
+            : id(stream_id)
+            , response(target.call_sync(target, message))
+            , buffered_body(bytes)
+        {
+        }
     };
 
     static constexpr auto no_slot = std::numeric_limits<std::size_t>::max();
@@ -389,31 +412,35 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             // A synchronous handler cannot suspend or race a stream reset on this
             // owner. Keep the parent's cancellation checks, but no child task or
             // registration is needed. Selection also serves the asynchronous path.
-            result finished{id, {.content_type = {}}, {}, buffered_body};
-            bool ready = false;
+            std::optional<result> finished;
             detail::handler_error_context context;
             try
             {
                 parent.throw_if_cancelled();
-                selected = detail::handler_access::resolve(routed ? *routed : handle, request, finished.response, hint);
+                response immediate{.content_type = {}};
+                selected = detail::handler_access::resolve(routed ? *routed : handle, request, immediate, hint);
                 if (!selected)
                 {
-                    ready = true;
+                    finished.emplace(id, buffered_body, std::move(immediate));
                 }
                 else if (selected->call_sync)
                 {
                     context.remember(on_error, request);
-                    finished.response = selected->call_sync(*selected, request);
+                    finished.emplace(id, buffered_body, *selected, request);
                     parent.throw_if_cancelled();
-                    ready = true;
                 }
             }
             catch (...)
             {
-                capture_failure(finished, stream, context, parent);
-                ready = true;
+                // A throwing callback left the result slot empty. Preserve
+                // its stream and credit before translating the failure.
+                if (!finished)
+                {
+                    finished.emplace(id, buffered_body);
+                }
+                capture_failure(*finished, stream, context, parent);
             }
-            if (ready)
+            if (finished)
             {
                 // Release the request before credit can be returned. In particular
                 // a flow-controlled response must not keep an upload alive.
@@ -423,12 +450,13 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                 }
                 if constexpr (!std::is_same_v<InlineReply, std::nullptr_t>)
                 {
-                    if (open && !finished.error && completed.empty() && inline_reply(finished.response, buffered_body))
+                    if (open && !finished->error && completed.empty()
+                        && inline_reply(finished->response, buffered_body))
                     {
                         return;
                     }
                 }
-                publish(std::move(finished));
+                publish(std::move(*finished));
                 return;
             }
         }
@@ -476,7 +504,7 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             self->child_finished(slot);
             co_return;
         }
-        result finished{id, {.content_type = {}}, {}, buffered_body};
+        result finished{id, buffered_body};
         detail::handler_error_context context;
         const auto token = co_await this_task::cancellation();
         try
