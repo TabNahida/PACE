@@ -817,22 +817,23 @@ struct session
         void check(const http::header_field& field, bool server, bool trailers)
         {
             const auto& [name, value, never_index] = field;
+            if (name == "host")
+            {
+                if (trailers || !host.empty() || !validation::valid_authority_field(value))
+                {
+                    throw wire::stream_error{wire::message_error};
+                }
+                host = value;
+                never_index_host = never_index_host || never_index;
+                return;
+            }
             cookies = cookies || name == "cookie";
             if (!validation::valid_field_value(value) || !validation::valid_regular_field(name, value)
                 || (name == "te" && (!server || trailers)))
             {
                 throw wire::stream_error{wire::message_error};
             }
-            if (name == "host")
-            {
-                if (trailers || !host.empty() || !validation::valid_authority(value))
-                {
-                    throw wire::stream_error{wire::message_error};
-                }
-                host = value;
-                never_index_host = never_index_host || never_index;
-            }
-            else if (name == "content-length")
+            if (name == "content-length")
             {
                 std::uint64_t parsed = 0;
                 const auto* end = value.data() + value.size();
@@ -863,13 +864,11 @@ struct session
         auto& [method, scheme, authority, path, protocol] = head.pseudo;
         // decoded_request has checked each pseudo-field's own grammar.
         // Presence and relationships between fields are known only here.
-        constexpr unsigned authority_bit = 1U << wire::pseudo_index(":authority");
         constexpr unsigned protocol_bit = 1U << wire::pseudo_index(":protocol");
         constexpr unsigned scheme_path = (1U << wire::pseudo_index(":scheme")) | (1U << wire::pseudo_index(":path"));
         const unsigned seen = head.seen;
         const bool regular_connect = method == "CONNECT" && !(seen & protocol_bit);
-        if (method.empty() || ((seen & authority_bit) && !validation::valid_authority(authority))
-            || (!authority.empty() && !regular.host.empty() && !ascii::iequals(authority, regular.host))
+        if (method.empty() || (!authority.empty() && !regular.host.empty() && !ascii::iequals(authority, regular.host))
             || (regular_connect ? (authority.empty() || (seen & scheme_path))
                                 : (scheme.empty() || path.empty() || (path == "*" && method != "OPTIONS")
                                    || (authority.empty() && regular.host.empty())))

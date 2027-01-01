@@ -15,14 +15,17 @@ bool valid_request_pseudo(std::size_t index, std::string_view value)
     switch (index)
     {
         case pseudo_index(":method"):
+            return value == "GET" || value == "POST" || validation::valid_token(value);
+        case pseudo_index(":authority"):
+            return validation::valid_authority_field(value);
         case pseudo_index(":protocol"):
             return validation::valid_token(value);
         case pseudo_index(":scheme"):
-            return validation::valid_scheme(value);
+            return value == "https" || value == "http" || validation::valid_scheme(value);
         case pseudo_index(":path"):
             return value == "*" || validation::valid_path(value, {});
         default:
-            return validation::valid_field_value(value);
+            return false;
     }
 }
 } // namespace

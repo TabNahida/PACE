@@ -207,6 +207,14 @@ inline bool valid_field_value(std::string_view value)
            && field_scan::valid_value(value);
 }
 
+// Reg-name, port and percent-triplet syntax already exclude raw whitespace
+// and controls. Check IP literals as field values too: the platform address
+// parser may use C strings and stop at an embedded NUL.
+inline bool valid_authority_field(std::string_view value)
+{
+    return (!value.starts_with('[') || valid_field_value(value)) && valid_authority(value);
+}
+
 inline bool valid_scheme(std::string_view scheme)
 {
     return !scheme.empty() && alpha(scheme.front())

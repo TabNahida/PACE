@@ -2068,11 +2068,26 @@ TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path
              field{":path", "/bad path"},
              field{":path", "/a#b"},
              field{":authority", " invalid"},
+             field{":authority", ""},
+             field{":authority", "name:abc"},
+             field{":authority", "name%2Z"},
+             field{":authority", std::string_view("x\0z", 3)},
+             field{":authority", std::string_view("[::1\0x]", 7)},
+             field{":authority", "[v1.]"},
+             field{":method", "GET\t"},
+             field{":scheme", "https "},
          })
     {
         decoded_request head;
         head.add(name, value, false);
         CHECK(head.invalid);
+    }
+    for (const auto* value : {"a%2Eb:8042", "[::1]:443", "[v1.a:b]", "example.org:"})
+    {
+        decoded_request head;
+        head.add(":authority", value, false);
+        CHECK_FALSE(head.invalid);
+        CHECK(head.pseudo[pseudo_index(":authority")] == value);
     }
     decoded_request options;
     options.add(":path", "*", false);

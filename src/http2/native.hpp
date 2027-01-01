@@ -889,11 +889,6 @@ struct engine_state
     bool validate_fields(const auto& fields, stream& state, bool end_stream)
     {
         using namespace http::multiplex_fields;
-        // Reg-name, port and percent-triplet syntax already exclude raw
-        // whitespace and controls. Keep the full field-value check for IP
-        // literals, whose address parser can use platform C-string APIs.
-        const auto authority_valid = [](std::string_view text)
-        { return (!text.starts_with('[') || valid_field_value(text)) && valid_authority(text); };
         bool regular = false;
         std::string_view host;
         static constexpr std::array<std::string_view, 6>
@@ -961,7 +956,7 @@ struct engine_state
             }
             if (name == "host")
             {
-                if (state.received_head || !host.empty() || !authority_valid(value))
+                if (state.received_head || !host.empty() || !valid_authority_field(value))
                 {
                     return false;
                 }
@@ -998,7 +993,7 @@ struct engine_state
             // The common HTTP methods and schemes are complete valid tokens.
             // Keep the full grammar for extension methods and other schemes.
             if ((pseudo & status_bit) != 0 || (method != "GET" && method != "POST" && !valid_token(method))
-                || ((pseudo & (1U << 3)) != 0 && !authority_valid(authority))
+                || ((pseudo & (1U << 3)) != 0 && !valid_authority_field(authority))
                 || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
             {
                 return false;
