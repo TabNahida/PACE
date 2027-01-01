@@ -533,7 +533,7 @@ struct sent_packet
     bool phase{};
     bool ect0 : 1 = false;
     bool filtered : 1 = false;
-    kind packet_type : 8 = kind::initial;
+    kind packet_type = kind::initial;
     std::uint64_t delivered{};
     stamp delivery_time{}, delivery_sent{};
     std::uint64_t send_order{}, route_id{};

@@ -59,7 +59,7 @@ void varint(buffer&, std::uint64_t);
 void append(buffer&, bytes);
 void vector(buffer&, bytes);
 
-enum class kind
+enum class kind : std::uint8_t
 {
     initial,
     early,
