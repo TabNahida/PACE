@@ -132,11 +132,11 @@ public:
     class posted
     {
     public:
-        posted(socket_deadline& scope, tcp::stream& socket, Native& work)
+        posted(socket_deadline& scope, tcp::stream& socket, Native& work, deadline expires = {})
             : scope_(scope)
             , work_(work)
         {
-            scope_.watch(socket, {});
+            scope_.watch(socket, expires);
         }
 
         posted(const posted&) = delete;

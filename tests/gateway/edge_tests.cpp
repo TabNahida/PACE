@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -484,18 +485,35 @@ TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTT
                 [&](task_group& group) -> task<void>
                 {
                     (void)group.spawn(g::serve_gateway(listener, routes));
-                    auto client = co_await tcp::connect(listener.local_endpoint());
-                    co_await pace::write(client, "P");
+                    // Interleave partial prefaces, with request ends on
+                    // either side of the probe and bytes of a second head.
+                    constexpr std::array sizes{4U, 186U, 187U, 188U};
+                    std::vector<tcp::stream> clients;
+                    clients.reserve(sizes.size());
+                    for (std::size_t i = 0; i < sizes.size(); ++i)
+                    {
+                        clients.push_back(co_await tcp::connect(listener.local_endpoint()));
+                        co_await pace::write(clients.back(), "P");
+                    }
                     co_await io.sleep_for(1ms);
-                    co_await pace::write(
-                        client,
-                        "OST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\ndata"
-                        "GET / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n"
-                    );
-                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "split POST");
-                    require(as_string_view(co_await client.read_exact(4)) == "data", "POST body");
-                    require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "pipelined head");
-                    require(as_string_view(co_await client.read_exact(4)) == "last", "pipelined body");
+                    for (std::size_t i = 0; i < sizes.size(); ++i)
+                    {
+                        std::string rest = "OST / HTTP/1.1\r\nHost: local\r\nContent-Length: ";
+                        rest += std::to_string(sizes[i]);
+                        rest += "\r\n\r\n";
+                        rest.append(sizes[i], static_cast<char>('a' + i));
+                        rest += "GET / HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n";
+                        co_await pace::write(clients[i], rest);
+                    }
+                    for (std::size_t i = 0; i < sizes.size(); ++i)
+                    {
+                        auto& client = clients[i];
+                        const std::string body(sizes[i], static_cast<char>('a' + i));
+                        require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "split POST");
+                        require(as_string_view(co_await client.read_exact(body.size())) == body, "POST body");
+                        require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "pipelined head");
+                        require(as_string_view(co_await client.read_exact(4)) == "last", "pipelined body");
+                    }
 #ifdef PACE_HAS_HTTP2
                     const std::string preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
                     const std::string settings("\0\0\0\4\0\0\0\0\0", 9);

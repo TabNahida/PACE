@@ -7,6 +7,7 @@
 #include "http1/socket_deadline.hpp"
 #include "net/edge_protocol.hpp"
 #include "net/proxy_protocol.hpp"
+#include "net/read_storage.hpp"
 #include "net/socket_address.hpp"
 
 #ifdef PACE_HAS_HTTP2
@@ -243,31 +244,108 @@ struct gateway_dispatch
         co_return;
     }
 
-    // Reuse one cancellation registration and one absolute deadline across
-    // fragments. Release both before handing off to the selected protocol.
-    static task<net::edge_protocol> read_protocol(
+    static constexpr std::size_t probe_size = 240;
+    static_assert(probe_size >= http2::wire::client_preface.size());
+
+    // A readiness socket needs neither a buffer nor a child task while
+    // waiting for its first bytes. Borrow storage only for the syscall.
+    static std::optional<std::size_t> try_probe(tcp::stream& stream, std::string& prefix)
+    {
+        static thread_local std::unique_ptr<std::byte[]> spare;
+        std::unique_ptr<std::byte[]> bytes;
+        tcp::read_hint::storage storage{probe_size - prefix.size(), spare, bytes, probe_size};
+        const auto count = tcp::read_hint::try_read(stream, storage);
+        if (count)
+        {
+            prefix.append(as_string_view({bytes.get(), *count}));
+            storage.release();
+        }
+        return count;
+    }
+
+    // Keep the completion operation out of idle readiness connections.
+    template <bool posted>
+    static task<net::edge_protocol> probe_protocol(
         tcp::stream& stream,
         std::string& prefix,
         deadline expires,
         http1::socket_cancellations* shared
     )
     {
-        constexpr std::size_t probe_size = 240;
-        static_assert(probe_size >= http2::wire::client_preface.size());
         const auto parent = co_await this_task::cancellation();
         http1::socket_deadline probe(stream.context(), parent, shared);
         for (;;)
         {
-            // read_some also consumes a trusted PROXY header when configured.
-            const auto offset = prefix.size();
-            prefix.resize(probe_size);
-            const auto space = as_writable_bytes(std::span(prefix).subspan(offset));
-            const auto count = co_await probe.run(stream, stream.read_some(space), expires);
-            if (!count)
+            if (posted || pace::detail::proxy_policy::pending(stream) || tcp::read_hint::completion(stream))
             {
-                co_return net::edge_protocol::incomplete;
+                const auto offset = prefix.size();
+                prefix.resize(probe_size);
+                const auto space = as_writable_bytes(std::span(prefix).subspan(offset));
+                std::size_t count = 0;
+                if constexpr (posted)
+                {
+                    socket_io_result result;
+                    {
+                        auto read = tcp::read_hint::post(stream, space);
+                        result = co_await http1::socket_deadline::posted(probe, stream, read, expires);
+                    }
+                    if (result.supported)
+                    {
+                        if (result.error)
+                        {
+                            throw std::system_error(result.error.code(), "TCP read_some");
+                        }
+                        count = static_cast<std::size_t>(result.value);
+                    }
+                    else
+                    {
+                        // Drop the exclusive read guard before retrying.
+                        count = co_await probe.run(stream, tcp::read_hint::retry(stream, space), expires);
+                    }
+                }
+                else
+                {
+                    // read_some consumes a trusted PROXY header when configured.
+                    count = co_await probe.run(stream, stream.read_some(space), expires);
+                }
+                if (!count)
+                {
+                    co_return net::edge_protocol::incomplete;
+                }
+                prefix.resize(offset + count);
             }
-            prefix.resize(offset + count);
+            else
+            {
+                // Fast nonblocking reads and any number of partial prefaces
+                // share the same absolute budget as ordinary reads.
+                if (expires.expired())
+                {
+                    co_return net::edge_protocol::incomplete;
+                }
+                auto guard = tcp::read_hint::reserve_read(stream);
+                bool wait = tcp::read_hint::needs_readiness(stream);
+                for (;;)
+                {
+                    if (wait)
+                    {
+                        net::socket_wait ready(stream.context(), stream.native_handle(), false);
+                        if (const auto error = co_await http1::socket_deadline::posted(probe, stream, ready, expires))
+                        {
+                            throw std::system_error(error.code(), "TCP read_some");
+                        }
+                    }
+                    if (const auto count = try_probe(stream, prefix))
+                    {
+                        parent.throw_if_cancelled();
+                        if (!*count || expires.expired())
+                        {
+                            co_return net::edge_protocol::incomplete;
+                        }
+                        break;
+                    }
+                    wait = true;
+                }
+            }
             const auto protocol = net::classify_edge_protocol(prefix);
             if (protocol != net::edge_protocol::incomplete)
             {
@@ -277,6 +355,22 @@ struct gateway_dispatch
             co_return net::edge_protocol::http1;
 #endif
         }
+    }
+
+    static task<net::edge_protocol> read_protocol(
+        tcp::stream& stream,
+        std::string& prefix,
+        deadline expires,
+        http1::socket_cancellations* shared
+    )
+    {
+#if defined(__linux__)
+        if (tcp::read_hint::completion(stream))
+        {
+            return probe_protocol<true>(stream, prefix, expires, shared);
+        }
+#endif
+        return probe_protocol<false>(stream, prefix, expires, shared);
     }
 
     // Select a single task before suspending, so idle sessions retain
