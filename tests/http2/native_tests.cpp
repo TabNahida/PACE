@@ -2779,6 +2779,60 @@ TEST_CASE("HTTP/2 revisits a blocked DATA prefix after resets, stream credit and
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
+TEST_CASE("HTTP/2 a delayed response cannot displace an older waiting body on a fair turn")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400040000")) + frame(wire::window_update, 0, 0, hex("00040000")));
+    for (int id : {1, 3, 5})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+    }
+    // Stream 3 has been waiting since the connection opened. The
+    // priority update lets 5 use the first full service interval.
+    const std::string body(wire::write_budget, 'a');
+    h2.engine.submit_response(3, {{":status", "200"}}, {.buffered = "old"});
+    h2.engine.submit_response(5, {{":status", "200"}}, {.buffered = body});
+    h2.receive(frame(wire::priority_update, 0, 0, hex("00000005") + "u=0"));
+    (void)h2.send();
+    REQUIRE(h2.engine.sent_data_bytes() == body.size());
+    h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = "late"});
+    h2.receive(frame(wire::headers, 5, 7, get_block));
+    h2.engine.submit_response(7, {{":status", "200"}}, {.buffered = "new"});
+    h2.receive(frame(wire::priority_update, 0, 0, hex("00000007") + "u=0"));
+    const auto sent = frames_of(h2.send());
+    REQUIRE(sent.size() == 5);
+    CHECK(sent[2][2] == 3);
+    CHECK(sent[3][2] == 7);
+    CHECK(sent[4][2] == 1);
+    CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("HTTP/2 a fair DATA turn still reports a later stream without credit")
+{
+    server h2;
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000000")) + frame(wire::window_update, 0, 0, hex("00040000")));
+    const std::string body(wire::write_budget, 'b');
+    for (int id : {1, 3, 5})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = body});
+        if (id != 5)
+        {
+            h2.receive(frame(wire::window_update, 0, id, hex("00010000")));
+        }
+    }
+    (void)h2.send();
+    CHECK_FALSE(h2.engine.credit_starved());
+    REQUIRE(h2.engine.sent_data_bytes() == body.size());
+    (void)h2.send();
+    CHECK(h2.engine.credit_starved());
+    CHECK(h2.engine.sent_data_bytes() == 2 * body.size());
+    h2.receive(frame(wire::window_update, 0, 5, hex("00010000")));
+    (void)h2.send();
+    CHECK_FALSE(h2.engine.credit_starved());
+    CHECK(h2.engine.open_streams().empty());
+}
+
 TEST_CASE("HTTP/2 a deferred provider leaves the fair turn to the next waiting stream")
 {
     server h2;

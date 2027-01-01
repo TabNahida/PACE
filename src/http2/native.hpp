@@ -238,6 +238,8 @@ struct stream : stream_state
     bool head_request = false;
     bool connect_request = false;
     bool no_response_body = false;
+    // last_service still marks the connection DATA offset when this stream opened.
+    bool service_at_open = true;
     // Linked only while waiting for a server handler. Wire retirement
     // unlinks the stream before its node leaves the table.
     std::int32_t ready_id = 0;
@@ -823,7 +825,9 @@ struct engine_state
     // state once with the current flow-control windows, directly in its node.
     stream& open_stream(std::int32_t id)
     {
-        return streams.append(id, peer_initial_window, initial_receive_window, server);
+        auto& item = streams.append(id, peer_initial_window, initial_receive_window, server);
+        item.last_service = data_bytes;
+        return item;
     }
 
     bool idle(std::int32_t id) const
@@ -1183,6 +1187,15 @@ struct engine_state
                 {
                     chosen = it;
                 }
+                // No higher ID opened earlier, so it cannot win a service
+                // tie. Keep scanning for stalls unless the total DATA since
+                // opening is less than every later stream's initial credit.
+                if (item.service_at_open
+                    && (starved
+                        || (send_window > 0 && std::cmp_less(data_bytes - item.last_service, peer_initial_window))))
+                {
+                    break;
+                }
                 continue;
             }
             if (!prioritized)
@@ -1462,7 +1475,6 @@ struct engine_state
         item.head_request = method == "HEAD";
         item.connect_request = method == "CONNECT";
         item.client().pending_head = std::move(fields);
-        item.last_service = data_bytes;
         item.body = body;
         local_requests.push_back(id);
         return {id, item};
@@ -1508,7 +1520,11 @@ struct engine_state
         if (has_body)
         {
             item.body = body;
-            item.last_service = data_bytes;
+            if (item.last_service != data_bytes)
+            {
+                item.service_at_open = false;
+                item.last_service = data_bytes;
+            }
         }
         else
         {
@@ -2347,6 +2363,7 @@ private:
             last_fair_service = data_bytes;
         }
         data_bytes += static_cast<std::uint64_t>(count);
+        item.service_at_open = false;
         item.last_service = data_bytes;
         last_incremental[item.priority.urgency] = id;
         if (eof)
