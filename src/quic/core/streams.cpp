@@ -121,6 +121,16 @@ void stream_buffer::store_ready(bytes part, buffer* owner)
     {
         queued = &extra.emplace<chunks>();
     }
+    else if (!owner && !queued->empty() && part.size() <= chunk_size / 2)
+    {
+        // Two unread chunks show sustained input. Size the next one for
+        // the previous fill, without reserving a page for a tiny fragment.
+        buffer next;
+        next.reserve(std::min({chunk_size, tail.size(), 4 * part.size()}));
+        next.insert(next.end(), part.begin(), part.end());
+        queued->push_back(std::move(next));
+        return;
+    }
     queued->push_back(take());
 }
 

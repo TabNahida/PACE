@@ -6676,6 +6676,36 @@ TEST_CASE("QUIC copies packet views into bounded unread chunks and adopts reasse
     CHECK(stream.ready.empty());
 }
 
+TEST_CASE("QUIC sizes a new unread chunk from sustained packet input")
+{
+    using namespace quic::detail;
+    stream_buffer stream;
+    buffer packet(1370);
+    const auto receive = [&](unsigned char n)
+    {
+        std::ranges::fill(packet, std::byte{n});
+        stream.push_ready(bytes{packet});
+    };
+    for (unsigned char i = 0; i < 5; ++i)
+    {
+        receive(i);
+    }
+    REQUIRE(stream.later());
+    REQUIRE(stream.later()->size() == 2);
+    const auto* pending = stream.later()->back().data();
+    receive(5);
+    REQUIRE(stream.later()->size() == 2);
+    CHECK(stream.later()->back().data() == pending);
+    for (unsigned char i = 0; i < 6; i += 2)
+    {
+        REQUIRE(stream.ready.size() == 2 * packet.size());
+        CHECK(stream.ready.front() == std::byte{i});
+        CHECK(stream.ready.back() == static_cast<std::byte>(i + 1));
+        stream.pop_ready();
+    }
+    CHECK(stream.ready.empty());
+}
+
 TEST_CASE("QUIC reads a complete small stream once and honors a later reliable reset")
 {
     using namespace quic::detail;
