@@ -88,7 +88,8 @@ pace::task<pace::http::response> echo(pace::http::request request)
         require(request.body == payload(), "large request flow control");
         require(request.trailers.size() == 1 && request.trailers[0].value == "request", "request trailers");
         result.body = request.body;
-        result.trailers.push_back({"x-trailer", "response"});
+        result.trailers.push_back({"X-Trailer", "response"});
+        result.trailers.push_back({"X-Trailer", std::string(128, 'T'), true});
     }
     else
     {
@@ -125,7 +126,15 @@ void check_responses(const std::vector<pace::http::response>& replies)
         require(response.version == "HTTP/2", "response version");
     }
     require(replies[0].body == payload(), "large response flow control");
-    require(replies[0].trailers.size() == 1 && replies[0].trailers[0].value == "response", "response trailers");
+    const auto& trailers = replies[0].trailers;
+    require(
+        trailers.size() == 2 && trailers[0].name == "x-trailer" && trailers[0].value == "response",
+        "response trailers"
+    );
+    require(
+        trailers[1].name == "x-trailer" && trailers[1].value == std::string(128, 'T') && trailers[1].never_index,
+        "trailer order, ownership and indexing"
+    );
     require(
         replies[1].status == 200 && replies[1].body.empty() && replies[1].header("content-length") == "13",
         "HEAD response"

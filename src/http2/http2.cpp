@@ -605,6 +605,16 @@ enum class field_kind
     trailer
 };
 
+void validate_outbound_field(std::string_view name, std::string_view value, field_kind kind)
+{
+    if (!valid_name(name) || !valid_value(value) || forbidden(name)
+        || (name == "te" && (kind != field_kind::request || !ascii::iequals(value, "trailers")))
+        || (kind == field_kind::trailer && (name == "content-length" || name == "host")))
+    {
+        throw std::invalid_argument("invalid HTTP/2 header");
+    }
+}
+
 void add_headers(fields& target, const fields& source, const limits& bounds, field_kind kind)
 {
     const bool trailers = kind == field_kind::trailer;
@@ -631,12 +641,7 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
     for (const auto& item : source)
     {
         auto name = ascii::to_lower(item.name);
-        if (!valid_name(name) || !valid_value(item.value) || forbidden(name)
-            || (name == "te" && (kind != field_kind::request || !ascii::iequals(item.value, "trailers")))
-            || (trailers && (name == "content-length" || name == "host" || name == "te")))
-        {
-            throw std::invalid_argument("invalid HTTP/2 header");
-        }
+        validate_outbound_field(name, item.value, kind);
         // The caller sends these itself; a response's Content-Type field replaces response::content_type there.
         if (!trailers && (name == "content-length" || name == "host" || name == "content-type"))
         {
@@ -684,6 +689,29 @@ void check_combined_headers(const fields& headers, const fields& trailers, const
             bytes += field.name.size() + field.value.size();
         }
     }
+}
+
+// A buffered response or a completed body writer already owns its trailers.
+// Every field is retained, so normalize in place and transfer the entire map.
+void take_trailers(fields& target, fields& source, const limits& bounds, const fields& headers = {})
+{
+    if (!target.empty())
+    {
+        add_headers(target, source, bounds, field_kind::trailer);
+        source.clear();
+        check_combined_headers(headers, target, bounds);
+        return;
+    }
+    check_combined_headers(headers, source, bounds);
+    for (auto& field : source)
+    {
+        for (auto& c : field.name)
+        {
+            c = ascii::to_lower(c);
+        }
+        validate_outbound_field(field.name, field.value, field_kind::trailer);
+    }
+    target = std::exchange(source, {});
 }
 
 struct request_fields
@@ -1462,8 +1490,7 @@ struct session
                 auto remaining = bounds;
                 remaining.max_header_bytes -= stream.sent_header_bytes;
                 remaining.max_header_fields -= stream.sent_header_fields;
-                add_headers(stream.outgoing_trailers, fields, remaining, field_kind::trailer);
-                fields.clear();
+                take_trailers(stream.outgoing_trailers, fields, remaining);
             }
             catch (const std::logic_error&)
             {
@@ -1852,12 +1879,12 @@ struct session
             {
                 state.outgoing = std::move(result.body);
             }
-            if (!result.trailers.empty())
-            {
-                add_headers(state.outgoing_trailers, result.trailers, bounds, field_kind::trailer);
-            }
         }
-        if (!state.outgoing_trailers.empty())
+        if (!no_body && !result.trailers.empty())
+        {
+            take_trailers(state.outgoing_trailers, result.trailers, bounds, headers);
+        }
+        else if (!state.outgoing_trailers.empty())
         {
             check_combined_headers(headers, state.outgoing_trailers, bounds);
         }
@@ -2626,13 +2653,7 @@ task<void> drive_server(
                                 auto remaining = bounds;
                                 remaining.max_header_bytes -= stream.sent_header_bytes;
                                 remaining.max_header_fields -= stream.sent_header_fields;
-                                add_headers(
-                                    stream.outgoing_trailers,
-                                    flow.outgoing_trailers,
-                                    remaining,
-                                    field_kind::trailer
-                                );
-                                flow.outgoing_trailers.clear();
+                                take_trailers(stream.outgoing_trailers, flow.outgoing_trailers, remaining);
                             }
                             catch (const std::logic_error&)
                             {
