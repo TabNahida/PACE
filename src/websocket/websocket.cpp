@@ -1405,21 +1405,31 @@ struct basic_stream<Transport>::implementation
             std::copy_n(key.data(), key.size(), header.data() + header_size);
             header_size += key.size();
         }
-        // Copy the two-byte form directly. A longer header uses a fixed-size
-        // copy whose unused tail is overwritten by the payload.
+        // Single writes own frame_header until the write finishes. Use its
+        // unused tail for small payloads, including Close replies. A batch
+        // always supplies a separate destination for each frame.
         const auto size = header_size + data.size();
-        if (!destination)
+        if (!destination && size <= header.size())
         {
-            reserve_output(std::max(size, header.size()));
-            destination = output.get();
-        }
-        if (header_size == 2)
-        {
-            std::memcpy(destination, header.data(), 2);
+            destination = header.data();
         }
         else
         {
-            std::memcpy(destination, header.data(), header.size());
+            if (!destination)
+            {
+                reserve_output(size);
+                destination = output.get();
+            }
+            // A longer header uses a fixed-size copy whose unused tail is
+            // overwritten by the payload.
+            if (header_size == 2)
+            {
+                std::memcpy(destination, header.data(), 2);
+            }
+            else
+            {
+                std::memcpy(destination, header.data(), header.size());
+            }
         }
         if (mask)
         {

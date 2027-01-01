@@ -1416,6 +1416,10 @@ TEST_CASE("WebSocket batches preserve types and order across masking, fragmentat
     {
         ws::stream socket(co_await listener.accept(), ws::role::server);
         co_await socket.accept();
+        auto small = co_await socket.receive();
+        require(small && ws_text(*small) == "12345678", "masked small frame");
+        co_await socket.send_text("123456789012");
+        require(ws::detail::buffer_access::output_capacity(socket) == 0, "small server frame allocated output");
         std::array<ws::message, 11> slots;
         std::size_t received = 0;
         while (const auto count = co_await socket.receive_batch(slots))
@@ -1433,6 +1437,11 @@ TEST_CASE("WebSocket batches preserve types and order across masking, fragmentat
         co_await transport.connect(listener.local_endpoint());
         ws::stream socket(std::move(transport), ws::role::client);
         co_await socket.handshake("localhost");
+        // The header and payload fit in 14 bytes, including the client's mask.
+        co_await socket.send_text("12345678");
+        require(ws::detail::buffer_access::output_capacity(socket) == 0, "small client frame allocated output");
+        auto small = co_await socket.receive();
+        require(small && ws_text(*small) == "123456789012", "unmasked small frame");
         // Send a single message on each side of the batch without waiting for echoes.
         co_await socket.send(sent.front());
         co_await socket.send_batch(std::span(sent).subspan(1, sent.size() - 2));
