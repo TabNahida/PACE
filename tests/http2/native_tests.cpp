@@ -1652,8 +1652,10 @@ TEST_CASE("HTTP/2 keeps a whole small shared response inline but retains a split
     h2.engine.take_output(batch);
     REQUIRE(batch.bodies.size() == 2);
     CHECK(batch.retained_capacity == split->capacity());
-    CHECK(batch.bodies[0].owner == split);
+    CHECK_FALSE(batch.bodies[0].owner);
+    CHECK(batch.bodies[0].bytes().data() == split->data());
     CHECK(batch.bodies[1].owner == split);
+    CHECK(split.use_count() == 2);
     CHECK(batch.bodies[1].bytes().size() == 64);
     std::array<std::string_view, 4> parts;
     const auto count = batch.buffers(0, parts);
@@ -1698,6 +1700,8 @@ TEST_CASE("HTTP/2 charges a shared response once across DATA frames and short wr
     REQUIRE(batch.size() == expected.size());
     REQUIRE(batch.bodies.size() == 3);
     CHECK(batch.retained_capacity == large->capacity());
+    CHECK(large.use_count() == 2);
+    CHECK(batch.bodies.back().owner == large);
     CHECK(batch.payload_bytes == large->size());
     const auto check_tail = [&](std::size_t sent)
     {
@@ -1715,7 +1719,6 @@ TEST_CASE("HTTP/2 charges a shared response once across DATA frames and short wr
     for (std::size_t i = 0; i < batch.bodies.size(); ++i)
     {
         const auto& part = batch.bodies[i];
-        CHECK(part.owner == large);
         CHECK(part.bytes().data() == large->data() + i * chunk);
         check_tail(part.wire_end - 1);
         check_tail(part.wire_end);
@@ -1991,6 +1994,56 @@ TEST_CASE("HTTP/2 TLS transient short DATA pins survive a partial write without 
     }
 }
 
+TEST_CASE("HTTP/2 pins a shared file once across consecutive streams and retries a split prefix")
+{
+    wire::output_batch batch;
+    std::weak_ptr<const std::string> file;
+    std::string expected;
+    constexpr auto chunk = wire::default_frame_size;
+    {
+        server h2;
+        auto shared = std::make_shared<const std::string>(chunk + 300, 's');
+        file = shared;
+        for (const auto id : {1, 3, 5})
+        {
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            h2.engine.open_streams().at(id).split_body = shared;
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *shared});
+            expected += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+        }
+        for (const auto id : {1, 3, 5})
+        {
+            expected += frame(wire::data, wire::flag_none, id, std::string_view(*shared).substr(0, chunk));
+            expected += frame(wire::data, wire::flag_end_stream, id, std::string_view(*shared).substr(chunk));
+        }
+        batch.bodies.reserve(1);
+        h2.engine.take_output(batch);
+        REQUIRE(h2.engine.open_streams().empty());
+        CHECK(batch.retained_capacity == shared->capacity());
+    }
+    REQUIRE(batch.bodies.size() == 6);
+    REQUIRE(file.use_count() == 1);
+    // Resume inside a non-owning slice after the stream table and the
+    // library's file cache have both dropped their references.
+    auto sent = batch.bodies.front().wire_end - 11;
+    batch.finish_borrow(sent);
+    batch.write_limit = 127;
+    std::array<std::string_view, 3> parts;
+    while (sent < expected.size())
+    {
+        const auto prefix = batch.write_prefix(sent, parts);
+        REQUIRE(prefix.size > 0);
+        for (const auto bytes : prefix.parts)
+        {
+            REQUIRE(std::string_view(expected).substr(sent).starts_with(bytes));
+            sent += bytes.size();
+        }
+    }
+    CHECK(sent == expected.size());
+    batch.bodies.clear();
+    CHECK(file.expired());
+}
+
 TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix across window updates")
 {
     server h2;
@@ -2009,10 +2062,8 @@ TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix 
     CHECK(state.body.buffered == last);
     CHECK(state.body.buffered.data() == state.split_body->data() + first.size());
     REQUIRE_FALSE(batch.bodies.empty());
-    for (const auto& part : batch.bodies)
-    {
-        CHECK(part.owner == state.split_body);
-    }
+    CHECK(batch.bodies.back().owner == state.split_body);
+    CHECK(owner.use_count() == 2);
     batch.finish_borrow(0);
     std::string payload;
     for (const auto& part : batch.bodies)

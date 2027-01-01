@@ -533,9 +533,12 @@ struct output_batch
         std::size_t header_end = 0;
         std::size_t wire_end = 0;
         std::string payload;
+        // One reference, on the last slice of each run, pins all its
+        // immutable views. finish_borrow consumes them in wire order.
         std::shared_ptr<const std::string> owner{};
         const char* borrowed = nullptr;
-        std::size_t begin = 0, length = 0;
+        const char* pinned = nullptr;
+        std::size_t length = 0;
 
         std::string_view bytes() const
         {
@@ -543,7 +546,7 @@ struct output_batch
             {
                 return {borrowed, length};
             }
-            return owner ? std::string_view(*owner).substr(begin, length) : std::string_view(payload);
+            return pinned ? std::string_view(pinned, length) : std::string_view(payload);
         }
     };
 
@@ -1340,13 +1343,18 @@ struct engine_state
                     std::allocate_shared<std::string>(reactor_allocator<std::string>{}, std::move(item.outgoing));
                 item.body.buffered = std::string_view(*item.split_body).substr(begin + payload.size());
             }
-            // finish_data releases the stream's last slice immediately.
-            part.owner = remaining ? item.split_body : std::move(item.split_body);
-            part.begin = begin;
-            if (transient)
+            // A vector growth may have relocated earlier descriptors. Move
+            // the pin after appending instead of incrementing the shared
+            // file's reference count once per DATA frame.
+            if (adjacent)
             {
-                part.borrowed = part.owner->data() + begin;
+                part.owner = std::move(batch.bodies[batch.bodies.size() - 2].owner);
             }
+            else
+            {
+                part.owner = remaining ? item.split_body : std::move(item.split_body);
+            }
+            (transient ? part.borrowed : part.pinned) = part.owner->data() + begin;
         }
         return true;
     }
