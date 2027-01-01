@@ -1827,6 +1827,34 @@ TEST_CASE("sub-nanosecond QUIC pacing preserves earned credit and charges every 
     CHECK(pace_packet(now - 1ms, now, burst + 1, rate, burst).next_send == now + 1ns);
 }
 
+TEST_CASE("QUIC pacing reuses only equal charges and respects updated credit during a flush")
+{
+    using namespace quic::detail;
+    constexpr stamp now{1s};
+    pacing_turn turn{.time = now};
+    auto next = now - 1ms;
+    const auto check = [&](std::size_t length, std::uint64_t rate, std::size_t burst)
+    {
+        const auto direct = pace_packet(next, now, length, rate, burst);
+        const auto cached = turn.pace(next, length, rate, burst);
+        CHECK(cached.next_send == direct.next_send);
+        CHECK(cached.charge == direct.charge);
+        next = cached.next_send;
+    };
+    constexpr std::uint64_t rate = 123'456'789;
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        check(ethernet_payload, rate, 16 * ethernet_payload);
+    }
+    next = now - 1ms;
+    check(ethernet_payload, rate, 16 * ethernet_payload);
+    check(ethernet_payload, rate, pacing_burst);
+    check(ethernet_payload, 2 * rate, pacing_burst);
+    check(232, 2 * rate, pacing_burst);
+    check(232, std::numeric_limits<std::uint64_t>::max(), pacing_burst);
+    check(232, std::numeric_limits<std::uint64_t>::max(), pacing_burst);
+}
+
 TEST_CASE("QUIC batching preserves the refundable packet charge across the idle credit rate cap")
 {
     using namespace quic::detail;
@@ -3130,7 +3158,7 @@ TEST_CASE("QUIC keeps the ACK delay timestamp only until first submission")
     for (int i = 0; i < 2; ++i)
     {
         REQUIRE(
-            c.send_packet<false>(kind::application, frame, {}, nullptr, {}, packet_probe::none, never, 0, stamp_slot)
+            c.send_packet<false>(kind::application, frame, {}, nullptr, {}, packet_probe::none, nullptr, 0, stamp_slot)
         );
     }
     REQUIRE(port.packets.size() == 2);

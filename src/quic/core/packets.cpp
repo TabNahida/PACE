@@ -103,7 +103,7 @@ bool connection_state::send_on(
     if (!id)
     {
         return send_packet<
-            tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose, never, ack_path);
+            tracing>(kind::application, payload, std::move(content), nullptr, {}, purpose, nullptr, ack_path);
     }
     // An abandoned path has released its peer CIDs and a validating one may not hold any yet; a stale selected
     // path can name either.
@@ -119,7 +119,7 @@ bool connection_state::send_on(
         &route,
         paths.at(id).peer_ids.begin()->second.id,
         purpose,
-        never,
+        nullptr,
         ack_path
     );
 }
@@ -135,7 +135,7 @@ bool connection_state::send_packet(
     const path_view* probe,
     bytes probe_cid,
     packet_probe purpose,
-    stamp pacing_time,
+    pacing_turn* turn,
     std::optional<std::uint32_t> ack_path,
     std::optional<ack_delay_slot> ack_delay
 )
@@ -246,7 +246,7 @@ bool connection_state::send_packet(
     }
     const bool paced = level == kind::application && (content || purpose == packet_probe::mtu);
     const auto& binding = controller_for(path_id);
-    const auto burst = socket->batched && pacing_time != never
+    const auto burst = socket->batched && turn
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
                            : pacing_burst;
     // One eligible jumbo datagram may exceed the earned batch budget. Charge its full pacing interval.
@@ -325,8 +325,8 @@ bool connection_state::send_packet(
     buffer traced_body;
     send_slice slice;
     std::optional<ack_stamp> restamp;
-    if (!tracing && pacing_time != never && level == kind::application && socket->batched && !socket->transformed
-        && !probe && !closing && size <= ethernet_payload)
+    if (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe && !closing
+        && size <= ethernet_payload)
     {
         slice = socket->acquire_slice(size);
         // Outstanding sends can pin the worker's slabs. Keep sealing and
@@ -667,9 +667,9 @@ bool connection_state::send_packet(
             }
         }
         const auto rate = std::max<std::uint64_t>(1, binding.rate(binding.controller));
-        if (pacing_time != never)
+        if (turn)
         {
-            const auto timing = pace_packet(r.next_send, pacing_time, size, rate, burst);
+            const auto timing = turn->pace(r.next_send, size, rate, burst);
             r.next_send = timing.next_send;
             inserted.pacing_charge = timing.charge;
         }
@@ -1175,7 +1175,7 @@ template bool connection_state::send_packet<false>(
     const path_view*,
     bytes,
     packet_probe,
-    stamp,
+    pacing_turn*,
     std::optional<std::uint32_t>,
     std::optional<ack_delay_slot>
 );
@@ -1186,7 +1186,7 @@ template bool connection_state::send_packet<true>(
     const path_view*,
     bytes,
     packet_probe,
-    stamp,
+    pacing_turn*,
     std::optional<std::uint32_t>,
     std::optional<ack_delay_slot>
 );

@@ -96,6 +96,30 @@ inline packet_pacing pace_packet(
     return {std::max(next, now - credit) + charge, charge};
 }
 
+// One flush uses a single eligibility time. Only reuse the arithmetic:
+// the controller is read after every send and the exact charge remains
+// refundable on rejection, including for short and resized packets.
+struct pacing_turn
+{
+    stamp time;
+    std::size_t size{};
+    std::uint64_t rate{};
+    std::size_t burst{};
+    packet_pacing earliest{};
+
+    packet_pacing pace(stamp next, std::size_t length, std::uint64_t new_rate, std::size_t budget)
+    {
+        if (length != size || new_rate != rate || budget != burst)
+        {
+            size = length;
+            rate = new_rate;
+            burst = budget;
+            earliest = pace_packet(stamp::min(), time, size, rate, burst);
+        }
+        return {std::max(next + earliest.charge, earliest.next_send), earliest.charge};
+    }
+};
+
 enum class packet_probe : std::uint8_t
 {
     none,
@@ -1985,7 +2009,7 @@ struct connection_state
         const path_view* probe = nullptr,
         bytes probe_cid = {},
         packet_probe purpose = packet_probe::none,
-        stamp pacing_time = never,
+        pacing_turn* turn = nullptr,
         std::optional<std::uint32_t> ack_path = {},
         std::optional<ack_delay_slot> ack_delay = {}
     );

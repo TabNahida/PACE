@@ -1682,7 +1682,7 @@ void connection_state::flush()
                     nullptr,
                     {},
                     packet_probe::none,
-                    never,
+                    nullptr,
                     0,
                     restamp ? std::optional<ack_delay_slot>(slot) : std::nullopt
                 ))
@@ -1696,8 +1696,9 @@ void connection_state::flush()
         {
             send_due_ack();
         }
-        const auto pacing_time = tx_level == kind::application && s.pending.size() > 1 ? now : never;
-        if (pacing_time != never)
+        pacing_turn turn{.time = now};
+        auto* pacing = tx_level == kind::application && s.pending.size() > 1 && now != never ? &turn : nullptr;
+        if (pacing)
         {
             const auto deadline = batch_deadline(s);
             if (deadline > now && deadline > next_send)
@@ -1803,7 +1804,7 @@ void connection_state::flush()
                 auto packet = single_stream ? std::exchange(content, {}) : content;
                 const auto payload = bytes{packet->data};
                 if (!send_packet<
-                        tracing>(tx_level, payload, std::move(packet), nullptr, {}, packet_probe::none, pacing_time))
+                        tracing>(tx_level, payload, std::move(packet), nullptr, {}, packet_probe::none, pacing))
                 {
                     break;
                 }
