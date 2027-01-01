@@ -5482,6 +5482,87 @@ TEST_CASE("native QUIC times out idle streams and retains a shared listener")
     );
 }
 
+TEST_CASE("QUIC credits small reads without a clock lookup until either window needs an update")
+{
+    using namespace quic::detail;
+
+    struct timed_engine : engine
+    {
+        using engine::engine;
+        mutable unsigned reads{};
+        stamp current{1s};
+
+        stamp now() const override
+        {
+            ++reads;
+            return current;
+        }
+    };
+
+    pace::io_context io;
+    auto owner = std::make_shared<timed_engine>(
+        io,
+        pace::udp::endpoint{"127.0.0.1", 0},
+        std::make_shared<configuration>(pace::tls::config{}, quic::detail::role::client),
+        quic::detail::engine_access::factory<fixed_policies>()
+    );
+    connection_state c(owner);
+    c.queued = true;
+    c.srtt = 10ms;
+    auto stream = std::make_shared<stream_buffer>();
+    c.streams.insert(stream);
+    const auto& pending = c.space(kind::application).pending;
+    c.window = {256, 256, 0, owner->current};
+    stream->window = {128, 128, 0, owner->current};
+    stream->highest = 128;
+    owner->reads = 0;
+    SUBCASE("one clock read even when both windows advance")
+    {
+        for (unsigned i = 0; i < 63; ++i)
+        {
+            c.consumed(*stream, 1);
+        }
+        CHECK(stream->window.consumed == 63);
+        CHECK(c.window.consumed == 63);
+        CHECK(owner->reads == 0);
+        CHECK(pending.empty());
+        owner->current += 20ms;
+        c.consumed(*stream, 1);
+        CHECK(owner->reads == 1);
+        CHECK(stream->window.limit == 192);
+        CHECK(c.window.limit == 256);
+        CHECK(pending.size() == 1);
+        owner->current += 1ms;
+        c.consumed(*stream, 63);
+        CHECK(owner->reads == 1);
+        c.consumed(*stream, 1);
+        CHECK(owner->reads == 2);
+        CHECK(stream->window.size == 256);
+        CHECK(stream->window.limit == 384);
+        CHECK(c.window.size == 256);
+        CHECK(c.window.limit == 384);
+        CHECK(pending.size() == 3);
+    }
+    SUBCASE("releasing a final unread suffix replenishes connection credit")
+    {
+        stream->window = {512, 512, 0, owner->current};
+        stream->final_size = stream->highest;
+        stream->finish = true;
+        stream->fin_acked = true;
+        c.consumed(*stream, 127);
+        CHECK(owner->reads == 0);
+        c.release(*stream);
+        CHECK(owner->reads == 1);
+        CHECK(stream->window.consumed == 128);
+        CHECK(stream->window.limit == 512);
+        CHECK(c.window.consumed == 128);
+        CHECK(c.window.limit == 640);
+        CHECK(pending.size() == 1);
+        CHECK(c.streams.empty());
+        CHECK(c.stream_closed(stream->id));
+    }
+}
+
 TEST_CASE("a blocked peer can reclaim consumed receive credit before the next batched update")
 {
     quic::detail::receive_window window{1024, 1024};

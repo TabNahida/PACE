@@ -138,9 +138,9 @@ void stream_buffer::clear_receive()
 
 namespace
 {
-bool credit_due(const receive_window& window) noexcept
+bool credit_due(const receive_window& window, std::uint64_t amount = 0) noexcept
 {
-    return window.limit - window.consumed <= window.size / 2;
+    return window.limit - (window.consumed + amount) <= window.size / 2;
 }
 } // namespace
 
@@ -383,9 +383,9 @@ void connection_state::receive_stream(
 
 void connection_state::consumed(stream_buffer& s, std::uint64_t n)
 {
-    // After application release each STREAM ACK rechecks retirement without
-    // consuming input. Only a credit update needs the host clock.
-    if (n || credit_due(s.window) || credit_due(window))
+    // Only an actual window update needs the host clock. Count small
+    // reads immediately so blocked peers and release see the full credit.
+    if (credit_due(s.window, n) || credit_due(window, n))
     {
         const auto time = now();
         if (s.window.advance(n, srtt, owner->config->max_stream_window, time) && !s.final_size)
@@ -397,13 +397,22 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
             enqueue(kind::application, wire::encode(wire::max_data_frame{window.limit}));
         }
     }
+    else if (n)
+    {
+        s.window.consumed += n;
+        window.consumed += n;
+    }
+    if (!s.released)
+    {
+        return;
+    }
     const bool uni = (s.id & 2) != 0;
     const bool ours = (s.id & 1) == server();
     const bool receive_complete = (uni && ours) || s.final_size.has_value();
     // After a RESET_STREAM_AT, once the bytes it still delivers are acknowledged.
     const bool send_complete = (uni && !ours) || (s.send_reset && s.acknowledged >= s.reliable_size)
                                || (s.fin_acked && s.acknowledged == s.total);
-    if (!s.released || !receive_complete || !send_complete)
+    if (!receive_complete || !send_complete)
     {
         return;
     }
