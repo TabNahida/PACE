@@ -4,6 +4,7 @@
 #include "http/drain.hpp"
 #include "http/host_pattern.hpp"
 #include "http/url.hpp"
+#include "net/socket_address.hpp"
 #if defined(PACE_HAS_HTTP2) && defined(PACE_HAS_TLS)
 #include "http2/pool.hpp"
 #endif
@@ -478,6 +479,21 @@ TEST_CASE("HTTP authority validation borrows the original spelling and shares UR
     CHECK_THROWS_AS((void)h::http_url::split_host_port(embedded), std::invalid_argument);
     CHECK_FALSE(h::http_url::valid_connect_authority(embedded));
     CHECK_FALSE(h::http_url::valid_connect_authority("[192.0.2.1]:443"));
+    // The platform decides which leading-zero spellings are numeric.
+    for (const auto& host : {std::string("192.000.002.001"), std::string(64, '0') + "1.2.3.4"})
+    {
+        CAPTURE(host);
+        bool accepted = true;
+        try
+        {
+            (void)net::parse_socket_address(host, 443, address_family::ipv4);
+        }
+        catch (const std::invalid_argument&)
+        {
+            accepted = false;
+        }
+        CHECK(h::http_url::valid_connect_authority(host + ":443") == accepted);
+    }
 }
 
 TEST_CASE("HTTP applications constructed with empty braces keep automatic OPTIONS disabled")
@@ -995,7 +1011,13 @@ TEST_CASE("http::app validates repeated authorities when there is only one site"
         [](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
         {
             h1::connection client(co_await tcp::connect(bound.front()));
-            for (const auto* host : {"A.Example.Test.:8080", "A.Example.Test.:8080", "192.0.2.1:00080", "[::1]:443"})
+            for (const auto* host :
+                 {"A.Example.Test.:8080",
+                  "A.Example.Test.:8080",
+                  "192.0.2.1:00080",
+                  "[::1]:443",
+                  "[2001:db8:1:2:3:4:5:6]:0443",
+                  "Edge.Regional.Europe.Example.Test.:8080"})
             {
                 require((co_await client.request(get(host))).body == "default", "single site lost a valid authority");
             }

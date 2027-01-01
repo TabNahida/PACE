@@ -39,6 +39,20 @@ namespace pace::http
 {
 namespace
 {
+// A DNS name with a final dot and :65535 fits in 260 bytes. An
+// unusually long port with leading zeroes must not pin its input.
+void retain_authority(std::string& raw, std::string_view value)
+{
+    if (value.size() <= 260)
+    {
+        raw.assign(value);
+    }
+    else
+    {
+        raw.clear();
+    }
+}
+
 // Keep only a parsed name. The same worker can serve different apps, sites
 // and certificates, so each request still selects and checks its own site.
 struct authority_name
@@ -51,16 +65,7 @@ struct authority_name
         if (value.empty() || value != raw)
         {
             auto parsed = parse_authority(value);
-            // A DNS name with a final dot and :65535 fits in 260 bytes. An
-            // unusually long port with leading zeroes must not pin its input.
-            if (value.size() <= 260)
-            {
-                raw.assign(value);
-            }
-            else
-            {
-                raw.clear();
-            }
+            retain_authority(raw, value);
             normalized = std::move(parsed.name);
         }
         return normalized;
@@ -369,19 +374,21 @@ private:
             std::string_view name = host;
             if (table_->handlers.size() == 1)
             {
-                // There is no alternate site or certificate, but malformed
-                // authorities must still be rejected on every protocol.
+                // A single site needs a valid authority on every protocol,
+                // but never needs a canonical name for lookup.
                 if (!host.empty())
                 {
                     if constexpr (detail::cache_request_fields)
                     {
-                        static thread_local authority_name last_single_host;
-                        (void)last_single_host.get(host);
+                        static thread_local std::string last_single_host;
+                        if (host != last_single_host)
+                        {
+                            (void)http_url::split_host_port(host);
+                            retain_authority(last_single_host, host);
+                        }
                     }
                     else
                     {
-                        // No site lookup needs a canonical name. Validate the
-                        // current authority without formatting numeric hosts.
                         (void)http_url::split_host_port(host);
                     }
                 }

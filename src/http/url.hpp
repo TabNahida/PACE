@@ -3,11 +3,11 @@
 #include <pace/net/address.hpp>
 #include <pace/net/tcp.hpp>
 #include "http/host_pattern.hpp"
+#include "http/multiplex_fields.hpp"
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
 #endif
-#include <algorithm>
 #include <charconv>
 
 namespace pace::http::http_url
@@ -27,6 +27,7 @@ inline bool valid_hostname(std::string_view host) noexcept
     {
         return false;
     }
+    static constexpr auto allowed = multiplex_fields::character_table("-");
     while (!host.empty())
     {
         const auto dot = host.find('.');
@@ -35,12 +36,9 @@ inline bool valid_hostname(std::string_view host) noexcept
         {
             return false;
         }
-        for (char c : label)
+        if (!multiplex_fields::valid_uri_chars(label, allowed, false))
         {
-            if ((c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-')
-            {
-                return false;
-            }
+            return false;
         }
         if (dot == std::string_view::npos)
         {
@@ -73,6 +71,7 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
     const bool bracketed = authority.front() == '[';
     if (bracketed)
     {
+        result.numeric = true;
         const auto end = authority.find(']');
         if (end == std::string_view::npos)
         {
@@ -91,9 +90,14 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
     }
     else
     {
-        const auto colon = authority.find(':');
+        // A digits-and-dots prefix reaching the delimiter identifies IPv4
+        // without another pass over the complete host.
+        static constexpr auto digits_dots = multiplex_fields::add_characters({}, "0123456789.");
+        const auto next = multiplex_fields::uri_prefix_length(authority, digits_dots, false);
+        result.numeric = next == authority.size() || authority[next] == ':';
+        const auto colon = result.numeric ? next : authority.find(':', next);
         host = authority.substr(0, colon);
-        if (colon != std::string_view::npos)
+        if (colon < authority.size())
         {
             explicit_port = true;
             port = authority.substr(colon + 1);
@@ -110,15 +114,19 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
         result.port = static_cast<std::uint16_t>(parsed);
     }
     // Do not fall back to DNS for a malformed numeric literal.
-    if (bracketed || std::all_of(host.begin(), host.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; }))
+    if (result.numeric)
     {
         const auto family = bracketed ? address_family::ipv6 : address_family::ipv4;
-        if (!canonical_ip && host.size() < INET6_ADDRSTRLEN)
+        if (host.size() < INET6_ADDRSTRLEN)
         {
             const auto address = net::ip_address::parse(host);
             if (!address || address->family() != family)
             {
                 throw std::invalid_argument("invalid URL host");
+            }
+            if (canonical_ip)
+            {
+                *canonical_ip = address->to_string();
             }
         }
         else
@@ -138,7 +146,6 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
                 throw std::invalid_argument("invalid URL host");
             }
         }
-        result.numeric = true;
     }
     else if (!valid_hostname(host))
     {
