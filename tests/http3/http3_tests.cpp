@@ -251,7 +251,7 @@ pace::task<std::string> read_all(pace::quic::stream& stream)
     co_return result;
 }
 
-pace::task<void> raw_server(fixture& test, bool malformed)
+pace::task<void> raw_server(fixture& test, std::string fields = bytes({0xd9}))
 {
     auto connection = co_await test.listener->accept();
     auto controls = co_await raw_controls(connection);
@@ -266,10 +266,8 @@ pace::task<void> raw_server(fixture& test, bool malformed)
         }
         const auto request = co_await read_all(stream);
         require(!request.empty() && request[0] == 1, "client emitted HEADERS frame");
-        // QPACK prefix 0,0 + indexed static :status=200 (25). Optional
-        // content-length=5 then DATA="wire" exposes truncated-message handling.
-        auto response = malformed ? bytes({1, 6, 0, 0, 0xd9, 0x54, 1, '5', 0, 4}) : bytes({1, 3, 0, 0, 0xd9, 0, 4});
-        response += "wire";
+        // Static QPACK prefix, caller-provided fields, then one DATA frame.
+        auto response = bytes({1, static_cast<unsigned>(fields.size() + 2), 0, 0}) + fields + bytes({0, 4}) + "wire";
         co_await stream.write_all(pace::as_bytes(response));
         stream.finish_write();
         // Keep the connection and critical streams alive until the client closes.
@@ -304,7 +302,7 @@ pace::task<void> raw_server_client(fixture& test, bool malformed, bool& complete
     {
         rejected = true;
     }
-    require(rejected == malformed, "malformed content-length not rejected");
+    require(rejected == malformed, "unexpected HTTP/3 response acceptance");
     complete = true;
     test.io.stop();
 }
@@ -381,12 +379,21 @@ pace::task<void> raw_client(fixture& test, bool& complete)
 
 void interop_server(const std::filesystem::path& certs)
 {
-    for (bool malformed : {false, true})
+    const auto ok = bytes({0xd9}); // :status=200
+    for (const auto& fields : {
+             ok,
+             bytes({0xd9, 0x54, 1, '5'}), // DATA shorter than content-length
+             bytes({0xd9, 0xd9}),         // duplicate :status
+             bytes({0x5f, 9, 0, 0xd9}),   // empty :status followed by a valid one
+             bytes({0xd1, 0xd9}),         // request pseudo-field in a response
+             bytes({0xdd, 0xd9}),         // status following a regular field
+         })
     {
-        CAPTURE(malformed);
+        const bool malformed = fields != ok;
+        CAPTURE(fields);
         fixture test(certs);
         bool complete = false;
-        test.io.spawn(raw_server(test, malformed));
+        test.io.spawn(raw_server(test, fields));
         test.io.spawn(raw_server_client(test, malformed, complete));
         test.io.run();
         require(complete, "independent server incomplete");
@@ -805,7 +812,7 @@ void incoming_limit(const std::filesystem::path& certs)
 {
     fixture test(certs);
     bool complete = false;
-    test.io.spawn(raw_server(test, false));
+    test.io.spawn(raw_server(test));
     test.io.spawn(bounded_client(test, complete));
     test.io.run();
     require(complete, "incoming limit check incomplete");
@@ -1014,7 +1021,7 @@ TEST_CASE("HTTP/3 stream credit admits 130 concurrent requests")
     stream_credit(certificates());
 }
 
-TEST_CASE("HTTP/3 client handles an independent raw server and rejects a malformed content-length")
+TEST_CASE("HTTP/3 client accepts a raw server and rejects malformed lengths and response pseudo-fields")
 {
     interop_server(certificates());
 }

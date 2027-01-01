@@ -888,24 +888,20 @@ struct session
     {
         std::string_view status;
         regular_fields regular;
-        unsigned seen = 0;
         bool saw_regular = false;
         for (const auto& field : block)
         {
             charge_fields(state, field);
             if (field.name.starts_with(':'))
             {
-                const auto index = wire::pseudo_index(field.name);
-                if (trailers || saw_regular || index == wire::pseudo_names.size() || (seen & (1U << index))
+                // A response permits exactly one :status and no other pseudo-fields.
+                // Reject even an empty first value before testing for a duplicate.
+                if (trailers || saw_regular || !status.empty() || field.name != ":status" || field.value.size() != 3
                     || !validation::valid_field_value(field.value))
                 {
                     throw wire::stream_error{wire::message_error};
                 }
-                seen |= 1U << index;
-                if (field.name == ":status")
-                {
-                    status = field.value;
-                }
+                status = field.value;
             }
             else
             {
@@ -926,7 +922,7 @@ struct session
         }
         auto length = regular.length;
         unsigned code = 0;
-        if (seen != 32 || status.size() != 3)
+        if (status.empty())
         {
             throw wire::stream_error{wire::message_error};
         }
