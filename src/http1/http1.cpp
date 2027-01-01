@@ -4712,30 +4712,18 @@ struct handler_reply
     }
 };
 
-// Keep only transport state while waiting for a keep-alive request. Request,
-// response and handler temporaries occupy a pooled frame while it is active.
-template <class Transport, class Handler>
-struct server_session
+// All plain HTTP/1 roots in one listener group use the same handler,
+// cancellation scope, observation hooks and send-stall ticker.
+template <class Handler>
+struct session_settings
 {
-    Transport& stream;
     const Handler& handle;
     const server_options& options;
-    std::string& pending;
     drain_signal* drain = nullptr;
-    std::conditional_t<std::is_same_v<Transport, tcp::stream>, request_window, std::string> window{};
-    std::unique_ptr<std::string> forwarded_fields{};
-    // The reader and its directly awaited response tasks share one cancellation
-    // scope. Keep the token alive through socket_wait teardown and every batch.
+    socket_cancellations* shared = nullptr;
     cancellation_token cancellation{};
-    std::optional<socket_deadline> socket_wait{};
-    std::shared_ptr<const connection_info> connection{};
-    phase_deadline deadline{};
     std::shared_ptr<stall_ticker> ticker{};
     const http::detail::handler_base* reports = nullptr;
-    std::unique_ptr<response_batch> batch{};
-    bool transferable = false;
-    bool idle = false;
-    bool drained = false;
     // The root owns a fixed stream capability. A live router advertises it
     // even when none of its current paths stream.
     const bool may_stream = [&]
@@ -4751,10 +4739,39 @@ struct server_session
     const bool shorter_head =
         options.header_timeout && (!options.request_timeout || *options.header_timeout < *options.request_timeout);
 
+    void initialize(io_context& io, cancellation_token parent)
+    {
+        cancellation = std::move(parent);
+        ticker = send_stall::watch(io, options.send_timeout);
+        if constexpr (std::is_same_v<Handler, handler>)
+        {
+            reports = http::detail::report_source(handle);
+        }
+    }
+};
+
+// Keep only the transport and in-flight state with an idle connection.
+template <class Transport, class Handler>
+struct server_session
+{
+    Transport& stream;
+    const session_settings<Handler>& settings;
+    std::string& pending;
+    std::conditional_t<std::is_same_v<Transport, tcp::stream>, request_window, std::string> window{};
+    std::unique_ptr<std::string> forwarded_fields{};
+    std::optional<socket_deadline> socket_wait{};
+    std::shared_ptr<const connection_info> connection{};
+    phase_deadline deadline{};
+    std::unique_ptr<response_batch> batch{};
+    bool transferable = false;
+    bool idle = false;
+    bool drained = false;
+
     task<void> flush_batch(send_stall& stall, std::chrono::steady_clock::time_point request_start = {})
     {
         // The next request's body budget excludes waiting for earlier responses.
-        const bool reading = request_start != std::chrono::steady_clock::time_point{} && options.request_timeout;
+        const bool reading =
+            request_start != std::chrono::steady_clock::time_point{} && settings.options.request_timeout;
         const auto before = reading ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (reading)
         {
@@ -4779,7 +4796,7 @@ struct server_session
             }
             catch (const std::system_error&)
             {
-                cancellation.throw_if_cancelled();
+                settings.cancellation.throw_if_cancelled();
                 stall.end();
                 throw;
             }
@@ -4792,7 +4809,7 @@ struct server_session
         if (reading)
         {
             const auto waited = std::chrono::steady_clock::now() - before;
-            deadline.start(stream, options.request_timeout, nullptr, request_start + waited);
+            deadline.start(stream, settings.options.request_timeout, nullptr, request_start + waited);
         }
         // MSVC needs a coroutine keyword even when the TCP-only awaits are discarded.
         co_return;
@@ -4800,9 +4817,9 @@ struct server_session
 
     void note_error(unsigned error_status) const
     {
-        if (drain && drain->counts && error_status != 500 && error_status != 501)
+        if (settings.drain && settings.drain->counts && error_status != 500 && error_status != 501)
         {
-            drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
+            settings.drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -4810,7 +4827,7 @@ struct server_session
     {
         deadline.pause();
         note_error(status);
-        send_stall stall(stream, ticker.get(), options.send_timeout);
+        send_stall stall(stream, settings.ticker.get(), settings.options.send_timeout);
         response outgoing{.status = status, .body = std::string(reason(status)) + "\n"};
         bool keep_alive = false;
         if (co_await write_response(stream, outgoing, keep_alive, head_request, false, stall))
@@ -4839,10 +4856,10 @@ struct server_session
         std::optional<parsed_request> current;
         std::optional<response_buffer> single;
         unsigned retained = 0;
-        send_stall stall(stream, ticker.get(), options.send_timeout);
+        send_stall stall(stream, settings.ticker.get(), settings.options.send_timeout);
         for (;;)
         {
-            const auto& bounds = options.bounds;
+            const auto& bounds = settings.options.bounds;
             auto& incoming = current.has_value() ? *current : current.emplace();
             auto* previous = batch ? batch->previous.cache() : nullptr;
             const auto repeated = previous ? previous->repeated : 0U;
@@ -4875,11 +4892,12 @@ struct server_session
                 deadline.check();
                 // A buffered route with no body or admission hook has already
                 // received every byte. There is no request phase left to arm.
-                if (shorter_head
-                    && (options.admit || may_stream || incoming.frame.chunked || incoming.frame.length.value_or(0)))
+                if (settings.shorter_head
+                    && (settings.options.admit || settings.may_stream || incoming.frame.chunked
+                        || incoming.frame.length.value_or(0)))
                 {
                     // Admission and body reads inherit the original request budget.
-                    deadline.start(stream, options.request_timeout, nullptr, now);
+                    deadline.start(stream, settings.options.request_timeout, nullptr, now);
                 }
                 auto& message = incoming.message;
                 if (!connection)
@@ -4911,23 +4929,23 @@ struct server_session
                 {
                     if (!rejected)
                     {
-                        if (const auto* root = http::detail::handler_access::get(handle))
+                        if (const auto* root = http::detail::handler_access::get(settings.handle))
                         {
                             error_status = root->resolve_authority(message, site);
                         }
-                        if (error_status == 400 && drain && drain->counts)
+                        if (error_status == 400 && settings.drain && settings.drain->counts)
                         {
-                            drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
+                            settings.drain->counts->http1_errors.fetch_add(1, std::memory_order_relaxed);
                         }
                     }
                 }
                 std::optional<std::size_t> admitted_body_limit;
-                if (!rejected && !error_status && options.admit)
+                if (!rejected && !error_status && settings.options.admit)
                 {
                     admission selected;
                     try
                     {
-                        selected = options.admit(
+                        selected = settings.options.admit(
                             request_head{
                                 message.method,
                                 message.target,
@@ -4969,7 +4987,9 @@ struct server_session
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
                         if (const auto* route =
-                                may_stream ? http::detail::select_stream(site ? *site : handle, message) : nullptr)
+                                settings.may_stream
+                                    ? http::detail::select_stream(site ? *site : settings.handle, message)
+                                    : nullptr)
                         {
                             input.compact();
                             if (batch)
@@ -4979,11 +4999,11 @@ struct server_session
                             auto& outgoing = reply.emplace(response{.content_type = {}});
                             // The selected function can borrow a live table even after the handler moves the request.
                             const auto pinned = message.route_snapshot;
-                            if (reports)
+                            if (settings.reports)
                             {
-                                delivery.begin(*reports, message, 0);
+                                delivery.begin(*settings.reports, message, 0);
                             }
-                            failure.remember(options.on_error, message);
+                            failure.remember(settings.options.on_error, message);
                             bool committed = false;
                             try
                             {
@@ -5006,7 +5026,7 @@ struct server_session
                                                 outgoing,
                                                 message.keep_alive && count + 1 < bounds.max_requests_per_connection,
                                                 stall,
-                                                drain,
+                                                settings.drain,
                                                 committed,
                                                 *socket_wait,
                                                 *forwarded_fields,
@@ -5030,7 +5050,7 @@ struct server_session
                                         committed,
                                         deadline,
                                         stall,
-                                        drain,
+                                        settings.drain,
                                         delivery.get()
                                     ))
                                 {
@@ -5048,12 +5068,12 @@ struct server_session
                             }
                             catch (const std::system_error& error)
                             {
-                                if (!options.on_error || http::detail::disconnected(error.code())
+                                if (!settings.options.on_error || http::detail::disconnected(error.code())
                                     || error.code() == std::errc::timed_out || !stream.is_open())
                                 {
                                     throw;
                                 }
-                                replacement = failure.report(options.on_error, outgoing, committed);
+                                replacement = failure.report(settings.options.on_error, outgoing, committed);
                                 if (committed || !replacement)
                                 {
                                     throw;
@@ -5062,7 +5082,7 @@ struct server_session
                             }
                             catch (...)
                             {
-                                replacement = failure.report(options.on_error, outgoing, committed);
+                                replacement = failure.report(settings.options.on_error, outgoing, committed);
                                 if (committed)
                                 {
                                     co_return false;
@@ -5146,24 +5166,26 @@ struct server_session
                 try
                 {
                     const auto* routed =
-                        reports ? delivery.begin(*reports, incoming.message, incoming.message.body.size()) : nullptr;
-                    failure.remember(options.on_error, incoming.message);
+                        settings.reports
+                            ? delivery.begin(*settings.reports, incoming.message, incoming.message.body.size())
+                            : nullptr;
+                    failure.remember(settings.options.on_error, incoming.message);
                     // The session owns the handler and the request throughout dispatch.
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
                         auto& message = incoming.message;
-                        const auto& target = routed ? *routed : site ? *site : handle;
+                        const auto& target = routed ? *routed : site ? *site : settings.handle;
                         // A body read can flush the batch. Do not borrow its
                         // route hint until all request bytes are accounted for.
                         auto* hint = batch ? batch->previous.route(repeated) : nullptr;
                         const auto* chosen = recent_route::resolve(target, message, reply, hint);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
-                            cancellation.throw_if_cancelled();
+                            settings.cancellation.throw_if_cancelled();
                             batchable = batch || !input.remaining().empty();
                             read_only = chosen->reads_request_sync;
                             reply.emplace(handler_reply{*chosen, message});
-                            cancellation.throw_if_cancelled();
+                            settings.cancellation.throw_if_cancelled();
                         }
                         else if (chosen)
                         {
@@ -5178,11 +5200,11 @@ struct server_session
                             // Dynamic dispatch still needs its coroutine's selection pin.
                             if (chosen->start_async && !message.route_snapshot)
                             {
-                                cancellation.throw_if_cancelled();
+                                settings.cancellation.throw_if_cancelled();
                                 http::detail::handler_base::async_binding active;
                                 reply = co_await chosen->start_async(*chosen, message, active);
                                 // A factory can return a task bound to another token.
-                                cancellation.throw_if_cancelled();
+                                settings.cancellation.throw_if_cancelled();
                             }
                             else
                             {
@@ -5193,7 +5215,7 @@ struct server_session
                     else
                     {
                         input.compact();
-                        reply = co_await handle(std::move(incoming.message));
+                        reply = co_await settings.handle(std::move(incoming.message));
                     }
                 }
                 catch (const std::system_error& error)
@@ -5209,7 +5231,7 @@ struct server_session
                     }
                     if (!http::detail::disconnected(error.code()))
                     {
-                        replacement = failure.report(options.on_error, *reply, false);
+                        replacement = failure.report(settings.options.on_error, *reply, false);
                     }
                     error_status = 500;
                 }
@@ -5223,7 +5245,7 @@ struct server_session
                     {
                         reply.emplace(response{.content_type = {}});
                     }
-                    replacement = failure.report(options.on_error, *reply, false);
+                    replacement = failure.report(settings.options.on_error, *reply, false);
                     error_status = 500;
                 }
                 if (error_status)
@@ -5240,10 +5262,11 @@ struct server_session
                 throw std::logic_error("HTTP/1 dispatch completed without a response");
             }
             auto& outgoing = *reply;
-            keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
+            keep_alive = keep_alive && !outgoing.close && !(settings.drain && settings.drain->requested());
             if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
-                if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
+                if (batchable && keep_alive && !http10 && !settings.reports && !settings.options.admit
+                    && !settings.options.on_error)
                 {
                     const auto more =
                         response_batch::next_ready(input.remaining(), bounds.max_header_bytes, batch.get());
@@ -5278,16 +5301,16 @@ struct server_session
                         // head. Stay in the active frame only while the batch has room.
                         // Reapply the normal per-request budgets and cancellation check.
                         ++count;
-                        now = options.request_timeout || options.header_timeout
+                        now = settings.options.request_timeout || settings.options.header_timeout
                                   ? std::chrono::steady_clock::now()
                                   : std::chrono::steady_clock::time_point{};
                         deadline.start(
                             stream,
-                            shorter_head ? options.header_timeout : options.request_timeout,
+                            settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
                             nullptr,
                             now
                         );
-                        cancellation.throw_if_cancelled();
+                        settings.cancellation.throw_if_cancelled();
                         head_request = input.remaining().starts_with("HEAD ");
                         early = false;
                         received = *more;
@@ -5315,7 +5338,7 @@ struct server_session
                 if (!delivery.get() && keep_alive && !head_request && !http10 && pending.empty())
                 {
 #if defined(__linux__)
-                    if (prepared && deadline.can_watch_write(options.send_timeout)
+                    if (prepared && deadline.can_watch_write(settings.options.send_timeout)
                         && socket_completion_access::enabled(stream.context(), false))
                     {
                         *prepared = response_prefix::copy_inline(window, outgoing);
@@ -5399,7 +5422,7 @@ struct server_session
         if constexpr (std::is_same_v<Transport, tcp::stream>)
         {
 #if defined(__linux__)
-            if (prepared && deadline.can_watch_write(options.send_timeout)
+            if (prepared && deadline.can_watch_write(settings.options.send_timeout)
                 && socket_completion_access::enabled(stream.context(), false))
             {
                 *prepared = response_batch::prepare_send(batch, window);
@@ -5409,7 +5432,7 @@ struct server_session
             try
             {
                 // Both sources own the complete bytes through a partial write.
-                cancellation.throw_if_cancelled();
+                settings.cancellation.throw_if_cancelled();
                 const auto wire =
                     single ? std::string_view(single->bytes) : response_batch::prepare_send(batch, window);
                 if (auto write = start_write(stream, wire, {}, stall))
@@ -5423,13 +5446,13 @@ struct server_session
                         co_await std::move(*write);
                     }
                 }
-                cancellation.throw_if_cancelled();
+                settings.cancellation.throw_if_cancelled();
             }
             catch (const std::system_error&)
             {
                 // Closing a stalled socket wakes both readiness and posted
                 // writes with a transport error. A parent cancellation wins.
-                cancellation.throw_if_cancelled();
+                settings.cancellation.throw_if_cancelled();
                 stall.end();
                 throw;
             }
@@ -5522,21 +5545,28 @@ struct accepted_root
     }
 };
 
+// The group joins all accepted roots before releasing its settings. Borrowed
+// connections keep their own value, including the awaiting task's cancellation.
+template <class Handler, class Owner>
+using session_input = std::
+    conditional_t<std::is_same_v<Owner, accepted_root>, const session_settings<Handler>&, session_settings<Handler>>;
+
 template <bool direct, class Socket, class Handler, class Owner>
 task<void> run_session(
     Socket stream,
-    const Handler& handle,
-    const server_options& options,
+    session_input<Handler, Owner> settings,
     std::string pending,
     pace::deadline first_head,
-    drain_signal* drain,
-    socket_cancellations* shared,
     Owner owner
 )
 {
     using transport_type = std::remove_reference_t<Socket>;
     try
     {
+        if constexpr (!std::is_same_v<Owner, accepted_root>)
+        {
+            settings.initialize(stream.context(), co_await this_task::cancellation());
+        }
         do
         {
             if constexpr (std::is_same_v<Owner, accepted_root>)
@@ -5544,12 +5574,8 @@ task<void> run_session(
                 owner.lifetime.check();
                 stream.set_no_delay();
             }
-            const auto& bounds = options.bounds;
-            server_session<transport_type, Handler> session{stream, handle, options, pending, drain};
-            if constexpr (std::is_same_v<Handler, handler>)
-            {
-                session.reports = http::detail::report_source(handle);
-            }
+            const auto& bounds = settings.options.bounds;
+            server_session<transport_type, Handler> session{stream, settings, pending};
             tcp::stream* socket = nullptr;
             if constexpr (std::is_same_v<transport_type, tcp::stream>)
             {
@@ -5561,18 +5587,8 @@ task<void> run_session(
                 socket = tls::detail::driver::tcp_transport(stream);
             }
 #endif
-            if constexpr (std::is_same_v<Owner, accepted_root>)
-            {
-                session.cancellation = shared->parent;
-            }
-            else
-            {
-                session.cancellation = co_await this_task::cancellation();
-            }
-            // Keep a stable reference to the same cancellation scope across native
-            // and fallback reads. The session owns it for the entire connection.
-            auto* wait =
-                socket ? &session.socket_wait.emplace(stream.context(), session.cancellation, shared) : nullptr;
+            auto* wait = socket ? &session.socket_wait.emplace(stream.context(), settings.cancellation, settings.shared)
+                                : nullptr;
             if constexpr (requires { stream.take_early_data(); })
             {
                 auto early = stream.take_early_data();
@@ -5581,12 +5597,11 @@ task<void> run_session(
                     pending.assign(reinterpret_cast<const char*>(early.data()), early.size());
                 }
             }
-            session.ticker = send_stall::watch(stream.context(), options.send_timeout);
             // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
             // received. The first request of a new connection may already be on its way; the first-head deadline bounds
             // it.
             drain_signal::subscription drain_subscription{
-                drain,
+                settings.drain,
                 [&session]
                 {
                     if (session.idle && session.pending.empty())
@@ -5596,23 +5611,25 @@ task<void> run_session(
                     }
                 }
             };
-            const auto [served, started] = owner.position();
-            for (std::size_t count = served; count < bounds.max_requests_per_connection; ++count)
+            // Only the first iteration resumes a transferred idle budget.
+            auto initial = owner.position();
+            for (std::size_t count = initial.served; count < bounds.max_requests_per_connection; ++count)
             {
-                if (count != 0 && drain && drain->requested() && pending.empty())
+                if (count != 0 && settings.drain && settings.drain->requested() && pending.empty())
                 {
                     co_return;
                 }
                 bool head_request = false;
                 // One clock read starts both deadlines.
-                const bool resumed = count == served && started != std::chrono::steady_clock::time_point{};
+                const auto started = std::exchange(initial.idle_since, {});
+                const bool resumed = started != std::chrono::steady_clock::time_point{};
                 const auto now = resumed ? started
-                                 : options.request_timeout || options.header_timeout
+                                 : settings.options.request_timeout || settings.options.header_timeout
                                      ? std::chrono::steady_clock::now()
                                      : std::chrono::steady_clock::time_point{};
                 session.deadline.start(
                     stream,
-                    session.shorter_head ? options.header_timeout : options.request_timeout,
+                    settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
                     nullptr,
                     now
                 );
@@ -5687,13 +5704,13 @@ task<void> run_session(
                                     }
                                     else
                                     {
-                                        session.cancellation.throw_if_cancelled();
+                                        settings.cancellation.throw_if_cancelled();
                                     }
                                     if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
                                     {
                                         if (!wait_first)
                                         {
-                                            session.cancellation.throw_if_cancelled();
+                                            settings.cancellation.throw_if_cancelled();
                                         }
                                         size = *n;
                                         if (!size)
@@ -5728,7 +5745,7 @@ task<void> run_session(
                         {
                             if (!size)
                             {
-                                session.cancellation.throw_if_cancelled();
+                                settings.cancellation.throw_if_cancelled();
                             }
                             head_request = bytes.starts_with("HEAD ");
                             received = received_head{bytes, end + 4, !size};
@@ -5806,7 +5823,7 @@ task<void> run_session(
                     {
                         try
                         {
-                            session.deadline.start(stream, options.send_timeout);
+                            session.deadline.start(stream, settings.options.send_timeout);
                             {
                                 tcp::gather_write::single_send sending(stream);
                                 auto work = sending.post(pace::as_bytes(wire));
@@ -5815,7 +5832,7 @@ task<void> run_session(
                                 wire.remove_prefix(sent);
                                 if (sent && !wire.empty())
                                 {
-                                    session.deadline.start(stream, options.send_timeout);
+                                    session.deadline.start(stream, settings.options.send_timeout);
                                 }
                             }
                             // Release the exclusive writer before retrying just the suffix.
@@ -5826,26 +5843,26 @@ task<void> run_session(
                         }
                         catch (const std::system_error&)
                         {
-                            session.cancellation.throw_if_cancelled();
+                            settings.cancellation.throw_if_cancelled();
                             session.deadline.finish_write();
                             throw;
                         }
                         session.deadline.finish_write();
                         response_batch::finish_send(session.batch, session.window);
-                        session.cancellation.throw_if_cancelled();
+                        settings.cancellation.throw_if_cancelled();
                         session.transferable = true;
                     }
                 }
 #endif
-                if (owner.can_move() && session.transferable && pending.empty() && !(drain && drain->requested())
-                    && owner.requested(count + 1))
+                if (owner.can_move() && session.transferable && pending.empty()
+                    && !(settings.drain && settings.drain->requested()) && owner.requested(count + 1))
                 {
                     // Leave the session scope before detaching the socket. No
                     // timer, drain subscription or read may follow it to a peer.
                     break;
                 }
             }
-        } while (owner.retry(stream, drain));
+        } while (owner.retry(stream, settings.drain));
     }
     catch (...)
     {
@@ -5877,27 +5894,21 @@ task<void> process_connection(
     {
         if (tcp::read_hint::completion(stream))
         {
-            return run_session<true, Transport&>(
+            return run_session<true, Transport&, Handler>(
                 stream,
-                handle,
-                options,
+                session_settings<Handler>{handle, options, drain, shared},
                 std::move(pending),
                 first_head,
-                drain,
-                shared,
                 borrowed_session{transfer, started}
             );
         }
     }
 #endif
-    return run_session<false, Transport&>(
+    return run_session<false, Transport&, Handler>(
         stream,
-        handle,
-        options,
+        session_settings<Handler>{handle, options, drain, shared},
         std::move(pending),
         first_head,
-        drain,
-        shared,
         borrowed_session{transfer, started}
     );
 }
@@ -7020,35 +7031,56 @@ task<void> serve_connection(
     );
 }
 
-void start_prefixed_http1(
-    tcp::stream&& stream,
+struct gateway_connections::prepared : session_settings<handler>
+{
+    prepared(gateway_connections& group, io_context& io)
+        : session_settings<handler>{group.handle, group.options, group.drain, &group.sockets}
+    {
+        initialize(io, group.sockets.parent);
+    }
+};
+
+gateway_connections& gateway_connections::attach(
+    task_group& group,
     const http::handler& handle,
     const server_options& options,
+    drain_signal* drain
+)
+{
+    return *group.own(
+        std::make_unique<gateway_connections>(socket_cancellations::attach(group), handle, options, drain)
+    );
+}
+
+void start_prefixed_http1(
+    tcp::stream&& stream,
     std::string&& pre_read,
     deadline first_head,
-    http::drain_signal* drain,
-    socket_cancellations& shared,
+    gateway_connections& group,
     gateway::connection_slot&& slot,
     group_access::isolated_root&& lifetime,
     const gateway_worker& worker,
     gateway::keep_alive_position position
 )
 {
-    validate_options(options);
+    // Other protocols share this port. Prepare the handler and its ticker only
+    // after this group accepts its first ordinary HTTP/1 session.
+    if (!group.settings)
+    {
+        validate_options(group.options);
+        group.settings = std::make_shared<gateway_connections::prepared>(group, stream.context());
+    }
     accepted_root root{std::move(lifetime), std::move(slot), worker, position};
     const auto start = [&](auto posted)
     {
-        auto work = run_session<decltype(posted)::value, tcp::stream>(
+        auto work = run_session<decltype(posted)::value, tcp::stream, handler>(
             std::move(stream),
-            handle,
-            options,
+            *group.settings,
             std::move(pre_read),
             first_head,
-            drain,
-            &shared,
             std::move(root)
         );
-        scheduler_access::start_inline(this_context(), task_access::bind(std::move(work), shared.parent));
+        scheduler_access::start_inline(this_context(), task_access::bind(std::move(work), group.sockets.parent));
     };
 #if defined(__linux__)
     if (tcp::read_hint::completion(stream))

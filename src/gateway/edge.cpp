@@ -404,7 +404,7 @@ struct gateway_dispatch
         tcp::stream stream,
         std::string prefix,
         deadline expires,
-        http1::socket_cancellations* shared = nullptr,
+        http1::gateway_connections* group = nullptr,
         connection_slot slot = {},
         keep_alive_position position = {},
         group_access::isolated_root lifetime = {}
@@ -413,6 +413,7 @@ struct gateway_dispatch
         try
         {
             lifetime.check();
+            auto* shared = group ? &group->sockets : nullptr;
             // A later request cannot start another protocol handshake.
             auto protocol = position.served ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
             if (protocol == net::edge_protocol::incomplete)
@@ -427,16 +428,13 @@ struct gateway_dispatch
             // frame. Move the existing reservation, including the group
             // child, into the session. Shared-port and stateful admission
             // continue to await their borrowed or copied connection.
-            if (shared && protocol == net::edge_protocol::http1 && !options.http1.admit)
+            if (group && protocol == net::edge_protocol::http1 && !options.http1.admit)
             {
                 http1::start_prefixed_http1(
                     std::move(stream),
-                    handle,
-                    options.http1,
                     std::move(prefix),
                     expires,
-                    drain,
-                    *shared,
+                    *group,
                     std::move(slot),
                     std::move(lifetime),
                     placement,
@@ -457,7 +455,7 @@ struct gateway_dispatch
     // a join result which the acceptor never reads.
     void launch(
         task_group& group,
-        http1::socket_cancellations& shared,
+        http1::gateway_connections& shared,
         tcp::stream&& socket,
         deadline expires,
         connection_slot slot = {},
@@ -476,7 +474,7 @@ struct gateway_dispatch
         this_context().spawn(task_access::bind(std::move(work), group.token()));
     }
 
-    void spawn(task_group& group, http1::socket_cancellations& shared, tcp::stream&& socket) const
+    void spawn(task_group& group, http1::gateway_connections& shared, tcp::stream&& socket) const
     {
         const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
         launch(group, shared, std::move(socket), expires);
@@ -487,7 +485,7 @@ struct gateway_dispatch
         co_await with_task_group(
             [&](task_group& group) -> task<void>
             {
-                auto& shared = http1::socket_cancellations::attach(group);
+                auto& shared = http1::gateway_connections::attach(group, handle, options.http1, drain);
                 while (auto item = co_await inbox.receive())
                 {
                     launch(
@@ -505,7 +503,7 @@ struct gateway_dispatch
 
     void spawn(
         task_group& group,
-        http1::socket_cancellations& shared,
+        http1::gateway_connections& shared,
         tcp::stream&& socket,
         connection_cap* cap,
         worker_balance* balance,
@@ -547,7 +545,8 @@ task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_option
     co_await serve_group(
         [&](task_group& group) -> task<void>
         {
-            auto& shared = http1::socket_cancellations::attach(group);
+            auto& shared =
+                http1::gateway_connections::attach(group, dispatch.handle, dispatch.options.http1, dispatch.drain);
             try
             {
                 for (;;)
@@ -600,7 +599,8 @@ task<void> serve_gateway_drained(
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
-            auto& shared = http1::socket_cancellations::attach(group);
+            auto& shared =
+                http1::gateway_connections::attach(group, dispatch.handle, dispatch.options.http1, dispatch.drain);
             if (balance)
             {
                 (void)group.spawn(dispatch.receive(balance->inbox[worker]));

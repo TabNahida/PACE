@@ -31,16 +31,33 @@ struct gateway_worker
     std::size_t index;
 };
 
+// A listener and an inbox each own one group on a single reactor.
+// The group outlives all accepted roots, including any waiting for IO.
+struct gateway_connections
+{
+    struct prepared;
+
+    socket_cancellations& sockets;
+    const http::handler& handle;
+    const server_options& options;
+    http::drain_signal* drain;
+    std::shared_ptr<const prepared> settings{};
+
+    static gateway_connections& attach(
+        task_group& group,
+        const http::handler& handle,
+        const server_options& options,
+        http::drain_signal* drain
+    );
+};
+
 // Continue a probed HTTP/1 connection in its own session frame.
 // The accepted root keeps the listener and reservation alive until it closes.
 void start_prefixed_http1(
     tcp::stream&& stream,
-    const http::handler& handle,
-    const server_options& options,
     std::string&& pre_read,
     deadline first_head,
-    http::drain_signal* drain,
-    socket_cancellations& shared,
+    gateway_connections& group,
     gateway::connection_slot&& slot,
     group_access::isolated_root&& lifetime,
     const gateway_worker& worker,

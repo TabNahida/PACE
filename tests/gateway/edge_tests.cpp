@@ -2413,14 +2413,11 @@ TEST_CASE("accepted HTTP/1 sessions retain the listener lease and resumed reques
                     {.deadline = deadline::after(5s)},
                     [&](task_group& group) -> task<void>
                     {
-                        auto& shared = h1::socket_cancellations::attach(group);
+                        auto& shared = h1::gateway_connections::attach(group, route, options, nullptr);
                         h1::start_prefixed_http1(
                             std::move(server),
-                            route,
-                            options,
                             {},
                             {},
-                            nullptr,
                             shared,
                             std::move(slot),
                             group_access::isolated_root(group),
@@ -2447,6 +2444,74 @@ TEST_CASE("accepted HTTP/1 sessions retain the listener lease and resumed reques
                 require(cap.open == 0 && balance.active[0] == 0 && balance.active[1] == 0, "leaked a reservation");
                 require(calls == 2, "unexpected handler dispatch");
             }
+        }
+    );
+}
+
+TEST_CASE("accepted HTTP/1 sessions drain separately while sharing a listener group")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            const h1::gateway_worker worker{nullptr, 0};
+            h::drain_signal drain;
+            g::connection_cap cap;
+            cap.limit = 2;
+            const h1::server_options options;
+            channel<int> started(io, 1);
+            channel<int> finish(io, 1);
+            std::array<std::shared_ptr<const h::connection_info>, 2> addresses{};
+            const h::handler route = [&](const h::request& req) -> task<h::response>
+            {
+                const bool hold = req.target == "/a";
+                addresses[hold ? 0 : 1] = req.connection;
+                if (hold)
+                {
+                    (void)co_await started.send(1);
+                    (void)co_await finish.receive();
+                }
+                co_return h::text(req.target);
+            };
+            auto first = co_await tcp::connect(listener.local_endpoint());
+            auto first_socket = co_await listener.accept();
+            auto second = co_await tcp::connect(listener.local_endpoint());
+            auto second_socket = co_await listener.accept();
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    auto& shared = h1::gateway_connections::attach(group, route, options, &drain);
+                    for (auto* socket : {&first_socket, &second_socket})
+                    {
+                        h1::start_prefixed_http1(
+                            std::move(*socket),
+                            {},
+                            {},
+                            shared,
+                            g::connection_slot(cap),
+                            group_access::isolated_root(group),
+                            worker,
+                            {}
+                        );
+                    }
+                    co_await pace::write(first, "GET /a HTTP/1.1\r\nHost: a\r\n\r\n");
+                    (void)co_await started.receive();
+                    co_await pace::write(second, "GET /b HTTP/1.1\r\nHost: b\r\n\r\n");
+                    require((co_await read_head(second)).starts_with("HTTP/1.1 200"), "second response");
+                    require(as_string_view(co_await second.read_exact(2)) == "/b", "second body");
+                    require(cap.open == 2, "listener lost a live lease");
+                    drain.request();
+                    std::array<std::byte, 1> tail{};
+                    require((co_await second.read_some(tail)) == 0, "drain left the idle socket open");
+                    (void)co_await finish.send(1);
+                    require((co_await read_head(first)).starts_with("HTTP/1.1 200"), "active handler ended early");
+                    require(as_string_view(co_await first.read_exact(2)) == "/a", "lost suspended request");
+                    require((co_await first.read_some(tail)) == 0, "drain left the active socket open");
+                }
+            );
+            require(cap.open == 0, "drained sessions leaked leases");
+            require(addresses[0] && addresses[1] && addresses[0] != addresses[1], "connection metadata was shared");
         }
     );
 }
