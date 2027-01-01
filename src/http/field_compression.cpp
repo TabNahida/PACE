@@ -282,7 +282,19 @@ string_error decode_huffman_view(
         return error;
     }
     unsigned state = 0;
-    const auto error = decode_part(input, scratch.data(), state, size, limit);
+    // A fixed prefix lets the compiler unroll the first few transitions.
+    // Carry both the partial code and the output count into the tail.
+    constexpr std::size_t prefix = 8;
+    auto error = string_error::none;
+    if (input.size() >= prefix && limit >= 2 * prefix)
+    {
+        error = decode_part(input.substr(0, prefix), scratch.data(), state, size, 2 * prefix);
+        input.remove_prefix(prefix);
+    }
+    if (error == string_error::none) [[likely]]
+    {
+        error = decode_part(input, scratch.data(), state, size, limit);
+    }
     output = {scratch.data(), size};
     if (error != string_error::none)
     {

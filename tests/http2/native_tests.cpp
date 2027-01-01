@@ -1454,6 +1454,32 @@ TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS a
     CHECK(size == 0);
 }
 
+TEST_CASE("Huffman views preserve partial codes and byte limits across an eight-byte prefix")
+{
+    using namespace pace::http::compression;
+    std::array<char, 24> scratch{};
+    std::string spill = "unchanged";
+    std::string_view view;
+    // Nineteen five-bit zeroes, plus one padding bit. The thirteenth code straddles byte eight.
+    const auto encoded = hex("000000000000000000000001");
+    REQUIRE(decode_huffman_view(encoded, scratch, spill, view, 19) == string_error::none);
+    CHECK(view == std::string(19, '0'));
+    for (const std::size_t limit : {11U, 12U, 13U, 15U, 16U, 18U})
+    {
+        REQUIRE(decode_huffman_view(encoded, scratch, spill, view, limit) == string_error::header_limit);
+        CHECK(view == std::string(limit, '0'));
+    }
+
+    // Each '&' fills one byte. EOS ends just before, at, or after the prefix boundary.
+    for (const std::size_t count : {3U, 4U, 5U})
+    {
+        const auto invalid = std::string(count, '\xf8') + hex("fffffffff8");
+        REQUIRE(decode_huffman_view(invalid, scratch, spill, view, 32) == string_error::invalid_encoding);
+        CHECK(view == std::string(count, '&'));
+    }
+    CHECK(spill == "unchanged");
+}
+
 TEST_CASE("HTTP Huffman decodes every octet at all bit alignments across chunk boundaries")
 {
     using namespace pace::http::compression;
