@@ -2007,23 +2007,33 @@ struct response_prefix
         return true;
     }
 
+    // The caller must copy this worker-local prefix before suspending.
+    static std::string_view inline_head(const response& reply)
+    {
+        if (reply.shared_body || reply.chunked || !reply.headers.empty() || !reply.trailers.empty()
+            || reply.body.size() > inline_limit)
+        {
+            return {};
+        }
+        auto& last = local();
+        if (!last.prepare(reply, true, reply.body.size()))
+        {
+            return {};
+        }
+        return http::date_field::refresh_http1(last.wire, last.second);
+    }
+
 #if defined(__linux__)
     // The next receive cannot start until the write completes. Keep the
     // validated prefix and this response's length and body together
     // in the consumed receive window, never in shared storage across a wait.
     static std::string_view copy_inline(request_window& window, const response& reply)
     {
-        if (!window.capacity || reply.shared_body || reply.chunked || !reply.headers.empty() || !reply.trailers.empty()
-            || reply.body.size() > inline_limit)
+        const auto head = inline_head(reply);
+        if (head.empty() || head.size() + reply.body.size() > window.capacity)
         {
             return {};
         }
-        auto& last = local();
-        if (!last.prepare(reply, true, reply.body.size()) || last.wire.size() + reply.body.size() > window.capacity)
-        {
-            return {};
-        }
-        const auto head = http::date_field::refresh_http1(last.wire, last.second);
         auto* const body = std::ranges::copy(pace::as_bytes(head), window.bytes.get()).out;
         std::ranges::copy(pace::as_bytes(reply.body), body);
         return as_string_view({window.bytes.get(), head.size() + reply.body.size()});
@@ -4615,6 +4625,7 @@ struct server_session
         // Keep a single request in this frame. Only validated heads can
         // share its storage after a synchronous read-only call.
         std::optional<parsed_request> current;
+        std::optional<response_buffer> single;
         unsigned retained = 0;
         send_stall stall(stream, ticker.get(), options.send_timeout);
         for (;;)
@@ -5036,22 +5047,39 @@ struct server_session
                     co_await flush_batch(stall);
                 }
             }
-#if defined(__linux__)
-            if constexpr (std::is_same_v<Transport, tcp::stream>)
+            if constexpr (gather_body<Transport>)
             {
-                if (prepared && !delivery.get() && keep_alive && !head_request && !http10 && pending.empty()
-                    && deadline.can_watch_write(options.send_timeout)
-                    && socket_completion_access::enabled(stream.context(), false))
+                if (!delivery.get() && keep_alive && !head_request && !http10 && pending.empty())
                 {
-                    *prepared = response_prefix::copy_inline(window, outgoing);
-                    if (!prepared->empty())
+#if defined(__linux__)
+                    if (prepared && deadline.can_watch_write(options.send_timeout)
+                        && socket_completion_access::enabled(stream.context(), false))
                     {
-                        http::response_body_buffer::release(outgoing.body);
-                        co_return true;
+                        *prepared = response_prefix::copy_inline(window, outgoing);
+                        if (!prepared->empty())
+                        {
+                            http::response_body_buffer::release(outgoing.body);
+                            co_return true;
+                        }
+                    }
+#endif
+                    // On readiness backends a small write often completes
+                    // immediately. Use the batch sender's short-write and
+                    // cancellation handling without allocating a batch.
+                    if (!prepared && !socket_completion_access::enabled(stream.context(), false))
+                    {
+                        if (const auto prefix = response_prefix::inline_head(outgoing); !prefix.empty())
+                        {
+                            auto& bytes = single.emplace().bytes;
+                            bytes.reserve(prefix.size() + outgoing.body.size());
+                            bytes.assign(prefix).append(outgoing.body);
+                            http::response_body_buffer::release(outgoing.body);
+                            current.reset();
+                            break;
+                        }
                     }
                 }
             }
-#endif
             auto writing =
                 write_response(stream, outgoing, keep_alive, head_request, http10, stall, nullptr, delivery.get());
             bool sent;
@@ -5104,9 +5132,11 @@ struct server_session
 #endif
             try
             {
-                // Avoid a flush task when the socket accepts the entire batch.
+                // Both sources own the complete bytes through a partial write.
                 cancellation.throw_if_cancelled();
-                if (auto write = start_write(stream, response_batch::prepare_send(batch, window), {}, stall))
+                const auto wire =
+                    single ? std::string_view(single->bytes) : response_batch::prepare_send(batch, window);
+                if (auto write = start_write(stream, wire, {}, stall))
                 {
                     if (socket_wait)
                     {
@@ -5128,7 +5158,10 @@ struct server_session
                 throw;
             }
             stall.end();
-            response_batch::finish_send(batch, window);
+            if (!single)
+            {
+                response_batch::finish_send(batch, window);
+            }
             transferable = true;
         }
         co_return true;

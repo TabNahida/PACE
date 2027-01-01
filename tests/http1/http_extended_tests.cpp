@@ -4192,6 +4192,50 @@ TEST_CASE("HTTP/1 isolated keep-alive replies refresh the body and preserve resp
     );
 }
 
+TEST_CASE("HTTP/1 isolated asynchronous replies alternate owned and shared bodies after a yield")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const auto handle = pace::http::make_handler(
+                [](request req) -> pace::task<response>
+                {
+                    co_await pace::this_context().yield();
+                    if (req.target == "/shared")
+                    {
+                        co_return response{.shared_body = std::make_shared<const std::string>(std::move(req.body))};
+                    }
+                    co_return response{.body = std::move(req.body)};
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve_connection(std::move(server), handle));
+                    for (const char value : std::string_view("abcdef"))
+                    {
+                        const std::string body(value == 'b' ? 9U : value == 'd' ? 129U : 10U, value);
+                        std::string input = value == 'c' ? "POST /shared" : "POST /owned";
+                        input.append(" HTTP/1.1\r\nHost: test\r\nContent-Length: ").append(std::to_string(body.size()));
+                        input.append("\r\n\r\n").append(body);
+                        co_await client.write_all(pace::as_bytes(input));
+                        const auto suffix = "\r\n\r\n" + body;
+                        std::string wire;
+                        co_await read_until(client, wire, suffix);
+                        require(wire.ends_with(suffix) && occurrences(wire, "Date: ") == 1, "stale isolated payload");
+                        require(occurrences(wire, "Content-Length: ") == 1, "bad framing");
+                    }
+                    client.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 pipelined response prefixes distinguish status, type, length, and HEAD")
 {
     run_test(
