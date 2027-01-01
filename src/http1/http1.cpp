@@ -5214,7 +5214,8 @@ task<void> run_session(
     pace::deadline first_head,
     drain_signal* drain,
     gateway::keep_alive_transfer* transfer,
-    std::chrono::steady_clock::time_point started
+    std::chrono::steady_clock::time_point started,
+    socket_cancellations* shared
 )
 {
     const auto& bounds = options.bounds;
@@ -5237,7 +5238,7 @@ task<void> run_session(
     session.cancellation = co_await this_task::cancellation();
     // Keep a stable reference to the same cancellation scope across native
     // and fallback reads. The session owns it for the entire connection.
-    auto* wait = socket ? &session.socket_wait.emplace(stream.context(), session.cancellation) : nullptr;
+    auto* wait = socket ? &session.socket_wait.emplace(stream.context(), session.cancellation, shared) : nullptr;
     if constexpr (requires { stream.take_early_data(); })
     {
         auto early = stream.take_early_data();
@@ -5455,7 +5456,8 @@ task<void> process_connection(
     pace::deadline first_head = {},
     drain_signal* drain = nullptr,
     gateway::keep_alive_transfer* transfer = nullptr,
-    std::chrono::steady_clock::time_point started = {}
+    std::chrono::steady_clock::time_point started = {},
+    socket_cancellations* shared = nullptr
 )
 {
 #if defined(__linux__)
@@ -5464,11 +5466,13 @@ task<void> process_connection(
     {
         if (tcp::read_hint::completion(stream))
         {
-            return run_session<true>(stream, handle, options, std::move(pending), first_head, drain, transfer, started);
+            return run_session<
+                true>(stream, handle, options, std::move(pending), first_head, drain, transfer, started, shared);
         }
     }
 #endif
-    return run_session<false>(stream, handle, options, std::move(pending), first_head, drain, transfer, started);
+    return run_session<
+        false>(stream, handle, options, std::move(pending), first_head, drain, transfer, started, shared);
 }
 
 template <class Transport>
@@ -6460,14 +6464,15 @@ task<void> serve_tcp_connection(
     handler handle,
     server_options options,
     [[maybe_unused]] gateway::connection_slot slot,
-    std::chrono::steady_clock::time_point accepted
+    std::chrono::steady_clock::time_point accepted,
+    socket_cancellations& shared
 )
 {
     try
     {
         // The listener already validated the options. Include time queued on the worker in both receive budgets.
         stream.set_no_delay();
-        co_await process_connection(stream, handle, options, {}, {}, nullptr, nullptr, accepted);
+        co_await process_connection(stream, handle, options, {}, {}, nullptr, nullptr, accepted, &shared);
     }
     catch (const std::exception&) // NOLINT(bugprone-empty-catch): a failed connection ends only itself
     {
@@ -6488,6 +6493,7 @@ task<void> serve_tcp_worker(
         [&](task_group& group) -> task<void>
         {
             validate_options(options);
+            auto& shared = socket_cancellations::attach(group);
             if (!listener)
             {
                 while (auto item = co_await balance->inbox[worker].receive())
@@ -6497,7 +6503,8 @@ task<void> serve_tcp_worker(
                         handle,
                         options,
                         std::move(item->slot),
-                        item->position.idle_since
+                        item->position.idle_since,
+                        shared
                     ));
                 }
                 co_return;
@@ -6514,7 +6521,7 @@ task<void> serve_tcp_worker(
                     if (!balance || !balance->handoff(worker, socket, {}, slot, accepted))
                     {
                         (void)group.spawn(
-                            serve_tcp_connection(std::move(socket), handle, options, std::move(slot), accepted)
+                            serve_tcp_connection(std::move(socket), handle, options, std::move(slot), accepted, shared)
                         );
                     }
                 }
@@ -6558,7 +6565,8 @@ task<void> serve_prefixed_http1(
     std::string pre_read,
     deadline first_head,
     drain_signal* drain,
-    gateway::keep_alive_transfer* transfer
+    gateway::keep_alive_transfer* transfer,
+    socket_cancellations* shared
 )
 {
     // A stateful admission callback still gets its own per-connection copy.
@@ -6568,7 +6576,7 @@ task<void> serve_prefixed_http1(
     }
     validate_options(options);
     stream.set_no_delay();
-    return process_connection(stream, handle, options, std::move(pre_read), first_head, drain, transfer);
+    return process_connection(stream, handle, options, std::move(pre_read), first_head, drain, transfer, {}, shared);
 }
 
 task<void> serve(io_context& io, tcp::endpoint endpoint, handler handle, server_options options)

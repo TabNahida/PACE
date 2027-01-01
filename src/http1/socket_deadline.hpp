@@ -1,34 +1,69 @@
 #pragma once
 
 #include <pace/net/tcp.hpp>
+#include <pace/runtime/task_group.hpp>
+#include "http/drain.hpp"
+
+#include <memory>
+#include <variant>
 
 namespace pace::http1
 {
+// All children spawned by a listener group inherit one cancellation
+// token and run on its reactor. Keep one registration for that group.
+// The signal is distinct from graceful drain, which only closes idle peers.
+struct socket_cancellations
+{
+    http::drain_signal sockets;
+    io_context::cancellation_handle registration;
+
+    static socket_cancellations& attach(task_group& group)
+    {
+        auto& owner = *group.own(std::make_unique<socket_cancellations>());
+        owner.registration =
+            this_context().on_cancel(group.token(), [&owner](std::error_code) { owner.sockets.request(); });
+        return owner;
+    }
+};
+
 // One connection coroutine drives one TCP operation at a time. Its cancellation
 // registration follows the socket currently in use (downstream or leased upstream).
 // Only socket I/O is bound here. Handlers, dialing and interim-head callbacks
 // retain their own cancellation scopes.
 class socket_deadline
 {
+    struct interrupt
+    {
+        socket_deadline& scope;
+
+        void operator()() const
+        {
+            if (scope.active_)
+            {
+                scope.active_->close();
+            }
+        }
+    };
+
+    using group_watch = http::drain_signal::subscription<interrupt>;
+
 public:
     // The enclosing session owns this token and outlives its socket watch.
-    socket_deadline(io_context&, const cancellation_token&&) = delete;
+    socket_deadline(io_context&, const cancellation_token&&, socket_cancellations* = nullptr) = delete;
 
-    socket_deadline(io_context& io, const cancellation_token& parent)
+    socket_deadline(io_context& io, const cancellation_token& parent, socket_cancellations* shared = nullptr)
         : io_(io)
         , parent_(parent)
     {
-        if (parent_.can_be_cancelled())
+        if (shared)
         {
-            registration_ = io_.on_cancel(
-                parent_,
-                [this](std::error_code)
-                {
-                    if (active_)
-                    {
-                        active_->close();
-                    }
-                }
+            parent_.throw_if_cancelled();
+            registration_.emplace<group_watch>(&shared->sockets, interrupt{*this});
+        }
+        else if (parent_.can_be_cancelled())
+        {
+            registration_.emplace<io_context::cancellation_handle>(
+                io_.on_cancel(parent_, [this](std::error_code) { interrupt{*this}(); })
             );
         }
     }
@@ -190,6 +225,6 @@ private:
     deadline end_;
     deadline::clock::time_point armed_at_ = deadline::clock::time_point::max();
     io_context::timer_handle timer_;
-    io_context::cancellation_handle registration_;
+    std::variant<io_context::cancellation_handle, group_watch> registration_;
 };
 } // namespace pace::http1

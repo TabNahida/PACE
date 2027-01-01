@@ -334,6 +334,60 @@ TEST_CASE("gateway probe timeout closes silent connections and leaves a complete
     );
 }
 
+TEST_CASE("listener cancellation joins idle HTTP/1 readers and probes without affecting another listener")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener first(io, {"127.0.0.1", 0});
+            tcp::listener second(io, {"127.0.0.1", 0});
+            auto routes = reply_with("ok");
+            auto ping = [](tcp::stream& peer) -> task<void>
+            {
+                co_await pace::write(peer, "GET / HTTP/1.1\r\nHost: local\r\n\r\n");
+                require((co_await read_head(peer)).starts_with("HTTP/1.1 200"), "keep-alive response");
+                require(as_string_view(co_await peer.read_exact(2)) == "ok", "keep-alive body");
+            };
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    auto serving = group.spawn(g::serve_gateway(first, routes));
+                    (void)group.spawn(g::serve_gateway(second, routes));
+                    auto peer = co_await tcp::connect(second.local_endpoint());
+                    co_await ping(peer);
+                    std::vector<tcp::stream> clients;
+                    clients.emplace_back(co_await tcp::connect(first.local_endpoint()));
+                    for (int i = 0; i < 5; ++i)
+                    {
+                        auto client = co_await tcp::connect(first.local_endpoint());
+                        co_await ping(client);
+                        clients.push_back(std::move(client));
+                    }
+                    // One parser has an incomplete head, another child leaves the
+                    // middle of the list. The other sockets still await readiness.
+                    co_await pace::write(clients[1], "GET / HTTP/1.1\r\nHost: ");
+                    clients[3].close();
+                    co_await ping(clients.back());
+                    first.close();
+                    co_await std::move(serving);
+                    std::array<std::byte, 1> byte{};
+                    for (auto& client : clients)
+                    {
+                        if (client.is_open())
+                        {
+                            const auto read = co_await client.read_some(as_result, byte);
+                            require(!read || read.value() == 0, "listener left a read in flight");
+                        }
+                    }
+                    co_await ping(peer);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway protocol probing preserves a split POST, its pipeline and HTTP/2 frames following the preface")
 {
     pace::run(

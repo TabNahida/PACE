@@ -11,6 +11,8 @@ struct worker_balance;
 
 namespace pace::http1
 {
+struct socket_cancellations;
+
 // With one acceptor, the other workers serve deliveries from their own inbox.
 task<void> serve_tcp_worker(
     tcp::listener* listener,
@@ -29,7 +31,8 @@ task<void> serve_prefixed_http1(
     std::string pre_read,
     deadline first_head,
     http::drain_signal* drain = nullptr,
-    gateway::keep_alive_transfer* transfer = nullptr
+    gateway::keep_alive_transfer* transfer = nullptr,
+    socket_cancellations* shared = nullptr
 );
 #ifdef PACE_HAS_TLS
 task<void> serve_gateway_http1(

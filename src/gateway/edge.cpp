@@ -245,12 +245,17 @@ struct gateway_dispatch
 
     // Reuse one cancellation registration and one absolute deadline across
     // fragments. Release both before handing off to the selected protocol.
-    static task<net::edge_protocol> read_protocol(tcp::stream& stream, std::string& prefix, deadline expires)
+    static task<net::edge_protocol> read_protocol(
+        tcp::stream& stream,
+        std::string& prefix,
+        deadline expires,
+        http1::socket_cancellations* shared
+    )
     {
         constexpr std::size_t probe_size = 240;
         static_assert(probe_size >= http2::wire::client_preface.size());
         const auto parent = co_await this_task::cancellation();
-        http1::socket_deadline probe(stream.context(), parent);
+        http1::socket_deadline probe(stream.context(), parent, shared);
         for (;;)
         {
             // read_some also consumes a trusted PROXY header when configured.
@@ -279,6 +284,7 @@ struct gateway_dispatch
         tcp::stream stream,
         std::string prefix,
         deadline expires,
+        http1::socket_cancellations* shared = nullptr,
         connection_slot slot = {},
         keep_alive_position position = {}
     ) const
@@ -290,7 +296,7 @@ struct gateway_dispatch
                 position.served && rebalancer ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
             if (protocol == net::edge_protocol::incomplete)
             {
-                protocol = co_await read_protocol(stream, prefix, expires);
+                protocol = co_await read_protocol(stream, prefix, expires, shared);
             }
             if (protocol == net::edge_protocol::incomplete || protocol == net::edge_protocol::socks5)
             {
@@ -309,7 +315,16 @@ struct gateway_dispatch
                 {
                     return serve_tls(std::move(stream), prefix, expires);
                 }
-                return serve_prefixed_http1(stream, handle, options.http1, std::move(prefix), expires, drain, movement);
+                return serve_prefixed_http1(
+                    stream,
+                    handle,
+                    options.http1,
+                    std::move(prefix),
+                    expires,
+                    drain,
+                    movement,
+                    shared
+                );
             };
             // The connection frame owns the transfer state. A move does not
             // need another coroutine suspended for every keep-alive.
@@ -346,10 +361,10 @@ struct gateway_dispatch
         }
     }
 
-    void spawn(task_group& group, tcp::stream&& socket) const
+    void spawn(task_group& group, http1::socket_cancellations& shared, tcp::stream&& socket) const
     {
         const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
-        (void)group.spawn(serve_one(std::move(socket), {}, expires));
+        (void)group.spawn(serve_one(std::move(socket), {}, expires, &shared));
     }
 
     task<void> receive(channel<worker_balance::delivery>& inbox) const
@@ -357,12 +372,14 @@ struct gateway_dispatch
         co_await with_task_group(
             [&](task_group& group) -> task<void>
             {
+                auto& shared = http1::socket_cancellations::attach(group);
                 while (auto item = co_await inbox.receive())
                 {
                     (void)group.spawn(serve_one(
                         std::move(item->socket).take(this_context()),
                         {},
                         item->expires,
+                        &shared,
                         std::move(item->slot),
                         item->position
                     ));
@@ -373,6 +390,7 @@ struct gateway_dispatch
 
     void spawn(
         task_group& group,
+        http1::socket_cancellations& shared,
         tcp::stream&& socket,
         connection_cap* cap,
         worker_balance* balance,
@@ -381,7 +399,7 @@ struct gateway_dispatch
     {
         if (!cap && !balance)
         {
-            spawn(group, std::move(socket));
+            spawn(group, shared, std::move(socket));
             return;
         }
         connection_slot slot;
@@ -398,7 +416,7 @@ struct gateway_dispatch
         {
             return;
         }
-        (void)group.spawn(serve_one(std::move(socket), {}, expires, std::move(slot)));
+        (void)group.spawn(serve_one(std::move(socket), {}, expires, &shared, std::move(slot)));
     }
 };
 
@@ -414,12 +432,13 @@ task<void> serve_gateway(tcp::listener& listener, handler handle, gateway_option
     co_await serve_group(
         [&](task_group& group) -> task<void>
         {
+            auto& shared = http1::socket_cancellations::attach(group);
             try
             {
                 for (;;)
                 {
                     auto socket = co_await listener.accept();
-                    dispatch.spawn(group, std::move(socket));
+                    dispatch.spawn(group, shared, std::move(socket));
                 }
             }
             catch (const std::system_error& error)
@@ -466,6 +485,7 @@ task<void> serve_gateway_drained(
     co_await with_task_group(
         [&](task_group& group) -> task<void>
         {
+            auto& shared = http1::socket_cancellations::attach(group);
             if (balance)
             {
                 (void)group.spawn(dispatch.receive(balance->inbox[worker]));
@@ -475,7 +495,7 @@ task<void> serve_gateway_drained(
                 for (;;)
                 {
                     auto socket = co_await listener->accept();
-                    dispatch.spawn(group, std::move(socket), cap, balance, worker);
+                    dispatch.spawn(group, shared, std::move(socket), cap, balance, worker);
                 }
             }
             catch (const std::system_error& error)
