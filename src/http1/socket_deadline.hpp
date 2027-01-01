@@ -15,13 +15,15 @@ namespace pace::http1
 struct socket_cancellations
 {
     http::drain_signal sockets;
+    cancellation_token parent;
     io_context::cancellation_handle registration;
 
     static socket_cancellations& attach(task_group& group)
     {
         auto& owner = *group.own(std::make_unique<socket_cancellations>());
+        owner.parent = group.token();
         owner.registration =
-            this_context().on_cancel(group.token(), [&owner](std::error_code) { owner.sockets.request(); });
+            this_context().on_cancel(owner.parent, [&owner](std::error_code) { owner.sockets.request(); });
         return owner;
     }
 };

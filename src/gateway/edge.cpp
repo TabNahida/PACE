@@ -125,8 +125,7 @@ struct gateway_dispatch
     std::optional<ech_routes> routes;
 #endif
     http::drain_signal* drain = nullptr;
-    worker_balance* rebalancer = nullptr;
-    std::size_t worker_index = 0;
+    http1::gateway_worker placement;
 
     gateway_dispatch(
         handler route,
@@ -138,8 +137,7 @@ struct gateway_dispatch
         : handle(std::move(route))
         , options(std::move(configuration))
         , drain(stop)
-        , rebalancer(balance && balance->activity.enabled() && !options.http1.admit ? balance : nullptr)
-        , worker_index(index)
+        , placement{balance && balance->activity.enabled() && !options.http1.admit ? balance : nullptr, index}
     {
         if (options.accept_timeout.count() <= 0)
         {
@@ -373,15 +371,19 @@ struct gateway_dispatch
         return probe_protocol<false>(stream, prefix, expires, shared);
     }
 
-    // Select a single task before suspending, so idle sessions retain
-    // neither protocol dispatch state nor other protocols' awaiters.
+    // A single protocol task is all the dispatcher should retain. Inlining
+    // construction of TLS and HTTP/2 arguments enlarges every idle probe.
+#if defined(__GNUC__) || defined(__clang__)
+    [[gnu::noinline]]
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
     task<void> serve_protocol(
         net::edge_protocol protocol,
         tcp::stream& stream,
         std::string& prefix,
         deadline expires,
-        http1::socket_cancellations* shared,
-        keep_alive_transfer* movement
+        http1::socket_cancellations* shared
     ) const
     {
 #ifdef PACE_HAS_HTTP2
@@ -394,7 +396,7 @@ struct gateway_dispatch
         {
             return serve_tls(std::move(stream), prefix, expires);
         }
-        return serve_prefixed_http1(stream, handle, options.http1, std::move(prefix), expires, drain, movement, shared);
+        return serve_prefixed_http1(stream, handle, options.http1, std::move(prefix), expires, drain, nullptr, shared);
     }
 
     // The reservation follows the connection, including time queued for another worker.
@@ -404,7 +406,7 @@ struct gateway_dispatch
         deadline expires,
         http1::socket_cancellations* shared = nullptr,
         connection_slot slot = {},
-        std::optional<keep_alive_transfer> transfer = {},
+        keep_alive_position position = {},
         group_access::isolated_root lifetime = {}
     ) const
     {
@@ -412,8 +414,7 @@ struct gateway_dispatch
         {
             lifetime.check();
             // A later request cannot start another protocol handshake.
-            auto protocol =
-                transfer && transfer->position.served ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
+            auto protocol = position.served ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
             if (protocol == net::edge_protocol::incomplete)
             {
                 protocol = co_await read_protocol(stream, prefix, expires, shared);
@@ -422,34 +423,28 @@ struct gateway_dispatch
             {
                 co_return;
             }
-            // The connection frame owns the transfer state. A move does not
-            // need another coroutine suspended for every keep-alive.
-            if (transfer)
+            // Once HTTP/1 is selected the protocol probe no longer needs a
+            // frame. Move the existing reservation, including the group
+            // child, into the session. Shared-port and stateful admission
+            // continue to await their borrowed or copied connection.
+            if (shared && protocol == net::edge_protocol::http1 && !options.http1.admit)
             {
-                for (;;)
-                {
-                    co_await serve_protocol(protocol, stream, prefix, expires, shared, &*transfer);
-                    if (transfer->target == worker_index || (drain && drain->requested()))
-                    {
-                        co_return;
-                    }
-                    // launch() binds the task to this listener group.
-                    lifetime.check();
-                    if (rebalancer->move_idle(worker_index, transfer->target, stream, slot, transfer->position))
-                    {
-                        co_return;
-                    }
-                    // The inbox filled or closed. Resume locally with the original
-                    // request count and idle time, without reading another preface.
-                    transfer->target = worker_index;
-                    prefix.clear();
-                    expires = {};
-                }
+                http1::start_prefixed_http1(
+                    std::move(stream),
+                    handle,
+                    options.http1,
+                    std::move(prefix),
+                    expires,
+                    drain,
+                    *shared,
+                    std::move(slot),
+                    std::move(lifetime),
+                    placement,
+                    position
+                );
+                co_return;
             }
-            else
-            {
-                co_await serve_protocol(protocol, stream, prefix, expires, shared, nullptr);
-            }
+            co_await serve_protocol(protocol, stream, prefix, expires, shared);
         }
         catch (...) // NOLINT(bugprone-empty-catch): isolate failures on an accepted connection
         {
@@ -469,18 +464,13 @@ struct gateway_dispatch
         keep_alive_position position = {}
     ) const
     {
-        std::optional<keep_alive_transfer> transfer;
-        if (rebalancer)
-        {
-            transfer.emplace(rebalancer->activity, worker_index, position);
-        }
         auto work = serve_one(
             std::move(socket),
             {},
             expires,
             &shared,
             std::move(slot),
-            std::move(transfer),
+            position,
             group_access::isolated_root(group)
         );
         this_context().spawn(task_access::bind(std::move(work), group.token()));

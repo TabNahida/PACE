@@ -5409,292 +5409,416 @@ struct server_session
     }
 };
 
-template <bool direct, class Transport, class Handler>
+struct borrowed_session
+{
+    gateway::keep_alive_transfer* transfer;
+    std::chrono::steady_clock::time_point accepted;
+
+    gateway::keep_alive_position position() const noexcept
+    {
+        return transfer && transfer->position.served ? transfer->position : gateway::keep_alive_position{0, accepted};
+    }
+
+    bool can_move() const noexcept
+    {
+        return transfer != nullptr;
+    }
+
+    bool requested(std::size_t served) const
+    {
+        return transfer->requested(served);
+    }
+
+    template <class Transport>
+    bool retry(Transport&, drain_signal*) const noexcept
+    {
+        // The awaiting owner decides whether to hand off the socket.
+        return false;
+    }
+};
+
+struct accepted_root
+{
+    group_access::isolated_root lifetime;
+    gateway::connection_slot slot;
+    const gateway_worker& worker;
+    gateway::keep_alive_position cursor;
+    gateway::worker_activity::sample sample{};
+    std::size_t target = worker.index;
+
+    gateway::keep_alive_position position() const noexcept
+    {
+        return cursor.served ? cursor : gateway::keep_alive_position{};
+    }
+
+    bool can_move() const noexcept
+    {
+        return worker.balance != nullptr;
+    }
+
+    bool requested(std::size_t served)
+    {
+        gateway::keep_alive_transfer next{worker.balance->activity, worker.index, {}, sample};
+        const bool move = next.requested(served);
+        sample = next.sample;
+        if (move)
+        {
+            target = next.target;
+            cursor = next.position;
+        }
+        return move;
+    }
+
+    bool retry(tcp::stream& stream, drain_signal* drain)
+    {
+        if (target == worker.index || (drain && drain->requested()))
+        {
+            return false;
+        }
+        lifetime.check();
+        if (worker.balance->move_idle(worker.index, target, stream, slot, cursor))
+        {
+            return false;
+        }
+        // The inbox filled or closed. Resume the same socket without a
+        // preface, preserving both the request count and the idle budget.
+        target = worker.index;
+        return true;
+    }
+};
+
+template <bool direct, class Socket, class Handler, class Owner>
 task<void> run_session(
-    Transport& stream,
+    Socket stream,
     const Handler& handle,
     const server_options& options,
     std::string pending,
     pace::deadline first_head,
     drain_signal* drain,
-    gateway::keep_alive_transfer* transfer,
-    std::chrono::steady_clock::time_point started,
-    socket_cancellations* shared
+    socket_cancellations* shared,
+    Owner owner
 )
 {
-    const auto& bounds = options.bounds;
-    server_session<Transport, Handler> session{stream, handle, options, pending, drain};
-    if constexpr (std::is_same_v<Handler, handler>)
+    using transport_type = std::remove_reference_t<Socket>;
+    try
     {
-        session.reports = http::detail::report_source(handle);
-    }
-    tcp::stream* socket = nullptr;
-    if constexpr (std::is_same_v<Transport, tcp::stream>)
-    {
-        socket = &stream;
-    }
-#ifdef PACE_HAS_TLS
-    else if constexpr (std::is_base_of_v<tls::stream, Transport>)
-    {
-        socket = tls::detail::driver::tcp_transport(stream);
-    }
-#endif
-    session.cancellation = co_await this_task::cancellation();
-    // Keep a stable reference to the same cancellation scope across native
-    // and fallback reads. The session owns it for the entire connection.
-    auto* wait = socket ? &session.socket_wait.emplace(stream.context(), session.cancellation, shared) : nullptr;
-    if constexpr (requires { stream.take_early_data(); })
-    {
-        auto early = stream.take_early_data();
-        if (!early.empty())
+        do
         {
-            pending.assign(reinterpret_cast<const char*>(early.data()), early.size());
-        }
-    }
-    session.ticker = send_stall::watch(stream.context(), options.send_timeout);
-    // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
-    // received. The first request of a new connection may already be on its way; the first-head deadline bounds it.
-    drain_signal::subscription drain_subscription{
-        drain,
-        [&session]
-        {
-            if (session.idle && session.pending.empty())
+            if constexpr (std::is_same_v<Owner, accepted_root>)
             {
-                session.drained = true;
-                session.stream.close();
+                owner.lifetime.check();
+                stream.set_no_delay();
             }
-        }
-    };
-    const auto served = transfer ? transfer->position.served : 0;
-    if (served)
-    {
-        started = transfer->position.idle_since;
-    }
-    for (std::size_t count = served; count < bounds.max_requests_per_connection; ++count)
-    {
-        if (count != 0 && drain && drain->requested() && pending.empty())
-        {
-            co_return;
-        }
-        bool head_request = false;
-        // One clock read starts both deadlines.
-        const bool resumed = count == served && started != std::chrono::steady_clock::time_point{};
-        const auto now = resumed                                             ? started
-                         : options.request_timeout || options.header_timeout ? std::chrono::steady_clock::now()
-                                                                             : std::chrono::steady_clock::time_point{};
-        session.deadline
-            .start(stream, session.shorter_head ? options.header_timeout : options.request_timeout, nullptr, now);
-        // Time queued at the destination counts against both request budgets.
-        if (resumed && session.deadline.expired())
-        {
-            co_return;
-        }
-        bool early = false;
-        if constexpr (requires { stream.read_application; })
-        {
-            early = !pending.empty() && !stream.read_application;
-        }
-        const auto head_deadline = count == 0 ? first_head : pace::deadline{};
-        std::optional<received_head> received;
-        try
-        {
-            session.idle = count != 0;
-            // The protocol probe can already hold an entire first request.
-            // No read, timer or child task is needed for a complete head
-            // within its absolute budget. Let the regular reader report an
-            // expired first deadline, a partial head or a size violation.
-            if (!pending.empty() && (count || std::is_same_v<Transport, tcp::stream>))
+            const auto& bounds = options.bounds;
+            server_session<transport_type, Handler> session{stream, handle, options, pending, drain};
+            if constexpr (std::is_same_v<Handler, handler>)
             {
-                const auto end = header_scan::find_fields_end(pending);
-                if (end != std::string::npos && end + 4 <= bounds.max_header_bytes && !head_deadline.expired())
+                session.reports = http::detail::report_source(handle);
+            }
+            tcp::stream* socket = nullptr;
+            if constexpr (std::is_same_v<transport_type, tcp::stream>)
+            {
+                socket = &stream;
+            }
+#ifdef PACE_HAS_TLS
+            else if constexpr (std::is_base_of_v<tls::stream, transport_type>)
+            {
+                socket = tls::detail::driver::tcp_transport(stream);
+            }
+#endif
+            if constexpr (std::is_same_v<Owner, accepted_root>)
+            {
+                session.cancellation = shared->parent;
+            }
+            else
+            {
+                session.cancellation = co_await this_task::cancellation();
+            }
+            // Keep a stable reference to the same cancellation scope across native
+            // and fallback reads. The session owns it for the entire connection.
+            auto* wait =
+                socket ? &session.socket_wait.emplace(stream.context(), session.cancellation, shared) : nullptr;
+            if constexpr (requires { stream.take_early_data(); })
+            {
+                auto early = stream.take_early_data();
+                if (!early.empty())
                 {
-                    session.cancellation.throw_if_cancelled();
-                    head_request = pending.starts_with("HEAD ");
-                    received = received_head{pending, end + 4, true};
+                    pending.assign(reinterpret_cast<const char*>(early.data()), early.size());
                 }
             }
-            if constexpr (std::is_same_v<Transport, tcp::stream>)
-            {
-                if (wait && pending.empty() && bounds.max_header_bytes
-                    && head_deadline.time() == pace::deadline::clock::time_point::max())
+            session.ticker = send_stall::watch(stream.context(), options.send_timeout);
+            // A graceful stop closes a kept-alive connection while it waits for its next request with nothing of one
+            // received. The first request of a new connection may already be on its way; the first-head deadline bounds
+            // it.
+            drain_signal::subscription drain_subscription{
+                drain,
+                [&session]
                 {
-                    // A single receive often contains the whole head. Keep the
-                    // wait in this frame and parse through the normal path.
-                    std::size_t size = 0;
-                    if constexpr (direct)
+                    if (session.idle && session.pending.empty())
                     {
-                        request_window::release_empty(pending);
-                        const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
-                        socket_io_result result;
-                        {
-                            auto read = tcp::read_hint::post(stream, buffer);
-                            result = co_await socket_deadline::posted(*wait, stream, read);
-                        }
-                        // Release the read guard before falling back to readiness.
-                        if (result.supported)
-                        {
-                            size = request_window::received_size(result);
-                        }
-                        else
-                        {
-                            size = co_await wait->run(stream, tcp::read_hint::retry(stream, buffer));
-                        }
-                        if (!size)
-                        {
-                            co_return;
-                        }
+                        session.drained = true;
+                        session.stream.close();
                     }
-                    else if (
-                        !session.window.capacity
-                        && (tcp::read_hint::needs_readiness(stream)
-                            || (!count && !pace::detail::proxy_policy::pending(stream)
-                                && !tcp::read_hint::completion(stream)))
-                    )
+                }
+            };
+            const auto [served, started] = owner.position();
+            for (std::size_t count = served; count < bounds.max_requests_per_connection; ++count)
+            {
+                if (count != 0 && drain && drain->requested() && pending.empty())
+                {
+                    co_return;
+                }
+                bool head_request = false;
+                // One clock read starts both deadlines.
+                const bool resumed = count == served && started != std::chrono::steady_clock::time_point{};
+                const auto now = resumed ? started
+                                 : options.request_timeout || options.header_timeout
+                                     ? std::chrono::steady_clock::now()
+                                     : std::chrono::steady_clock::time_point{};
+                session.deadline.start(
+                    stream,
+                    session.shorter_head ? options.header_timeout : options.request_timeout,
+                    nullptr,
+                    now
+                );
+                // Time queued at the destination counts against both request budgets.
+                if (resumed && session.deadline.expired())
+                {
+                    co_return;
+                }
+                bool early = false;
+                if constexpr (requires { stream.read_application; })
+                {
+                    early = !pending.empty() && !stream.read_application;
+                }
+                const auto head_deadline = count == 0 ? first_head : pace::deadline{};
+                received_head received;
+                try
+                {
+                    session.idle = count != 0;
+                    std::size_t size = 0;
+                    if constexpr (std::is_same_v<transport_type, tcp::stream>)
                     {
-                        // A plain listener can receive a complete first head
-                        // immediately. EAGAIN parks in this frame without
-                        // retaining a child reader or buffer.
-                        request_window::release_empty(pending);
-                        auto guard = tcp::read_hint::reserve_read(stream);
-                        bool wait_first = tcp::read_hint::needs_readiness(stream);
-                        for (;;)
+                        if (wait && pending.empty() && bounds.max_header_bytes
+                            && head_deadline.time() == pace::deadline::clock::time_point::max())
                         {
-                            if (wait_first)
+                            // A single receive often contains the whole head. Keep the
+                            // wait in this frame and parse through the normal path.
+                            if constexpr (direct)
                             {
-                                net::socket_wait readable(stream.context(), stream.native_handle(), false);
-                                if (auto error = co_await socket_deadline::posted(*wait, stream, readable))
+                                request_window::release_empty(pending);
+                                const auto buffer = session.window.receive_buffer(0, bounds.max_header_bytes);
+                                socket_io_result result;
                                 {
-                                    throw std::system_error(error.code(), "TCP read_some");
+                                    auto read = tcp::read_hint::post(stream, buffer);
+                                    result = co_await socket_deadline::posted(*wait, stream, read);
+                                }
+                                // Release the read guard before falling back to readiness.
+                                if (result.supported)
+                                {
+                                    size = request_window::received_size(result);
+                                }
+                                else
+                                {
+                                    size = co_await wait->run(stream, tcp::read_hint::retry(stream, buffer));
+                                }
+                                if (!size)
+                                {
+                                    co_return;
                                 }
                             }
-                            else
+                            else if (
+                                !session.window.capacity
+                                && (tcp::read_hint::needs_readiness(stream)
+                                    || (!count && !pace::detail::proxy_policy::pending(stream)
+                                        && !tcp::read_hint::completion(stream)))
+                            )
+                            {
+                                // A plain listener can receive a complete first head
+                                // immediately. EAGAIN parks in this frame without
+                                // retaining a child reader or buffer.
+                                request_window::release_empty(pending);
+                                auto guard = tcp::read_hint::reserve_read(stream);
+                                bool wait_first = tcp::read_hint::needs_readiness(stream);
+                                for (;;)
+                                {
+                                    if (wait_first)
+                                    {
+                                        net::socket_wait readable(stream.context(), stream.native_handle(), false);
+                                        if (auto error = co_await socket_deadline::posted(*wait, stream, readable))
+                                        {
+                                            throw std::system_error(error.code(), "TCP read_some");
+                                        }
+                                    }
+                                    else
+                                    {
+                                        session.cancellation.throw_if_cancelled();
+                                    }
+                                    if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
+                                    {
+                                        if (!wait_first)
+                                        {
+                                            session.cancellation.throw_if_cancelled();
+                                        }
+                                        size = *n;
+                                        if (!size)
+                                        {
+                                            session.window.release_consumed();
+                                            co_return;
+                                        }
+                                        break;
+                                    }
+                                    wait_first = true;
+                                }
+                            }
+                        }
+                    }
+                    // Only form a view once the bytes have arrived. No
+                    // previous head needs to live across the read above.
+                    std::string_view bytes = pending;
+                    if constexpr (std::is_same_v<transport_type, tcp::stream>)
+                    {
+                        if (size)
+                        {
+                            bytes = as_string_view({session.window.bytes.get(), size});
+                        }
+                    }
+                    if (!bytes.empty() && (count || std::is_same_v<transport_type, tcp::stream>))
+                    {
+                        // Only prefetched data can exceed the head limit or carry
+                        // a finite first deadline. Fall back for error reporting.
+                        const auto end = header_scan::find_fields_end(bytes);
+                        if (end != std::string_view::npos
+                            && (size || (end + 4 <= bounds.max_header_bytes && !head_deadline.expired())))
+                        {
+                            if (!size)
                             {
                                 session.cancellation.throw_if_cancelled();
                             }
-                            if (const auto n = session.window.read_ready(stream, bounds.max_header_bytes))
+                            head_request = bytes.starts_with("HEAD ");
+                            received = received_head{bytes, end + 4, !size};
+                        }
+                        else if constexpr (std::is_same_v<transport_type, tcp::stream>)
+                        {
+                            if (size)
                             {
-                                if (!wait_first)
-                                {
-                                    session.cancellation.throw_if_cancelled();
-                                }
-                                size = *n;
-                                if (!size)
-                                {
-                                    session.window.release_consumed();
-                                    co_return;
-                                }
-                                break;
+                                request_window::save_fragment(pending, bytes);
+                                session.window.release_consumed();
                             }
-                            wait_first = true;
                         }
                     }
-                    if (size)
+                    if (received.size == 0)
                     {
-                        const auto bytes = as_string_view({session.window.bytes.get(), size});
-                        const auto end = header_scan::find_fields_end(bytes);
-                        if (end != std::string_view::npos)
+                        auto reading =
+                            read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
+                        if (wait)
                         {
-                            head_request = bytes.starts_with("HEAD ");
-                            received = received_head{bytes, end + 4, false};
+                            auto next = co_await wait->run(*socket, std::move(reading));
+                            if (!next)
+                            {
+                                co_return;
+                            }
+                            received = *next;
                         }
                         else
                         {
-                            request_window::save_fragment(pending, bytes);
-                            session.window.release_consumed();
+                            auto next = co_await std::move(reading);
+                            if (!next)
+                            {
+                                co_return;
+                            }
+                            received = *next;
                         }
                     }
+                    session.idle = false;
                 }
-            }
-            if (!received)
-            {
-                auto reading = read_request_head(stream, pending, session.window, bounds, head_request, head_deadline);
-                if (wait)
+                catch (const std::system_error& error)
                 {
-                    received = co_await wait->run(*socket, std::move(reading));
-                }
-                else
-                {
-                    received = co_await std::move(reading);
-                }
-            }
-            session.idle = false;
-        }
-        catch (const std::system_error& error)
-        {
-            session.idle = false;
-            const bool expired = session.deadline.expired();
-            // Nothing of a next request arrived: the connection ended between requests, by staying idle past
-            // header_timeout or request_timeout, by a graceful stop, or because the peer closed or reset it.
-            if (pending.empty() && (expired || session.drained || error.code() != std::errc::operation_canceled))
-            {
-                co_return;
-            }
-            if (expired)
-            {
-                throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP request head timed out");
-            }
-            throw;
-        }
-        if (!received)
-        {
-            co_return;
-        }
-        if (received->error_status)
-        {
-            co_await session.reject_head(received->error_status, head_request);
-            co_return;
-        }
-        std::string_view wire;
-        if (!co_await session.respond(*received, count, head_request, early, now, direct ? &wire : nullptr))
-        {
-            co_return;
-        }
-#if defined(__linux__)
-        if constexpr (direct)
-        {
-            // Only the connection's window or its owned batch can supply this
-            // view. The request and response frame is gone before we suspend.
-            if (!wire.empty())
-            {
-                try
-                {
-                    session.deadline.start(stream, options.send_timeout);
+                    session.idle = false;
+                    const bool expired = session.deadline.expired();
+                    // Nothing of a next request arrived: the connection ended between requests, by staying idle past
+                    // header_timeout or request_timeout, by a graceful stop, or because the peer closed or reset it.
+                    if (pending.empty()
+                        && (expired || session.drained || error.code() != std::errc::operation_canceled))
                     {
-                        tcp::gather_write::single_send sending(stream);
-                        auto work = sending.post(pace::as_bytes(wire));
-                        const auto result = co_await socket_deadline::posted(*wait, stream, work);
-                        const auto sent = sending.sent(result);
-                        wire.remove_prefix(sent);
-                        if (sent && !wire.empty())
-                        {
-                            session.deadline.start(stream, options.send_timeout);
-                        }
+                        co_return;
                     }
-                    // Release the exclusive writer before retrying just the suffix.
-                    if (!wire.empty())
+                    if (expired)
                     {
-                        co_await wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                        throw std::system_error(
+                            std::make_error_code(std::errc::timed_out),
+                            "HTTP request head timed out"
+                        );
                     }
-                }
-                catch (const std::system_error&)
-                {
-                    session.cancellation.throw_if_cancelled();
-                    session.deadline.finish_write();
                     throw;
                 }
-                session.deadline.finish_write();
-                response_batch::finish_send(session.batch, session.window);
-                session.cancellation.throw_if_cancelled();
-                session.transferable = true;
-            }
-        }
+                if (received.error_status)
+                {
+                    co_await session.reject_head(received.error_status, head_request);
+                    co_return;
+                }
+                std::string_view wire;
+                if (!co_await session.respond(received, count, head_request, early, now, direct ? &wire : nullptr))
+                {
+                    co_return;
+                }
+#if defined(__linux__)
+                if constexpr (direct)
+                {
+                    // Only the connection's window or its owned batch can supply this
+                    // view. The request and response frame is gone before we suspend.
+                    if (!wire.empty())
+                    {
+                        try
+                        {
+                            session.deadline.start(stream, options.send_timeout);
+                            {
+                                tcp::gather_write::single_send sending(stream);
+                                auto work = sending.post(pace::as_bytes(wire));
+                                const auto result = co_await socket_deadline::posted(*wait, stream, work);
+                                const auto sent = sending.sent(result);
+                                wire.remove_prefix(sent);
+                                if (sent && !wire.empty())
+                                {
+                                    session.deadline.start(stream, options.send_timeout);
+                                }
+                            }
+                            // Release the exclusive writer before retrying just the suffix.
+                            if (!wire.empty())
+                            {
+                                co_await wait->run(stream, stream.write_all(pace::as_bytes(wire)));
+                            }
+                        }
+                        catch (const std::system_error&)
+                        {
+                            session.cancellation.throw_if_cancelled();
+                            session.deadline.finish_write();
+                            throw;
+                        }
+                        session.deadline.finish_write();
+                        response_batch::finish_send(session.batch, session.window);
+                        session.cancellation.throw_if_cancelled();
+                        session.transferable = true;
+                    }
+                }
 #endif
-        if (transfer && session.transferable && pending.empty() && !(drain && drain->requested())
-            && transfer->requested(count + 1))
+                if (owner.can_move() && session.transferable && pending.empty() && !(drain && drain->requested())
+                    && owner.requested(count + 1))
+                {
+                    // Leave the session scope before detaching the socket. No
+                    // timer, drain subscription or read may follow it to a peer.
+                    break;
+                }
+            }
+        } while (owner.retry(stream, drain));
+    }
+    catch (...)
+    {
+        // Accepted roots isolate failures. Borrowed streams report them
+        // to their caller, as before.
+        if constexpr (!std::is_same_v<Owner, accepted_root>)
         {
-            // The gateway performs the transfer only after this frame and its
-            // cancellation, drain and timeout registrations are destroyed.
-            co_return;
+            throw;
         }
     }
 }
@@ -5718,13 +5842,29 @@ task<void> process_connection(
     {
         if (tcp::read_hint::completion(stream))
         {
-            return run_session<
-                true>(stream, handle, options, std::move(pending), first_head, drain, transfer, started, shared);
+            return run_session<true, Transport&>(
+                stream,
+                handle,
+                options,
+                std::move(pending),
+                first_head,
+                drain,
+                shared,
+                borrowed_session{transfer, started}
+            );
         }
     }
 #endif
-    return run_session<
-        false>(stream, handle, options, std::move(pending), first_head, drain, transfer, started, shared);
+    return run_session<false, Transport&>(
+        stream,
+        handle,
+        options,
+        std::move(pending),
+        first_head,
+        drain,
+        shared,
+        borrowed_session{transfer, started}
+    );
 }
 
 template <class Transport>
@@ -6843,6 +6983,46 @@ task<void> serve_connection(
         std::move(options),
         std::string(as_string_view(pre_read))
     );
+}
+
+void start_prefixed_http1(
+    tcp::stream&& stream,
+    const http::handler& handle,
+    const server_options& options,
+    std::string&& pre_read,
+    deadline first_head,
+    http::drain_signal* drain,
+    socket_cancellations& shared,
+    gateway::connection_slot&& slot,
+    group_access::isolated_root&& lifetime,
+    const gateway_worker& worker,
+    gateway::keep_alive_position position
+)
+{
+    validate_options(options);
+    accepted_root root{std::move(lifetime), std::move(slot), worker, position};
+    const auto start = [&](auto posted)
+    {
+        auto work = run_session<decltype(posted)::value, tcp::stream>(
+            std::move(stream),
+            handle,
+            options,
+            std::move(pre_read),
+            first_head,
+            drain,
+            &shared,
+            std::move(root)
+        );
+        scheduler_access::start_inline(this_context(), task_access::bind(std::move(work), shared.parent));
+    };
+#if defined(__linux__)
+    if (tcp::read_hint::completion(stream))
+    {
+        start(std::true_type{});
+        return;
+    }
+#endif
+    start(std::false_type{});
 }
 
 task<void> serve_prefixed_http1(

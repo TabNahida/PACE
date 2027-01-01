@@ -2376,6 +2376,81 @@ TEST_CASE("idle HTTP handoff preserves queue time and falls back to a usable soc
 }
 #endif
 
+TEST_CASE("accepted HTTP/1 sessions retain the listener lease and resumed request budget")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            g::worker_balance balance(2, true);
+            balance.add(io);
+            balance.add(io);
+            const h1::gateway_worker worker{&balance, 0};
+            g::connection_cap cap;
+            cap.limit = 1;
+            h1::server_options options;
+            options.header_timeout = 5s;
+            options.bounds.max_requests_per_connection = 5;
+            unsigned calls = 0;
+            const h::handler route = [&](const h::request& req) -> task<h::response>
+            {
+                ++calls;
+                co_await io.yield();
+                co_return h::text(req.target);
+            };
+            for (const bool expired : {false, true})
+            {
+                auto client = co_await tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                g::connection_slot slot(cap);
+                require(slot && !balance.handoff(0, server, {}, slot), "first reservation did not stay local");
+                const auto since = std::chrono::steady_clock::now() - (expired ? 10s : 0s);
+                if (expired)
+                {
+                    co_await pace::write(client, "GET /late HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+                }
+                co_await with_task_group(
+                    {.deadline = deadline::after(5s)},
+                    [&](task_group& group) -> task<void>
+                    {
+                        auto& shared = h1::socket_cancellations::attach(group);
+                        h1::start_prefixed_http1(
+                            std::move(server),
+                            route,
+                            options,
+                            {},
+                            {},
+                            nullptr,
+                            shared,
+                            std::move(slot),
+                            group_access::isolated_root(group),
+                            worker,
+                            {3, since}
+                        );
+                        if (expired)
+                        {
+                            co_return;
+                        }
+                        require(cap.open == 1 && balance.active[0] == 1, "lost a live reservation");
+                        co_await pace::write(client, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
+                        require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "bad resumed status");
+                        require(as_string_view(co_await client.read_exact(2)) == "/a", "bad first response");
+                        require(cap.open == 1 && !g::connection_slot(cap), "idle session returned its slot early");
+                        co_await pace::write(client, "GET /b HTTP/1.1\r\nHost: x\r\n\r\n");
+                        require((co_await read_head(client)).starts_with("HTTP/1.1 200"), "lost last response");
+                        require(as_string_view(co_await client.read_exact(2)) == "/b", "bad last response");
+                    }
+                );
+                std::array<std::byte, 1> tail{};
+                const auto read = co_await client.read_some(as_result, tail);
+                require(!read || !read.value(), "acceptance restarted the request limit or head timeout");
+                require(cap.open == 0 && balance.active[0] == 0 && balance.active[1] == 0, "leaked a reservation");
+                require(calls == 2, "unexpected handler dispatch");
+            }
+        }
+    );
+}
+
 TEST_CASE("gateway reserves queued accepts and falls back locally when the destination stops")
 {
     pace::run(

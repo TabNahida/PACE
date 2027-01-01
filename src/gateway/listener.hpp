@@ -1,11 +1,14 @@
 #pragma once
 
 #include <pace/http1/protocol.hpp>
+#include <pace/runtime/task_group.hpp>
 #include "http/drain.hpp"
 
 namespace pace::gateway
 {
+struct keep_alive_position;
 struct keep_alive_transfer;
+class connection_slot;
 struct worker_balance;
 } // namespace pace::gateway
 
@@ -20,6 +23,28 @@ task<void> serve_tcp_worker(
     server_options options,
     gateway::worker_balance* balance,
     std::size_t worker
+);
+
+struct gateway_worker
+{
+    gateway::worker_balance* balance;
+    std::size_t index;
+};
+
+// Continue a probed HTTP/1 connection in its own session frame.
+// The accepted root keeps the listener and reservation alive until it closes.
+void start_prefixed_http1(
+    tcp::stream&& stream,
+    const http::handler& handle,
+    const server_options& options,
+    std::string&& pre_read,
+    deadline first_head,
+    http::drain_signal* drain,
+    socket_cancellations& shared,
+    gateway::connection_slot&& slot,
+    group_access::isolated_root&& lifetime,
+    const gateway_worker& worker,
+    gateway::keep_alive_position position
 );
 
 // The gateway owns the connection and the listener configuration until the
