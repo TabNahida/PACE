@@ -2727,7 +2727,14 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
             c.remote.max_bidi = 2;
             c.remote.max_data = connection_window;
             c.remote.bidi_remote = stream_window;
-            const auto body = std::make_shared<const std::string>(160 * 1024, 'a');
+            bool first_window = false;
+            SUBCASE("a window-limited transfer hands off its first group early")
+            {
+                first_window = true;
+                c.remote.bidi_remote = 2 * stream_window;
+            }
+            const auto body =
+                std::make_shared<const std::string>(first_window ? stream_window + 1 : std::size_t{160} * 1024, 'a');
             constexpr std::uint16_t limit = 65507;
             port.segment_payload_limit = limit;
             const auto open = [&](stream_state& out)
@@ -2737,7 +2744,11 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
                 REQUIRE(out.data);
             };
             const auto fill = [&](stream_state& out)
-            { REQUIRE(write_stream(out, {}, pace::as_bytes(*body), true, &body) == body->size()); };
+            {
+                REQUIRE(
+                    write_stream(out, {}, pace::as_bytes(*body), true, &body) == std::min(body->size(), stream_window)
+                );
+            };
             stream_state first;
             stream_state second;
             open(first);
@@ -2775,7 +2786,8 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
             auto& space = c.application_space(0);
             REQUIRE(space.pending.size() >= stream_buffer::ready_limit);
             const auto full = c.pending_packet_size(kind::application, space.pending.back());
-            const auto expected = constrained ? 12U : (ordinary ? pacing_batch_packets * c.pmtu.current : limit) / full;
+            const auto cap = first_window ? limit / 2U : limit;
+            const auto expected = constrained ? 12U : (ordinary ? pacing_batch_packets * c.pmtu.current : cap) / full;
             item transferred;
             if (constrained)
             {
@@ -2822,6 +2834,18 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
             {
                 CHECK(space.sent.at(1).content == transferred);
                 CHECK_FALSE(transferred->queued);
+            }
+            if (first_window)
+            {
+                REQUIRE(c.batch_blocked);
+                CHECK(first.write_capacity() == 0);
+                REQUIRE(port.complete_application_prefix(expected) == expected);
+                CHECK_FALSE(c.batch_blocked);
+                CHECK(c.queued_bytes == 0);
+                CHECK(first.write_capacity() == 0);
+                c.flush<false>();
+                CHECK(port.packets.size() == limit / full);
+                CHECK(c.flight == (expected + limit / full) * full);
             }
             if (expected == limit / full)
             {

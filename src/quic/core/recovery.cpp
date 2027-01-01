@@ -1810,6 +1810,15 @@ void connection_state::flush()
                     && (s.pending.size() == slots || head.encoded_size() < send_mtu(0) - short_header_budget))
                 {
                     turn.payload_limit = output.segment_payload_limit;
+                    // Expose the start of a window-limited write to the peer early enough
+                    // for its first ACK to overlap the remaining packet construction.
+                    const auto& start = *s.pending[s.pending.size() - slots];
+                    if (!stream->finish && stream->total == owner->config->stream_window
+                        && stream->total >= std::uint64_t{2} * output.segment_payload_limit && !start.offset
+                        && start.stream.get() == stream)
+                    {
+                        turn.payload_limit /= 2;
+                    }
                 }
             }
         }
