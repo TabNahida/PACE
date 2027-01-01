@@ -7,12 +7,14 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace pace::net
@@ -22,6 +24,48 @@ using socket_address_length = int;
 #else
 using socket_address_length = socklen_t;
 #endif
+
+// Return the length of four decimal octets without leading zeros, or zero
+// on failure. The caller checks the boundary (end of input or a URL port).
+inline std::size_t dotted_decimal_prefix(std::string_view text, std::array<std::uint8_t, 4>& octets) noexcept
+{
+    if (text.size() < 7)
+    {
+        return 0;
+    }
+    const auto* p = text.data();
+    const auto* end = p + text.size();
+    for (auto& octet : octets)
+    {
+        if (p != text.data())
+        {
+            if (p == end || *p != '.')
+            {
+                return 0;
+            }
+            ++p;
+        }
+        if (p == end || *p < '0' || *p > '9')
+        {
+            return 0;
+        }
+        auto value = static_cast<unsigned>(*p++ - '0');
+        if (value && p != end && *p >= '0' && *p <= '9')
+        {
+            value = value * 10 + static_cast<unsigned>(*p++ - '0');
+            if (p != end && *p >= '0' && *p <= '9')
+            {
+                value = value * 10 + static_cast<unsigned>(*p++ - '0');
+                if (value > 255)
+                {
+                    return 0;
+                }
+            }
+        }
+        octet = static_cast<std::uint8_t>(value);
+    }
+    return static_cast<std::size_t>(p - text.data());
+}
 
 struct socket_address
 {

@@ -403,6 +403,21 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
     CHECK(v4.numeric);
     CHECK(v4.name == "192.0.2.1");
     CHECK(v4.port == 8080);
+    // A full literal must end at the view boundary or immediately before the port.
+    const std::string_view longer = "255.255.255.255:65535.example";
+    const auto bounded = h::parse_authority(longer.substr(0, 21));
+    CHECK(bounded.numeric);
+    CHECK(bounded.name == "255.255.255.255");
+    CHECK(bounded.port == 65535);
+    CHECK_THROWS_AS((void)h::parse_authority(longer), std::invalid_argument);
+    const auto label = h::parse_authority("192.0.2.15a.Example.:80");
+    CHECK_FALSE(label.numeric);
+    CHECK(label.name == "192.0.2.15a.example");
+    CHECK(label.port == 80);
+    CHECK_FALSE(h::parse_authority("0.0.0.0.example").numeric);
+    CHECK(h::parse_authority("0.0.0.0").numeric);
+    CHECK_THROWS_AS((void)h::parse_authority("0.0.0.0:0"), std::invalid_argument);
+    CHECK_THROWS_AS((void)h::parse_authority("192.0.2.1@other.test"), std::invalid_argument);
     const auto v6 = h::parse_authority("[2001:db8:0:0:0:0:0:1]:443");
     CHECK(v6.numeric);
     CHECK(v6.name == "2001:db8::1");

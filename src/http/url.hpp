@@ -8,6 +8,7 @@
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
 #endif
+#include <array>
 #include <charconv>
 
 namespace pace::http::http_url
@@ -30,19 +31,18 @@ inline bool valid_hostname(std::string_view host) noexcept
     static constexpr auto allowed = multiplex_fields::character_table("-");
     while (!host.empty())
     {
-        const auto dot = host.find('.');
-        const auto label = host.substr(0, dot);
-        if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-')
+        const auto dot = multiplex_fields::uri_prefix_length(host, allowed, false);
+        if (dot == 0 || dot > 63 || host.front() == '-' || host[dot - 1] == '-')
         {
             return false;
         }
-        if (!multiplex_fields::valid_uri_chars(label, allowed, false))
-        {
-            return false;
-        }
-        if (dot == std::string_view::npos)
+        if (dot == host.size())
         {
             break;
+        }
+        if (host[dot] != '.')
+        {
+            return false;
         }
         host.remove_prefix(dot + 1);
     }
@@ -69,6 +69,7 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
     std::string_view port;
     bool explicit_port = false;
     const bool bracketed = authority.front() == '[';
+    bool ipv4 = false;
     if (bracketed)
     {
         result.numeric = true;
@@ -90,12 +91,25 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
     }
     else
     {
-        // A digits-and-dots prefix reaching the delimiter identifies IPv4
-        // without another pass over the complete host.
-        static constexpr auto digits_dots = multiplex_fields::add_characters({}, "0123456789.");
-        const auto next = multiplex_fields::uri_prefix_length(authority, digits_dots, false);
-        result.numeric = next == authority.size() || authority[next] == ':';
-        const auto colon = result.numeric ? next : authority.find(':', next);
+        // A complete dotted decimal already has its canonical spelling.
+        // An address prefix alone proves nothing about a longer DNS label.
+        std::size_t colon = 0;
+        if (authority.front() >= '0' && authority.front() <= '9')
+        {
+            std::array<std::uint8_t, 4> octets{};
+            colon = net::dotted_decimal_prefix(authority, octets);
+            ipv4 = colon && (colon == authority.size() || authority[colon] == ':');
+        }
+        if (!ipv4)
+        {
+            static constexpr auto digits_dots = multiplex_fields::add_characters({}, "0123456789.");
+            colon = multiplex_fields::uri_prefix_length(authority, digits_dots, false);
+        }
+        result.numeric = colon == authority.size() || authority[colon] == ':';
+        if (!result.numeric)
+        {
+            colon = authority.find(':', colon);
+        }
         host = authority.substr(0, colon);
         if (colon < authority.size())
         {
@@ -113,8 +127,15 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
         }
         result.port = static_cast<std::uint16_t>(parsed);
     }
+    if (ipv4)
+    {
+        if (canonical_ip)
+        {
+            *canonical_ip = host;
+        }
+    }
     // Do not fall back to DNS for a malformed numeric literal.
-    if (result.numeric)
+    else if (result.numeric)
     {
         const auto family = bracketed ? address_family::ipv6 : address_family::ipv4;
         if (host.size() < INET6_ADDRSTRLEN)
