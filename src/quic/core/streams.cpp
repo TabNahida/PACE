@@ -670,7 +670,7 @@ bool contiguous_tail(
 // Two consecutive frames in the private backlog can be separated by another stream
 // when their ready slots rotate. Finish the last unsent packet before adding more.
 // The caller has already checked flow control and has more than one packet to send.
-bool complete_backlog(
+bool complete_stream_packet(
     connection_state& connection,
     stream_buffer& stream,
     std::size_t packet,
@@ -679,9 +679,19 @@ bool complete_backlog(
     const std::shared_ptr<const std::string>& pinned
 )
 {
-    auto& run = stream.backlog->runs.back();
-    auto& last = *run.first;
-    if (run.count != 1 || !last.scheduled || last.done || last.transmitted() || last.fin || !last.bytes
+    const auto* run = stream.backlog ? &stream.backlog->runs.back() : nullptr;
+    auto& pending = connection.space(kind::application).pending;
+    // The final private frame may just have rotated into the last ready slot.
+    // A new frame would wait in a fresh backlog, not necessarily next to it.
+    // Only extend the queue's own tail, never across a different writer.
+    if (run ? run->count != 1
+            : stream.ready_frames != stream_buffer::ready_limit || !pinned || !head.empty() || pending.empty()
+                  || pending.back().use_count() != 1 || pending.back()->shared_stream_id != stream.id)
+    {
+        return false;
+    }
+    auto& last = *(run ? run->first : pending.back());
+    if (!last.scheduled || last.done || last.transmitted() || last.fin || !last.bytes
         || last.offset + last.bytes != stream.total || last.encoded_size() >= packet)
     {
         return false;
@@ -700,6 +710,10 @@ bool complete_backlog(
     if (first.empty() && contiguous_tail(last, last.payload_tail().size(), pinned, second))
     {
         last.shared_header_size = wire::stream_frame::header_size(stream.id, last.offset, last.bytes + extra);
+    }
+    else if (!run)
+    {
+        return false; // A ready frame can only grow in its original immutable extent.
     }
     else
     {
@@ -1214,8 +1228,7 @@ std::size_t write_stream(
             pinned = c.pin_body(*backing);
         }
         // Fit the start of a large write alongside the trailing reliable frames already in the queue.
-        if (head.size() + tail.size() > packet
-            && (!s.backlog || !complete_backlog(c, s, packet, rest_head, rest_tail, pinned)))
+        if (head.size() + tail.size() > packet && !complete_stream_packet(c, s, packet, rest_head, rest_tail, pinned))
         {
             const auto fit = [&](const transmission& frame)
             {

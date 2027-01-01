@@ -10081,6 +10081,90 @@ TEST_CASE("native endpoint answers a stopped connection's peer with a stateless 
     );
 }
 
+TEST_CASE("QUIC completes a newly rotated immutable STREAM tail without crossing another writer")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            c.confirmed = c.queued = true;
+            c.remote.max_bidi = 2;
+            c.remote.max_data = connection_window;
+            c.remote.bidi_remote = c.remote.bidi_local = stream_window;
+            stream_state state;
+            state.owner = test.state;
+            state.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(state.data);
+            auto& stream = *state.data;
+            auto& space = c.space(kind::application);
+            constexpr auto slice = std::size_t{16} * 1024;
+            auto body = std::make_shared<const std::string>(2 * slice, 's');
+            const auto write = [&](std::size_t offset, bool fin)
+            { return write_stream(state, {}, pace::as_bytes(*body).subspan(offset, slice), fin, &body); };
+            REQUIRE(write(0, false) == slice);
+            REQUIRE(stream.backlog);
+            while (stream.backlog)
+            {
+                auto frame = space.pending.front();
+                space.pop_pending();
+                c.settle(frame);
+            }
+            REQUIRE(space.pending.size() == stream_buffer::ready_limit);
+            const auto* tail = space.pending.back().get();
+            REQUIRE(tail->shared_payload);
+            const auto bytes_before = tail->bytes;
+            const auto packet = c.largest_send_mtu() - short_header_budget;
+            REQUIRE(tail->encoded_size() < packet);
+            SUBCASE("only the original lease and unsent slot grow")
+            {
+                REQUIRE(write(slice, true) == slice);
+                CHECK(space.pending.back().get() == tail);
+                CHECK(tail->encoded_size() == packet);
+                CHECK(tail->bytes > bytes_before);
+                CHECK_FALSE(tail->fin);
+                REQUIRE(stream.backlog);
+                CHECK(stream.backlog->front()->offset == tail->offset + tail->bytes);
+            }
+            SUBCASE("the next stream keeps its place")
+            {
+                const auto other = c.new_stream(quic::stream_type::bidirectional);
+                REQUIRE(other);
+                c.send_stream(other, pace::as_bytes("next"), true);
+                REQUIRE(write(slice, true) == slice);
+                CHECK(tail->bytes == bytes_before);
+                CHECK(space.pending.back()->stream.lock() == other);
+            }
+            SUBCASE("a retained copy for packet zero cannot change")
+            {
+                space.pending.back()->latest_packet = 0;
+                REQUIRE(write(slice, true) == slice);
+                CHECK(tail->bytes == bytes_before);
+            }
+            SUBCASE("a replacement body cannot extend the old lease")
+            {
+                body = std::make_shared<const std::string>(2 * slice, 't');
+                REQUIRE(write(slice, true) == slice);
+                CHECK(tail->bytes == bytes_before);
+            }
+            CHECK(stream.total == 2 * slice);
+            CHECK(stream.ready_frames == stream_buffer::ready_limit);
+            while (!space.pending.empty())
+            {
+                auto frame = space.pending.front();
+                space.pop_pending();
+                c.settle(frame);
+            }
+            CHECK(stream.acknowledged == stream.total);
+            CHECK(stream.fin_acked);
+            CHECK(stream.unsettled == 0);
+            CHECK(c.buffered_send == 0);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("resetting or dropping a QUIC stream discards its queued data")
 {
     using namespace quic::detail;
