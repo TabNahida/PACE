@@ -131,7 +131,6 @@ struct stream_state
 {
     http::detail::request_delivery delivery;
     std::shared_ptr<http::stream_exchange> flow;
-    std::shared_ptr<http::pool_request> job;
 
     struct server_state
     {
@@ -140,12 +139,21 @@ struct stream_state
         unsigned status = 200;
     };
 
+    struct client_state
+    {
+        http::response response{.content_type = {}};
+        std::shared_ptr<http::pool_request> job;
+        std::size_t result_index = 0, informational = 0;
+    };
+
     std::string outgoing;
-    fields trailers;
-    std::size_t header_bytes = 0, header_fields = 0, result_index = 0;
+    // A stream with no outgoing trailers needs neither a header map nor
+    // a dynamic allocation. Streaming bodies still charge the initial
+    // field section before they know whether trailers will follow.
+    std::unique_ptr<fields> trailers;
+    std::size_t header_bytes = 0, header_fields = 0;
     std::size_t sent_header_bytes = 0, sent_header_fields = 0;
     std::optional<std::uint64_t> content_length;
-    std::size_t informational = 0;
     std::uint64_t received = 0;
     std::size_t buffered = 0;
     std::chrono::steady_clock::time_point opened{};
@@ -157,12 +165,12 @@ struct stream_state
 private:
     // Only one message is inbound. On the client the request method flags
     // suffice for interpreting the final response and any tunnel.
-    using inbound = std::variant<server_state, http::response>;
+    using inbound = std::variant<server_state, client_state>;
     inbound message_;
 
 public:
     explicit stream_state(bool is_server = false)
-        : message_(is_server ? inbound{std::in_place_type<server_state>} : inbound{http::response{.content_type = {}}})
+        : message_(is_server ? inbound{std::in_place_type<server_state>} : inbound{std::in_place_type<client_state>})
     {
     }
 
@@ -171,9 +179,33 @@ public:
         return std::get<server_state>(message_);
     }
 
+    client_state& client()
+    {
+        return std::get<client_state>(message_);
+    }
+
+    http::pool_request* job() const noexcept
+    {
+        const auto* state = std::get_if<client_state>(&message_);
+        return state ? state->job.get() : nullptr;
+    }
+
     http::response& response()
     {
-        return std::get<http::response>(message_);
+        return client().response;
+    }
+
+    void append_trailers(const fields& source, limits remaining)
+    {
+        if (source.empty() && !trailers)
+        {
+            return;
+        }
+        if (!trailers)
+        {
+            trailers = std::make_unique<fields>();
+        }
+        add_headers(*trailers, source, remaining, true);
     }
 
     void count_sent_headers(const fields& headers)
@@ -188,9 +220,9 @@ public:
     std::string_view output_body() const noexcept
     {
         // Keep the pooled request intact for a caller retry.
-        if (job)
+        if (const auto* call = job())
         {
-            return job->outgoing.body;
+            return call->outgoing.body;
         }
         if (const auto* state = std::get_if<server_state>(&message_); state && outgoing.empty() && state->shared_body)
         {
@@ -201,8 +233,8 @@ public:
 
     bool can_release_response() const noexcept
     {
-        return replied && incoming_complete && !flow && !job && !connect_request && !reset_pending && !buffered
-               && !delivery.get() && trailers.empty();
+        return replied && incoming_complete && !flow && !job() && !connect_request && !reset_pending && !buffered
+               && !delivery.get() && !trailers;
     }
 };
 
@@ -971,11 +1003,11 @@ struct session
         }
         if (code < 200)
         {
-            if (state.informational++ >= bounds.max_informational_responses)
+            if (state.client().informational++ >= bounds.max_informational_responses)
             {
                 throw wire::stream_error{wire::excessive_load};
             }
-            if (state.job && state.job->informational)
+            if (auto* job = state.job(); job && job->informational)
             {
                 block.erase_if([](const auto& field) { return field.name.starts_with(':'); });
                 http::response head{
@@ -985,16 +1017,16 @@ struct session
                     .headers = std::move(block),
                     .version = "HTTP/3"
                 };
-                if (!state.job->report_informational(head))
+                if (!job->report_informational(head))
                 {
                     throw wire::stream_error{wire::excessive_load};
                 }
             }
             return;
         }
-        if (state.job)
+        if (auto* job = state.job())
         {
-            state.job->finish_informational();
+            job->finish_informational();
         }
         auto& response = state.response();
         response.status = code;
@@ -1236,17 +1268,17 @@ struct session
         {
             ready.push_back(id);
         }
-        else if (!state.job)
+        else if (!state.job())
         {
-            responses.at(state.result_index) = std::move(state.response());
+            responses.at(state.client().result_index) = std::move(state.response());
             state.buffered = 0; // The batch result is still resident until the call completes.
             ++completed;
         }
-        else if (state.output_body().empty() && state.trailers.empty())
+        else if (state.output_body().empty() && !state.trailers)
         {
             // There is no upload to finish. The driver still owns the stream
             // and waits for send completion before closing the connection.
-            state.job->complete(std::move(state.response()));
+            state.job()->complete(std::move(state.response()));
             buffered -= std::exchange(state.buffered, 0);
         }
     }
@@ -1406,18 +1438,18 @@ struct session
                 state.flow->failure = failure;
                 state.flow->close();
             }
-            if (!server && state.job && !state.job->done)
+            if (auto* job = state.job(); !server && job && !job->done)
             {
                 if (refused_request && !goaway && !state.flow)
                 {
-                    state.job->refuse(failure);
+                    job->refuse(failure);
                 }
                 else
                 {
-                    state.job->fail(failure);
+                    job->fail(failure);
                 }
             }
-            else if (!server && !state.job)
+            else if (!server && !job)
             {
                 refused = failure;
                 if (!state.incoming_complete)
@@ -1505,14 +1537,14 @@ struct session
                     auto remaining = bounds;
                     remaining.max_header_bytes -= state.sent_header_bytes;
                     remaining.max_header_fields -= state.sent_header_fields;
-                    add_headers(state.trailers, flow.outgoing_trailers, remaining, true);
+                    state.append_trailers(flow.outgoing_trailers, remaining);
                 }
                 catch (const std::exception&)
                 {
                     queue_reset(id, wire::message_error, false);
                     return {};
                 }
-                return {{}, state.trailers.empty() ? nullptr : &state.trailers, true};
+                return {{}, state.trailers.get(), true};
             }
             if (flow.output.empty() || flow.offset)
             {
@@ -1536,7 +1568,7 @@ struct session
                                   );
         const auto* backing =
             server && state.outgoing.empty() && state.server().shared_body ? &state.server().shared_body : nullptr;
-        return {body, state.trailers.empty() ? nullptr : &state.trailers, true, false, large_frames, backing};
+        return {body, state.trailers.get(), true, false, large_frames, backing};
     }
 
     void bind_control(control_streams& controls)
@@ -1664,8 +1696,8 @@ struct session
         const auto id = static_cast<int64_t>(stream.id());
         transports.try_emplace(id, std::move(stream));
         auto& state = streams[id];
-        state.result_index = index;
-        state.job = job;
+        state.client().result_index = index;
+        state.client().job = job;
         state.flow = job ? job->flow : nullptr;
         state.head_request = request.method == "HEAD";
         state.connect_request = request.method == "CONNECT";
@@ -1683,12 +1715,12 @@ struct session
         {
             state.outgoing = std::move(request.body);
         }
-        add_headers(state.trailers, request.trailers, bounds, true);
+        state.append_trailers(request.trailers, bounds);
         if (state.flow)
         {
             state.count_sent_headers(headers);
         }
-        engine.submit(id, headers, state.flow || !state.output_body().empty() || !state.trailers.empty());
+        engine.submit(id, headers, state.flow || !state.output_body().empty() || state.trailers);
         if (const auto* field = headers.find("priority"); field != headers.end())
         {
             engine.submit_priority(id, field->value);
@@ -1817,14 +1849,18 @@ struct session
         add_headers(headers, result.headers, bounds, false, true);
         if (!no_body)
         {
-            add_headers(state.trailers, result.trailers, bounds, true);
+            state.append_trailers(result.trailers, bounds);
         }
-        check_combined_headers(headers, state.trailers, bounds);
+        // add_headers already checked the complete initial section.
+        if (state.trailers)
+        {
+            check_combined_headers(headers, *state.trailers, bounds);
+        }
         if (streaming)
         {
             state.count_sent_headers(headers);
         }
-        engine.submit(id, headers, !no_body && (streaming || !state.output_body().empty() || !state.trailers.empty()));
+        engine.submit(id, headers, !no_body && (streaming || !state.output_body().empty() || state.trailers));
         state.replied = true;
     }
 
@@ -1987,10 +2023,10 @@ struct session
                         consider_retirement(current);
                         engine.stop_output(id);
                         if (auto found = streams.find(id);
-                            found != streams.end() && found->second.job && found->second.job->upload)
+                            found != streams.end() && found->second.job() && found->second.job()->upload)
                         {
-                            found->second.job->upload_stopped = true;
-                            found->second.job->upload->request_cancellation();
+                            found->second.job()->upload_stopped = true;
+                            found->second.job()->upload->request_cancellation();
                         }
                     }
                     else
@@ -2047,9 +2083,9 @@ struct session
                 {
                     break;
                 }
-                if (!chunk.bytes.empty() && found != streams.end() && found->second.job)
+                if (!chunk.bytes.empty() && found != streams.end() && found->second.job())
                 {
-                    found->second.job->response_started = true;
+                    found->second.job()->response_started = true;
                 }
                 const auto consumed = engine.read(id, pace::as_string_view(chunk.bytes), chunk.fin);
                 if (!resets.contains(id) && consumed)
@@ -2479,9 +2515,9 @@ struct session
                         auto& flow = *found->second.flow;
                         credit(id, std::exchange(flow.credit, 0) + flow.input.size());
                     }
-                    if (found->second.job && !found->second.job->done)
+                    if (auto* job = found->second.job(); job && !job->done)
                     {
-                        found->second.job->complete(std::move(found->second.response()));
+                        job->complete(std::move(found->second.response()));
                     }
                     switch_delivered = switch_delivered || switch_stream == id;
                     streams.erase(found);
@@ -3258,7 +3294,7 @@ static task<void> drive_pool_impl(
                         state.engine.resume(id);
                     }
                 }
-                if (stream.job->abandoned && !stream.job->done)
+                if (stream.job()->abandoned && !stream.job()->done)
                 {
                     // A tunnel that a malformed capsule failed outside on_data (one the connection held for it, say)
                     // resets its stream as on_data does.

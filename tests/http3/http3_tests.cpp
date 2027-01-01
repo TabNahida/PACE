@@ -1021,6 +1021,71 @@ TEST_CASE("HTTP/3 stream credit admits 130 concurrent requests")
     stream_credit(certificates());
 }
 
+TEST_CASE("HTTP/3 reuses request slots across empty bodies and independent trailer sections")
+{
+    fixture test(certificates());
+    const auto handler = [](pace::http::request request) -> pace::task<pace::http::response>
+    {
+        pace::http::response result;
+        result.body = std::move(request.body);
+        if (request.trailers.size() == 1)
+        {
+            result.trailers.push_back({"X-Reply", request.trailers[0].value});
+        }
+        co_return result;
+    };
+    bool complete = false;
+    pace::http3::limits limits;
+    limits.max_concurrent_streams = 130;
+    auto client = [&]() -> pace::task<void>
+    {
+        pace::quic::connection connection(test.io, test.client);
+        co_await connection.connect(test.listener->local_endpoint(), "localhost");
+        std::vector<pace::http::request> batch(limits.max_concurrent_streams);
+        for (std::size_t i = 0; i < batch.size(); ++i)
+        {
+            auto& request = batch[i];
+            request.method = "POST";
+            request.target = "/";
+            if (i % 2)
+            {
+                request.body = std::to_string(i);
+            }
+            if (i % 4 < 2)
+            {
+                request.trailers.push_back({"X-Request", std::to_string(i)});
+            }
+        }
+        const auto replies =
+            co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch), limits);
+        require(replies.size() == limits.max_concurrent_streams, "trailer batch count");
+        for (std::size_t i = 0; i < replies.size(); ++i)
+        {
+            const auto& response = replies[i];
+            require(response.status == 200, "trailer response failed");
+            require(response.body == (i % 2 ? std::to_string(i) : std::string{}), "body changed");
+            if (i % 4 < 2)
+            {
+                require(
+                    response.trailers.size() == 1 && response.trailers[0].name == "x-reply"
+                        && response.trailers[0].value == std::to_string(i),
+                    "incorrect response trailer"
+                );
+            }
+            else
+            {
+                require(response.trailers.empty(), "trailer survived stream retirement");
+            }
+        }
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, handler, {.bounds = limits}));
+    test.io.spawn(client());
+    test.io.run();
+    CHECK(complete);
+}
+
 TEST_CASE("HTTP/3 client accepts a raw server and rejects malformed lengths and response pseudo-fields")
 {
     interop_server(certificates());
