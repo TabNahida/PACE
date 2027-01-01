@@ -107,6 +107,20 @@ TEST_CASE("RFC 10069 separates path nonces and bounds transport parameters and f
     CHECK(primary != extra);
     CHECK_FALSE(rx.open(extra, 2, 0));
     REQUIRE(rx.open(extra, 2, 0, 0x01020304));
+
+    // The short header carries only the low four packet-number bytes.
+    // The authenticated packet uses the full number as well as the path ID.
+    constexpr std::uint64_t number = 0x0123456789abcdefULL;
+    const auto truncated = pace::test::bytes_of(0x43, 0x42, 0x89, 0xab, 0xcd, 0xef);
+    auto high = tx.seal(truncated, payload, number, 0x01020304);
+    const auto restored = rx.open(high, 2, number, 0x01020304);
+    if (!restored)
+    {
+        FAIL("could not open the high-numbered multipath packet");
+        return;
+    }
+    CHECK(restored->number == number);
+    CHECK(restored->payload == payload);
     const auto frame = pace::test::bytes_of(0x7e, 0x78, 2, 0, 0, 1, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     reader r{frame};
     auto cid = std::get<path_new_connection_id_frame>(read_frame(r, kind::application));

@@ -113,7 +113,13 @@ protection protection::initial(std::uint32_t version, bytes destination, bool se
 std::array<std::byte, 12> protection::nonce(std::uint64_t number, std::uint32_t path_id) const
 {
     std::array<std::byte, 12> result{};
-    std::copy(iv_.begin(), iv_.end(), result.begin());
+    // Every supported suite derives a 12-byte IV. Keep this copy fixed
+    // size so packet preparation does not need an out-of-line memcpy.
+    if (iv_.size() != result.size())
+    {
+        throw std::logic_error("invalid QUIC IV length");
+    }
+    std::copy_n(iv_.begin(), result.size(), result.begin());
     for (unsigned i = 0; i < 4; ++i)
     {
         result[3 - i] ^= static_cast<std::byte>(path_id >> (8 * i));
