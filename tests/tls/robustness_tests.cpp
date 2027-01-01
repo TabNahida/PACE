@@ -392,6 +392,40 @@ TEST_CASE("TLS 1.3 consumes complete contiguous records in a reused output buffe
     }
 }
 
+TEST_CASE("TLS 1.3 seals unaligned HTTP frame boundaries from reusable fragments")
+{
+    const std::string file = std::string(8087, 'x') + std::string(8300, '\0');
+    const std::string frame(9, 'h');
+    for (const auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})
+    {
+        const buffer secret(algorithm == cipher::aes_256_gcm ? 48U : 32U, std::byte{5});
+        auto writer = record_protection::tls13(algorithm, direction::encrypt, secret);
+        auto reference = record_protection::tls13(algorithm, direction::encrypt, secret);
+        record_output output;
+        for (std::size_t prefix = 0; prefix < 32; ++prefix)
+        {
+            // The end of one file and the next DATA frame need not be
+            // aligned. The remaining bytes must survive for the next record.
+            const auto start = std::string_view(file).substr(0, prefix);
+            const std::array<std::string_view, 4> parts{{{}, frame, {}, file}};
+            record_source source{wire::text(start), parts};
+            auto all = std::string(start);
+            all.append(frame);
+            all.append(file);
+            for (const auto length : {8192U, 8193U})
+            {
+                output.clear();
+                writer.append_sealed(output, content_type::application, source, length, 0);
+                const auto plain = std::string_view(all).substr(length == 8192 ? 0 : 8192, length);
+                const auto contiguous = reference.seal(content_type::application, wire::text(plain));
+                CHECK(std::ranges::equal(output, contiguous));
+            }
+            CHECK(wire::chars(source.head) == std::string_view(file).substr(16385 - prefix - frame.size()));
+            CHECK(source.tail.empty());
+        }
+    }
+}
+
 TEST_CASE("TLS 1.3 gathered and contiguous records agree across split and fallback boundaries")
 {
     for (const auto algorithm : {cipher::aes_128_gcm, cipher::aes_256_gcm, cipher::chacha20_poly1305})

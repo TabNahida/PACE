@@ -13,8 +13,6 @@
 #include <type_traits>
 #include <utility>
 
-#include <openssl/evp.h>
-
 namespace pace::tls
 {
 namespace
@@ -272,7 +270,6 @@ void record_protection::append_sealed(
     std::array<std::span<const std::byte>, 6> parts;
     std::size_t count = 0;
     const auto suffix = static_cast<std::byte>(type);
-#ifndef OPENSSL_IS_AWSLC
     if (tls13 && type == content_type::application && length >= max_plaintext / 2 && !padding
         && (source.head.size() < length || std::is_same_v<Buffer, record_output>))
     {
@@ -296,7 +293,6 @@ void record_protection::append_sealed(
             count = 0;
         }
     }
-#endif
     if (!count)
     {
         auto remaining = length;
