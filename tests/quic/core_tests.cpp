@@ -4005,6 +4005,78 @@ TEST_CASE("QUIC copied STREAM payloads preserve both spans across header widths"
     CHECK(c.buffered_send == before);
 }
 
+TEST_CASE("QUIC short final writes reuse a scrubbed frame across lengths and pinned prefixes")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& c = *test.client;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    const auto before = c.buffered_send;
+    const auto data = pattern(129, 43);
+
+    for (const auto n : {128U, 128U, 1U, 63U, 64U, 0U, 129U, 127U})
+    {
+        auto out = open_stream(test.client, quic::stream_type::unidirectional);
+        REQUIRE(out);
+        const auto input = std::span(data).first(n);
+        REQUIRE(core::write_stream(*out, input.first(n / 2), input.subspan(n / 2), true) == n);
+        REQUIRE(packets.pending.size() == 1);
+        auto frame = packets.pending.front();
+        CHECK(frame->scheduled);
+        packets.pop_pending();
+        CHECK(frame->data == wire::encode(wire::stream_frame{out->data->id, 0, input, true}));
+        CHECK(out->data->finish);
+        CHECK(c.buffered_send == before + n);
+        c.settle(frame);
+        CHECK(out->data->fin_acked);
+        CHECK(c.buffered_send == before);
+    }
+
+    // This path appends a prefix to a recycled buffer before the pinned range.
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    const auto body = std::make_shared<const std::string>(1024, 'q');
+    const auto prefix = pace::as_bytes("prefix");
+    c.send_stream(out->data, prefix, true, kind::application, pace::as_bytes(*body), c.pin_body(body));
+    REQUIRE(packets.pending.size() == 1);
+    const auto& frame = packets.pending.front();
+    REQUIRE(frame->shared_payload);
+    CHECK(std::ranges::equal(frame->data, prefix));
+}
+
+TEST_CASE("QUIC short final writes keep the FIN behind the remaining flow-controlled bytes")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    REQUIRE(out);
+    auto& c = *test.client;
+    auto& packets = c.space(kind::application);
+    REQUIRE(packets.pending.empty());
+    const auto before = c.buffered_send;
+    const auto data = pace::as_bytes("prefix+tail");
+    out->data->send_limit = 7;
+    REQUIRE(core::write_stream(*out, data.first(6), data.subspan(6), true) == 7);
+    REQUIRE(packets.pending.size() == 1);
+    CHECK_FALSE(out->data->finish);
+    auto frame = packets.pending.front();
+    packets.pop_pending();
+    CHECK(frame->data == wire::encode(wire::stream_frame{out->data->id, 0, data.first(7), false}));
+    c.settle(frame);
+    out->data->send_limit = data.size();
+    REQUIRE(core::write_stream(*out, {}, data.subspan(7), true) == data.size() - 7);
+    REQUIRE(packets.pending.size() == 1);
+    frame = packets.pending.front();
+    packets.pop_pending();
+    CHECK(frame->data == wire::encode(wire::stream_frame{out->data->id, 7, data.subspan(7), true}));
+    c.settle(frame);
+    CHECK(out->data->fin_acked);
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("QUIC reclaims cold STREAM buffers without disturbing active or retained frames")
 {
     pair test;

@@ -725,7 +725,10 @@ stream_buffers& frame_buffers()
     return buffers;
 }
 
-buffer take_stream_buffer(std::size_t capacity)
+constexpr std::size_t direct_stream_limit = 128;
+static_assert(direct_stream_limit + short_header_budget + stream_frame_budget <= base_mtu);
+
+buffer take_stream_buffer(std::size_t capacity, std::size_t initial = 0)
 {
     buffer payload;
     auto& buffers = frame_buffers();
@@ -734,7 +737,12 @@ buffer take_stream_buffer(std::size_t capacity)
         payload = std::move(buffers.unused[--buffers.count]);
         buffers.cold = std::min(buffers.cold, buffers.count);
     }
-    payload.reserve(capacity);
+    if (payload.capacity() < capacity)
+    {
+        payload.clear();
+        payload.reserve(capacity);
+    }
+    payload.resize(initial);
     return payload;
 }
 
@@ -749,11 +757,10 @@ buffer stream_payload(
 {
     const auto size = (previous ? previous->bytes : 0) + data.size() + tail.size();
     const auto header = wire::stream_frame::header_size(id, offset, size);
-    auto payload = take_stream_buffer(stream_frame_budget + size);
     // Reserve the complete output for short writes. Larger bodies and
     // ranges rebuilt after a split only initialize the header before append.
-    const bool direct = !previous && size <= 128;
-    payload.resize(direct ? header + size : header);
+    const bool direct = !previous && size <= direct_stream_limit;
+    auto payload = take_stream_buffer(stream_frame_budget + size, direct ? header + size : header);
     wire::stream_frame::write_header(std::span(payload).first(header), id, offset, size, fin);
     if (direct)
     {
@@ -933,9 +940,9 @@ void connection_state::settle(const item& content)
         auto& buffers = frame_buffers();
         if (buffers.count < buffers.unused.size())
         {
-            // The last retained transmission is settled. Scrub plaintext before reuse on another connection.
+            // Erase plaintext but keep the scrubbed extent. The next short
+            // write can overwrite those bytes without zeroing them again.
             crypto::erase(content->data);
-            content->data.clear();
             content->shared_payload.reset();
             buffers.unused[buffers.count++] = std::move(content->data);
             buffers.watch();
@@ -1470,6 +1477,14 @@ std::size_t write_stream(
         throw std::logic_error("invalid QUIC stream write");
     }
     const auto room = state.write_capacity();
+    // A complete short stream fits even the minimum path MTU. Its only
+    // frame still goes through normal scheduling, accounting and recovery.
+    if (fin && !s.total && first.size() <= direct_stream_limit && second.size() <= direct_stream_limit - first.size()
+        && first.size() + second.size() <= room)
+    {
+        c.send_stream(state.data, first, true, kind::application, second);
+        return first.size() + second.size();
+    }
     const auto head = first.first(std::min<std::size_t>(first.size(), room));
     const auto tail = second.first(std::min<std::size_t>(second.size(), room - head.size()));
     const bool finished = fin && head.size() == first.size() && tail.size() == second.size();
