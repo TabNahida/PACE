@@ -865,6 +865,7 @@ struct session
     std::exception_ptr refused;
     std::size_t accepted = 0, completed = 0, buffered = 0;
     bool goaway = false, peer_settings = false, settings_acknowledged = false;
+    bool new_upload = false;
     std::uint32_t peer_error = wire::no_error, local_error = wire::no_error;
     // Declared last: the engine and its streams are destroyed before the rest of the session.
     wire::engine<session> engine;
@@ -939,6 +940,7 @@ struct session
             if (!end_stream && request_timeout && !state.connect_request)
             {
                 state.opened = std::chrono::steady_clock::now();
+                new_upload = true;
             }
             const auto open = ++application_streams;
             if (accepted >= bounds.max_requests_per_connection || open > bounds.max_concurrent_streams)
@@ -2591,18 +2593,19 @@ task<void> drive_server(
             progress = true;
         }
         const bool idle = state.idle_timeout && !state.goaway && state.application_streams == 0 && !dispatch.active;
-        // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while nothing
-        // was armed: a later stream's deadline never precedes an armed one.
+        // Later uploads cannot precede an armed request deadline. An
+        // exchange completed by HEADERS only matters to the idle timer.
         const bool opened = std::exchange(scanned, state.accepted) != state.accepted;
         const bool timer_fired = std::exchange(timeouts_due, false);
+        const bool upload = std::exchange(state.new_upload, false);
         if ((state.request_timeout || state.idle_timeout)
-            && (timer_fired || idle != was_idle
-                || (opened && (idle || armed == std::chrono::steady_clock::time_point::max()))))
+            && (timer_fired || idle != was_idle || (idle && opened)
+                || (upload && armed == std::chrono::steady_clock::time_point::max())))
         {
             was_idle = idle;
             const auto now = std::chrono::steady_clock::now();
             auto next = std::chrono::steady_clock::time_point::max();
-            if (state.request_timeout)
+            if (state.request_timeout && !idle && (upload || timer_fired))
             {
                 for (auto& [id, stream] : state.streams())
                 {

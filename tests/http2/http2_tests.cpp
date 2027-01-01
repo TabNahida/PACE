@@ -4725,6 +4725,55 @@ TEST_CASE("HTTP/2 servers close idle connections and reset requests that do not 
     );
 }
 
+TEST_CASE("HTTP/2 starts an upload deadline while an earlier response is waiting for credit")
+{
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            const auto handle = pace::http::make_handler([] { return pace::http::text("ok"); });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                handle,
+                                {.idle_timeout = 5s, .request_timeout = 100ms, .send_timeout = std::nullopt}
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    // A complete GET holds the connection busy without a request deadline.
+                    const auto first = std::string(preface) + frame(4, 0, 0, std::string("\0\x04\0\0\0\0", 6))
+                                       + frame(4, 1, 0) + frame(1, 5, 1, basic_request);
+                    co_await peer.write_all(pace::as_bytes(first));
+                    for (;;)
+                    {
+                        const auto reply = co_await next_frame(peer);
+                        require(reply.type != 3 && reply.type != 7, "complete request failed");
+                        if (reply.type == 1 && reply.id == 1)
+                        {
+                            break;
+                        }
+                    }
+                    const auto started = std::chrono::steady_clock::now();
+                    co_await peer.write_all(pace::as_bytes(frame(1, 4, 3, basic_request)));
+                    co_await read_reset(peer, 3, 8);
+                    require(std::chrono::steady_clock::now() - started >= 100ms, "request reset before its deadline");
+                    co_await peer.write_all(pace::as_bytes(frame(8, 0, 1, std::string("\0\0\0\x02", 4))));
+                    co_await expect_body(peer, 1, "ok");
+                    peer.close();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 buffered exchanges restart the connection idle interval")
 {
     pace::run(
