@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/quic/connection.hpp>
+#include "quic/core/body_slice.hpp"
 #include "quic/core/datagram_queue.hpp"
 #include "quic/core/packet_counts.hpp"
 #include "quic/core/qlog.hpp"
@@ -498,7 +499,7 @@ struct transmission
     // The header covers both spans and is encoded at packetization.
     // Recovery can still build the exact frame after its stream expires.
     std::uint64_t shared_stream_id{};
-    std::shared_ptr<const std::byte> shared_payload{};
+    body_slice shared_payload{};
 
     bool transmitted() const noexcept
     {
@@ -2019,16 +2020,8 @@ struct connection_state
 
     // Bound retention independently of stream credit: a single lost frame
     // may be the last reference to an otherwise unneeded file.
-    struct send_pin
-    {
-        std::weak_ptr<const std::string> lease;
-        const std::string* identity{};
-        std::size_t capacity{};
-    };
-
-    using send_pins = std::array<send_pin, 32>;
-    std::unique_ptr<send_pins> pinned_bodies;
-    std::shared_ptr<const std::string> pin_body(const std::shared_ptr<const std::string>& body);
+    std::unique_ptr<body_slice::pins> pinned_bodies;
+    body_slice pin_body(const std::shared_ptr<const std::string>& body);
     void enqueue_datagram(item frame);
     void release_datagram(const transmission& frame);
     datagram_queue datagrams;
@@ -2345,7 +2338,7 @@ struct connection_state
         bool fin,
         kind level = kind::application,
         bytes tail = {},
-        const std::shared_ptr<const std::string>& backing = {},
+        const body_slice& backing = {},
         std::size_t stride = 0
     );
 

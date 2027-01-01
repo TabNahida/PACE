@@ -4050,8 +4050,7 @@ TEST_CASE("QUIC charges retained file allocations once per connection and falls 
     REQUIRE(pin);
     auto again = c.pin_body(first);
     REQUIRE(again);
-    CHECK_FALSE(pin.owner_before(again));
-    CHECK_FALSE(again.owner_before(pin));
+    CHECK(pin.shares(again));
     CHECK_FALSE(c.pin_body(other));
     pin.reset();
     CHECK_FALSE(c.pin_body(other));
@@ -4065,12 +4064,48 @@ TEST_CASE("QUIC charges retained file allocations once per connection and falls 
     CHECK(c.pin_body(other));
 }
 
+TEST_CASE("QUIC immutable slices keep data alive when the connection or a different slice goes away")
+{
+    using quic::detail::body_slice;
+    std::weak_ptr<const std::string> observed;
+    body_slice tail;
+    {
+        pair test;
+        REQUIRE(test.handshake());
+        const auto owner = std::make_shared<const std::string>(2048, 'z');
+        observed = owner;
+        auto first = test.client->pin_body(owner);
+        REQUIRE(first);
+        auto copy = first;
+        REQUIRE(copy.shares(first));
+        tail = copy.at(pace::as_bytes(*owner).data() + 31);
+        copy.advance(4);
+        CHECK(first.get() == pace::as_bytes(*owner).data());
+        CHECK(copy.get() == first.get() + 4);
+        auto moved = std::move(copy);
+        CHECK(moved.shares(tail));
+        first.reset();
+        CHECK(tail.get() == moved.get() + 27);
+        auto remote = test.server->pin_body(owner);
+        REQUIRE(remote);
+        CHECK_FALSE(remote.shares(tail));
+    }
+    REQUIRE_FALSE(observed.expired());
+    REQUIRE(tail);
+    CHECK(tail.get()[0] == std::byte{'z'});
+    auto last = tail;
+    tail.reset();
+    REQUIRE_FALSE(observed.expired());
+    last.reset();
+    CHECK(observed.expired());
+}
+
 TEST_CASE("QUIC reuses live file pins past expired slots without retaining unrelated bodies")
 {
     pair test;
     REQUIRE(test.handshake());
     auto& c = *test.client;
-    std::array<std::shared_ptr<const std::string>, 32> leases;
+    std::array<quic::detail::body_slice, 32> leases;
     std::weak_ptr<const std::string> first;
     const auto repeated = std::make_shared<const std::string>(1024, 'x');
     for (std::size_t i = 0; i < leases.size(); ++i)
@@ -4082,7 +4117,7 @@ TEST_CASE("QUIC reuses live file pins past expired slots without retaining unrel
         }
         leases[i] = c.pin_body(body);
         REQUIRE(leases[i]);
-        CHECK(leases[i].get() == body.get());
+        CHECK(leases[i].get() == pace::as_bytes(*body).data());
     }
     const auto next = std::make_shared<const std::string>(1024, 'x');
     CHECK_FALSE(c.pin_body(next));
@@ -4090,11 +4125,10 @@ TEST_CASE("QUIC reuses live file pins past expired slots without retaining unrel
     CHECK(first.expired());
     auto hit = c.pin_body(repeated);
     REQUIRE(hit);
-    CHECK_FALSE(hit.owner_before(leases.back()));
-    CHECK_FALSE(leases.back().owner_before(hit));
+    CHECK(hit.shares(leases.back()));
     auto reused = c.pin_body(next);
     REQUIRE(reused);
-    CHECK(reused.get() == next.get());
+    CHECK(reused.get() == pace::as_bytes(*next).data());
     leases.back().reset();
     CHECK_FALSE(c.pin_body(std::make_shared<const std::string>(1024, 'z')));
     hit.reset();

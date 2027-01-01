@@ -740,15 +740,10 @@ void charge_stream(connection_state& connection, stream_buffer& stream, std::siz
     connection.buffered_send += size;
 }
 
-bool contiguous_tail(
-    const transmission& last,
-    std::size_t length,
-    const std::shared_ptr<const std::string>& owner,
-    bytes next
-)
+bool contiguous_tail(const transmission& last, std::size_t length, const body_slice& owner, bytes next)
 {
     return owner && last.shared_payload && last.shared_payload.get() + length == next.data()
-           && !owner.owner_before(last.shared_payload) && !last.shared_payload.owner_before(owner);
+           && owner.shares(last.shared_payload);
 }
 
 // A final write can be the short remainder of an earlier, credit-limited
@@ -799,7 +794,7 @@ bool complete_stream_packet(
     std::size_t packet,
     bytes& head,
     bytes& tail,
-    const std::shared_ptr<const std::string>& pinned
+    const body_slice& pinned
 )
 {
     const auto* run = stream.backlog ? &stream.backlog->runs.back() : nullptr;
@@ -899,7 +894,34 @@ void connection_state::settle(const item& content)
     }
 }
 
-std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_ptr<const std::string>& body)
+body_slice body_slice::pins::acquire(const std::shared_ptr<const std::string>& body, std::size_t budget)
+{
+    lease** vacant = nullptr;
+    for (auto& entry : entries_)
+    {
+        if (entry)
+        {
+            if (entry->body.get() == body.get())
+            {
+                return body_slice(entry);
+            }
+            budget -= std::min(budget, entry->body->capacity());
+        }
+        else if (!vacant)
+        {
+            vacant = &entry;
+        }
+    }
+    if (!vacant || body->capacity() > budget)
+    {
+        return {};
+    }
+    auto* storage = send_allocator<lease>{}.allocate(1);
+    *vacant = std::construct_at(storage, lease{body, vacant, 0});
+    return body_slice(*vacant);
+}
+
+body_slice connection_state::pin_body(const std::shared_ptr<const std::string>& body)
 {
     constexpr auto maximum = std::size_t{1} << 20;
     if (!body || !body.use_count() || body->capacity() > maximum)
@@ -908,43 +930,10 @@ std::shared_ptr<const std::string> connection_state::pin_body(const std::shared_
     }
     if (!pinned_bodies)
     {
-        pinned_bodies = std::make_unique<send_pins>();
+        pinned_bodies = std::make_unique<body_slice::pins>();
     }
-    auto available = std::min<std::uint64_t>(owner->config->connection_window, 4 * maximum);
-    send_pin* free_slot = nullptr;
-    for (auto& slot : *pinned_bodies)
-    {
-        // Unrelated files only contribute their original retention charge.
-        // Acquire a strong reference solely for a matching live allocation.
-        if (!slot.lease.expired())
-        {
-            if (slot.identity != body.get())
-            {
-                available -= slot.capacity;
-                continue;
-            }
-            if (auto pinned = slot.lease.lock())
-            {
-                return pinned;
-            }
-        }
-        if (!free_slot)
-        {
-            free_slot = &slot;
-        }
-    }
-    if (!free_slot || body->capacity() > available)
-    {
-        return {};
-    }
-
-    // Give each connection one local reference count per allocation. Its
-    // weak slot expires with the last transmission, even on a cache hit
-    // where the original file continues to be shared by other workers.
-    auto holder = std::make_shared<std::shared_ptr<const std::string>>(body);
-    std::shared_ptr<const std::string> pinned(std::move(holder), body.get());
-    *free_slot = {pinned, body.get(), body->capacity()};
-    return pinned;
+    const auto budget = std::min<std::uint64_t>(owner->config->connection_window, 4 * maximum);
+    return pinned_bodies->acquire(body, static_cast<std::size_t>(budget));
 }
 
 void stream_backlog::run_queue::push_back(run entry)
@@ -1011,8 +1000,7 @@ item stream_backlog::take()
     frame->shared_header_size = next->shared_header_size;
     frame->shared_stream_id = next->shared_stream_id;
     frame->shared_payload = next->shared_payload;
-    const auto* suffix = next->shared_payload.get() + next->bytes;
-    next->shared_payload = std::shared_ptr<const std::byte>(std::move(next->shared_payload), suffix);
+    next->shared_payload.advance(next->bytes);
     next->offset += next->bytes;
     ++next->order;
     --count;
@@ -1041,15 +1029,13 @@ void stream_backlog::consume_prefix(std::size_t length)
         body->scheduled = true;
         body->shared_header_size = next->shared_header_size;
         body->shared_stream_id = id;
-        body->shared_payload =
-            std::shared_ptr<const std::byte>(next->shared_payload, next->shared_payload.get() + length);
+        body->shared_payload = next->shared_payload.at(next->shared_payload.get() + length);
         runs.head = (runs.head + runs.local.size() - 1) % runs.local.size();
         runs.local[runs.head] = {std::move(body), full};
         ++runs.count;
     }
     const auto skip = full * stride + length;
-    const auto* tail = next->shared_payload.get() + skip;
-    next->shared_payload = std::shared_ptr<const std::byte>(std::move(next->shared_payload), tail);
+    next->shared_payload.advance(skip);
     next->offset += skip;
     next->order += full;
     next->bytes -= length;
@@ -1094,8 +1080,7 @@ item stream_backlog::take_aligned(std::size_t room)
     if (!next.shared_payload || !next.data.empty() || first.order + 1 != next.order
         || first.offset + first.bytes != next.offset
         || first.shared_payload.get() + first.bytes != next.shared_payload.get()
-        || first.shared_payload.owner_before(next.shared_payload)
-        || next.shared_payload.owner_before(first.shared_payload))
+        || !first.shared_payload.shares(next.shared_payload))
     {
         return take();
     }
@@ -1120,7 +1105,7 @@ void connection_state::send_stream(
     bool fin,
     kind level,
     bytes tail,
-    const std::shared_ptr<const std::string>& backing,
+    const body_slice& backing,
     std::size_t stride
 )
 {
@@ -1196,7 +1181,7 @@ void connection_state::send_stream(
         }
         frame->shared_stream_id = s.id;
         frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, frame->bytes);
-        frame->shared_payload = std::shared_ptr<const std::byte>(backing, tail.data());
+        frame->shared_payload = backing.at(tail.data());
     }
     else
     {
@@ -1450,7 +1435,7 @@ std::size_t write_stream(
         auto available = packet;
         auto rest_head = head;
         auto rest_tail = tail;
-        std::shared_ptr<const std::string> pinned;
+        body_slice pinned;
         if (backing && tail.size() >= 1024 && (head.empty() || head.size() + tail.size() > packet))
         {
             pinned = c.pin_body(*backing);
