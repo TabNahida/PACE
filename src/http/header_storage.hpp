@@ -69,6 +69,56 @@ struct header_storage
     }
 };
 
+// Static handlers often add a representation or Vary after copying the
+// cached metadata. Keep one small scratch array for that mutable copy.
+// Every response owns its array until the protocol has consumed it.
+struct idle_file_headers final : pace::detail::idle_cache
+{
+    static constexpr std::size_t bytes = 2048;
+    std::vector<header_field> spare;
+
+    idle_file_headers() noexcept
+        : idle_cache(trim)
+    {
+    }
+
+    static idle_file_headers& local()
+    {
+        static thread_local idle_file_headers pool;
+        return pool;
+    }
+
+    void copy(header_map& destination, const header_map& metadata)
+    {
+        // Move out first so allocation failure cannot leave a partial
+        // response registered as spare capacity.
+        auto storage = std::move(spare);
+        storage.reserve(std::max<std::size_t>(8, metadata.size()));
+        storage.assign(metadata.begin(), metadata.end());
+        header_storage::take(destination, storage);
+    }
+
+    void put(header_map& fields) noexcept
+    {
+        if (!spare.capacity() && header_storage::recycle(fields, spare, bytes))
+        {
+            for (auto& field : spare)
+            {
+                field.name.clear();
+                field.value.clear();
+            }
+            watch();
+        }
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& pool = static_cast<idle_file_headers&>(entry);
+        std::vector<header_field>().swap(pool.spare);
+        return false;
+    }
+};
+
 // Borrowed HPACK fields still become owned strings. Refill a small worker
 // stack of vectors from retired streams. Each live request owns its array.
 struct idle_headers final : pace::detail::idle_cache

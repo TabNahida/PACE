@@ -2,6 +2,7 @@
 #include <pace/runtime/operation.hpp>
 #include "http/delivery.hpp"
 #include "http/handler_failure.hpp"
+#include "http/header_storage.hpp"
 #include "http/request_transport.hpp"
 #include "http/stream_exchange.hpp"
 #include "runtime/reactor_allocator.hpp"
@@ -450,10 +451,21 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
                 }
                 if constexpr (!std::is_same_v<InlineReply, std::nullptr_t>)
                 {
-                    if (open && !finished->error && completed.empty()
-                        && inline_reply(finished->response, buffered_body))
+                    if (open && !finished->error && completed.empty())
                     {
-                        return;
+                        auto& reply = finished->response;
+                        // Successful inline submission consumes the metadata
+                        // even if DATA remains flow controlled. Declined
+                        // submissions still need all of their original fields.
+                        const bool shared = reply.shared_body && !reply.headers.empty();
+                        if (inline_reply(reply, buffered_body))
+                        {
+                            if (shared)
+                            {
+                                detail::idle_file_headers::local().put(reply.headers);
+                            }
+                            return;
+                        }
                     }
                 }
                 publish(std::move(*finished));

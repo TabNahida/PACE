@@ -5146,6 +5146,10 @@ struct server_session
             if (defer_recycle)
             {
                 recycle_request_head(incoming.message);
+                if (!outgoing.headers.empty())
+                {
+                    http::detail::idle_file_headers::local().put(outgoing.headers);
+                }
             }
             transferable = keep_alive;
             co_return keep_alive;

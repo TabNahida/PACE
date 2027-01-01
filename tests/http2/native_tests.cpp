@@ -154,6 +154,50 @@ using server = basic_server<>;
 using replaying_server = basic_server<true>;
 } // namespace
 
+TEST_CASE("shared response metadata recycling isolates edits, retained responses and idle workers")
+{
+    using pace::http::header_map;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    pace::http::detail::idle_file_headers pool;
+    const header_map metadata{{"ETag", std::string(72, 'e')}, {"Accept-Ranges", "bytes"}};
+    header_map first;
+    pool.copy(first, metadata);
+    first.push_back({"Content-Encoding", "br"});
+    first.push_back({"Vary", "Accept-Encoding"});
+    const auto* original = first.begin();
+    const auto saved = first;
+    first[0].value = "edited";
+    pool.put(first);
+    CHECK(first.empty());
+    REQUIRE(pool.spare.size() == 4);
+    for (const auto& field : pool.spare)
+    {
+        CHECK(field.name.empty());
+        CHECK(field.value.empty());
+    }
+    header_map next;
+    pool.copy(next, metadata);
+    CHECK(next.begin() == original);
+    CHECK(next.size() == 2);
+    CHECK(next.get("etag") == std::string(72, 'e'));
+    CHECK(next.get("vary").empty());
+    CHECK(saved.get("content-encoding") == "br");
+    header_map concurrent;
+    pool.copy(concurrent, metadata);
+    CHECK(concurrent.begin() != original);
+    concurrent[0].never_index = true;
+    pool.put(concurrent);
+    CHECK(concurrent.size() == 2);
+    concurrent[0] = {"big", std::string(4096, 'b')};
+    pool.put(concurrent);
+    CHECK(concurrent.size() == 2);
+    pool.put(next);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(pool.spare.capacity() == 0);
+    CHECK(saved.get("etag") == std::string(72, 'e'));
+    CHECK(concurrent.get("big").size() == 4096);
+}
+
 TEST_CASE("multiplexed header slots age while live maps and saved copies stay independent")
 {
     pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
