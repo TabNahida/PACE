@@ -1,11 +1,13 @@
 #pragma once
 #include <pace/http/types.hpp>
+#include <pace/net/address.hpp>
 #include <pace/net/tcp.hpp>
 #include "http/host_pattern.hpp"
 #include "net/socket_address.hpp"
 #ifdef PACE_HAS_DNS
 #include <pace/dns/resolver.hpp>
 #endif
+#include <algorithm>
 #include <charconv>
 
 namespace pace::http::http_url
@@ -49,15 +51,23 @@ inline bool valid_hostname(std::string_view host) noexcept
     return true;
 }
 
-// Parse the authority alone for Host, SNI and CONNECT. URL clients retain the original spelling.
-inline parsed_authority parse_host_port(std::string_view authority, bool normalize)
+struct host_port_view
+{
+    std::string_view name;
+    std::optional<std::uint16_t> port;
+    bool numeric = false;
+};
+
+// Parse and validate a borrowed authority. A site lookup can also request
+// the canonical IP spelling without parsing the literal a second time.
+inline host_port_view split_host_port(std::string_view authority, std::string* canonical_ip = nullptr)
 {
     if (authority.empty() || authority.find('@') != std::string_view::npos)
     {
         throw std::invalid_argument("URL needs a host; userinfo is unsupported");
     }
-    parsed_authority result;
-    std::string_view host;
+    host_port_view result;
+    auto& host = result.name;
     std::string_view port;
     bool explicit_port = false;
     const bool bracketed = authority.front() == '[';
@@ -99,32 +109,54 @@ inline parsed_authority parse_host_port(std::string_view authority, bool normali
         }
         result.port = static_cast<std::uint16_t>(parsed);
     }
-    result.name = host;
-    // Host dispatch parses an authority on every request. Only a bracketed literal or a
-    // digits-and-dots host needs numeric parsing. Never fall back to DNS for either.
-    if (bracketed || host.find_first_not_of("0123456789.") == std::string_view::npos)
+    // Do not fall back to DNS for a malformed numeric literal.
+    if (bracketed || std::all_of(host.begin(), host.end(), [](char c) { return (c >= '0' && c <= '9') || c == '.'; }))
     {
-        try
+        const auto family = bracketed ? address_family::ipv6 : address_family::ipv4;
+        if (!canonical_ip && host.size() < INET6_ADDRSTRLEN)
         {
-            const auto address = net::parse_socket_address(
-                result.name,
-                result.port.value_or(0),
-                bracketed ? address_family::ipv6 : address_family::ipv4
-            );
-            if (normalize)
+            const auto address = net::ip_address::parse(host);
+            if (!address || address->family() != family)
             {
-                result.name = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
+                throw std::invalid_argument("invalid URL host");
             }
         }
-        catch (const std::invalid_argument&)
+        else
         {
-            throw std::invalid_argument("invalid URL host");
+            // Keep the native parser's acceptance of unusually long
+            // spellings beyond ip_address::parse's fixed buffer.
+            try
+            {
+                const auto address = net::parse_socket_address(std::string(host), result.port.value_or(0), family);
+                if (canonical_ip)
+                {
+                    *canonical_ip = net::socket_endpoint<tcp::endpoint>(address.data(), address.length).address;
+                }
+            }
+            catch (const std::invalid_argument&)
+            {
+                throw std::invalid_argument("invalid URL host");
+            }
         }
         result.numeric = true;
     }
     else if (!valid_hostname(host))
     {
         throw std::invalid_argument("invalid URL hostname");
+    }
+    return result;
+}
+
+// URL clients retain the original spelling. Host and SNI routing need an owned canonical name.
+inline parsed_authority parse_host_port(std::string_view authority, bool normalize)
+{
+    parsed_authority result;
+    const auto parts = split_host_port(authority, normalize ? &result.name : nullptr);
+    result.port = parts.port;
+    result.numeric = parts.numeric;
+    if (!normalize || !parts.numeric)
+    {
+        result.name = parts.name;
     }
     if (normalize)
     {
@@ -184,7 +216,7 @@ inline bool valid_connect_authority(std::string_view authority)
 {
     try
     {
-        return parse_host_port(authority, false).port.has_value();
+        return split_host_port(authority).port.has_value();
     }
     catch (const std::invalid_argument&)
     {

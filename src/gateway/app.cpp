@@ -382,7 +382,7 @@ private:
                     {
                         // No site lookup needs a canonical name. Validate the
                         // current authority without formatting numeric hosts.
-                        (void)http_url::parse_host_port(host, false);
+                        (void)http_url::split_host_port(host);
                     }
                 }
                 site = 0;

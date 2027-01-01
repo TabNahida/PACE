@@ -426,6 +426,7 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
     {
         CAPTURE(invalid);
         CHECK_THROWS_AS((void)h::parse_authority(invalid), std::invalid_argument);
+        CHECK_THROWS_AS((void)h::http_url::split_host_port(invalid), std::invalid_argument);
     }
     CHECK_THROWS_AS((void)h::parse_authority(std::string(64, 'a') + ".test"), std::invalid_argument);
     for (const auto* invalid :
@@ -452,6 +453,31 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
     CHECK(h::parse_authority(original.authority).name == "example.org");
     CHECK_FALSE(h::http_url::valid_connect_authority("[::1]"));
     CHECK(h::http_url::valid_connect_authority("[::1]:443"));
+}
+
+TEST_CASE("HTTP authority validation borrows the original spelling and shares URL and CONNECT rules")
+{
+    const auto verify = [](std::string_view authority, std::string_view name, bool numeric)
+    {
+        const auto parts = h::http_url::split_host_port(authority);
+        const auto parsed = h::http_url::parse_host_port(authority, false);
+        CHECK(parts.name == name);
+        CHECK(parts.name.data() == authority.data() + (authority.starts_with('[') ? 1 : 0));
+        CHECK(parts.numeric == numeric);
+        CHECK(parts.port == 443);
+        CHECK(parsed.name == name);
+        CHECK(parsed.numeric == numeric);
+        CHECK(parsed.port == parts.port);
+        CHECK(h::http_url::valid_connect_authority(authority));
+    };
+    verify("123.North.East.Example.Test.:000443", "123.North.East.Example.Test.", false);
+    verify("192.0.2.1:" + std::string(300, '0') + "443", "192.0.2.1", true);
+    verify("[2001:0DB8:0:0:0:0:0:1]:00443", "2001:0DB8:0:0:0:0:0:1", true);
+    verify("[::ffff:192.0.2.1]:443", "::ffff:192.0.2.1", true);
+    const std::string embedded("192.0.2.1\0x:443", 15);
+    CHECK_THROWS_AS((void)h::http_url::split_host_port(embedded), std::invalid_argument);
+    CHECK_FALSE(h::http_url::valid_connect_authority(embedded));
+    CHECK_FALSE(h::http_url::valid_connect_authority("[192.0.2.1]:443"));
 }
 
 TEST_CASE("HTTP applications constructed with empty braces keep automatic OPTIONS disabled")
