@@ -91,6 +91,8 @@ class quic_network;
 // core queues it, and the write completes at once.
 struct writer
 {
+    // A packet transform on this port, invoked synchronously before final queue admission.
+    std::function<bool(core::buffer&)> transform;
     // The socket would block: the writer takes the first datagram, finds it cannot write and waits, as after EAGAIN
     // (the core hears of it through output_deferred). The other datagrams wait in the port's queue.
     bool blocked{};
@@ -226,9 +228,10 @@ public:
         endpoint_deadline_ = deadline;
     }
 
-    bool encode(const core::local_port&, core::buffer&) override
+    bool encode(const core::local_port& socket, core::buffer& data) override
     {
-        return true;
+        const auto& transform = writers_[&socket].transform;
+        return !transform || transform(data);
     }
 
     void transmit(core::local_port&) override;

@@ -865,7 +865,7 @@ bool endpoint::enqueue_packet(
 {
     // The queue a datagram joins is its port's: the core owns it, and the host only drains it.
     auto& output = via ? *via : *port;
-    const auto size = region.empty() ? data.size() : region.size();
+    auto size = region.empty() ? data.size() : region.size();
     if (!live() || (!reserved && !output.has_room(size)))
     {
         return false;
@@ -880,7 +880,8 @@ bool endpoint::enqueue_packet(
             }
             return false;
         }
-        // A packet transform can close the endpoint or enqueue other datagrams.
+        // A transform can resize the datagram, close the endpoint or enqueue other datagrams.
+        size = data.size();
         if (!open || (!reserved && !output.has_room(size)))
         {
             return false;

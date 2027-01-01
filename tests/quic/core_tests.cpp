@@ -427,6 +427,102 @@ TEST_CASE("QUIC asks for one writer per busy period and wakes the drained port a
     REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "next"); }, 1s));
 }
 
+TEST_CASE("QUIC charges the final transformed datagram to the port even after nested sends")
+{
+    quic_network net;
+    auto& sender = *net.add(client_address, role::client, keys().client);
+    auto& port = *sender.port;
+    port.transformed = true;
+    auto& encode = sender.writer_of(sender.port).transform;
+    constexpr auto size = core::ethernet_payload;
+    constexpr auto limit = core::local_port::limit;
+    bool filtered = false;
+    const auto send = [&](bool reserved = false)
+    {
+        return sender.send(
+            server_address,
+            buffer(size),
+            nullptr,
+            false,
+            false,
+            {},
+            0,
+            nullptr,
+            false,
+            {},
+            &filtered,
+            {},
+            reserved
+        );
+    };
+    encode = [](buffer& packet)
+    {
+        packet.push_back(std::byte{});
+        return true;
+    };
+    SUBCASE("growing and shrinking across the slot boundary")
+    {
+        REQUIRE(send());
+        encode = [](buffer& packet)
+        {
+            packet.pop_back();
+            return true;
+        };
+        REQUIRE(sender.send(server_address, buffer(size + 1)));
+        REQUIRE(port.packets.size() == 2);
+        CHECK(port.packets.front().payload().size() == size + 1);
+        CHECK(port.packets.front().extra_slots == 1);
+        CHECK(port.packets.back().payload().size() == size);
+        CHECK(port.packets.back().extra_slots == 0);
+        CHECK(port.jumbo_slots == 1);
+        net.settle();
+        CHECK(port.jumbo_slots == 0);
+        CHECK(port.finished == 2);
+    }
+    SUBCASE("a nested packet leaves only one slot for a transformed two-slot packet")
+    {
+        port.jumbo_slots = limit - 2;
+        encode = [&](buffer& packet)
+        {
+            if (packet.size() == size)
+            {
+                packet.push_back(std::byte{});
+                return sender.send(server_address, buffer(1));
+            }
+            return true;
+        };
+        CHECK_FALSE(send());
+        CHECK_FALSE(filtered);
+        REQUIRE(port.packets.size() == 1);
+        CHECK(port.packets.front().payload().size() == 1);
+        CHECK(port.jumbo_slots == limit - 2);
+        CHECK(port.queued == 1);
+        CHECK(sender.transmit_calls == 1);
+    }
+    SUBCASE("a reserved close still joins a full queue")
+    {
+        port.jumbo_slots = limit;
+        CHECK_FALSE(send());
+        REQUIRE(send(true));
+        CHECK(port.jumbo_slots == limit + 1);
+        net.settle();
+        CHECK(port.jumbo_slots == limit);
+        CHECK(port.finished == 1);
+    }
+    SUBCASE("a transform closes the endpoint")
+    {
+        encode = [&](buffer&)
+        {
+            sender.close();
+            return true;
+        };
+        CHECK_FALSE(send());
+        CHECK_FALSE(filtered);
+        CHECK(port.queued == 0);
+        CHECK(sender.transmit_calls == 0);
+    }
+}
+
 TEST_CASE("QUIC batch completion counts only DATAGRAMs in the accepted prefix")
 {
     pair test;
