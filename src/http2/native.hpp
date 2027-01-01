@@ -2404,7 +2404,7 @@ private:
             item.local_closed = !item.body.provided;
         }
         // Grow only on observed bulk DATA from two streams in this turn.
-        // Never wait for another producer, change scheduling or enlarge a frame.
+        // Keep the selected stream and its frame limit. Never wait for another producer.
         auto budget = batch_size;
         if (batch)
         {
@@ -2423,7 +2423,18 @@ private:
             {
                 // The wire budget includes control frames and gathered bodies. Flow control counts payload
                 // only. Leave a short tail unused rather than splitting off less data than another header.
-                const auto room = budget - queued.size() - gathered_bytes;
+                auto room = budget - queued.size() - gathered_bytes;
+                // Qualify a second buffered stream on available flow credit
+                // before a short batch tail clips its DATA below the threshold.
+                if (budget == batch_size && bulk_stream && it->first != bulk_stream
+                    && room < body_buffer.size() + frame_header_size
+                    && it->second.body.buffered.size() >= default_frame_size / 2
+                    && send_window >= default_frame_size / 2 && it->second.send_window >= default_frame_size / 2)
+                {
+                    budget = 2 * batch_size;
+                    batch->write_limit = budget;
+                    room += batch_size;
+                }
                 if (room < frame_header_size || (room < 2 * frame_header_size && !it->second.data_finished))
                 {
                     break;

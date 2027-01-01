@@ -2032,6 +2032,67 @@ TEST_CASE("HTTP/2 grows only an inline TLS handoff with ready bulk DATA from dis
     CHECK(batch.size() <= batch.write_limit);
 }
 
+TEST_CASE("HTTP/2 checks bulk DATA credit before splitting a buffered frame at the first TLS budget")
+{
+    constexpr auto first = 60U * 1024;
+    constexpr auto second = wire::default_frame_size;
+    auto credit = second;
+    bool grow = true;
+    bool constrained = false;
+    wire::output_batch batch;
+    batch.fit_data_to_write = batch.synchronous_write = true;
+    batch.inline_limit = 2 * wire::write_budget;
+    SUBCASE("the second frame fits the larger handoff")
+    {
+    }
+    SUBCASE("stream credit below a bulk frame")
+    {
+        credit = second / 2 - 1;
+        grow = false;
+    }
+    SUBCASE("connection credit below a bulk frame")
+    {
+        constrained = true;
+        grow = false;
+    }
+    SUBCASE("a smaller inline budget")
+    {
+        batch.inline_limit = wire::write_budget;
+        grow = false;
+    }
+    server h2;
+    if (!constrained)
+    {
+        h2.receive(frame(wire::window_update, 0, 0, hex("00080000")));
+    }
+    for (int id : {1, 3})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+        auto& item = h2.engine.open_streams().at(id);
+        item.send_window = id == 1 ? first : credit;
+        item.split_body = std::make_shared<const std::string>(id == 1 ? first : second, 'x');
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *item.split_body});
+    }
+    const auto before = h2.engine.connection_send_window();
+    h2.engine.take_output(batch);
+    CHECK(batch.write_limit == (grow ? 2 : 1) * wire::write_budget);
+    CHECK(batch.size() <= batch.write_limit);
+    const auto sent = before - h2.engine.connection_send_window();
+    if (grow)
+    {
+        CHECK(sent == first + second);
+        CHECK(h2.engine.open_streams().empty());
+        REQUIRE_FALSE(batch.bodies.empty());
+        CHECK(batch.bodies.back().length == second);
+    }
+    else
+    {
+        CHECK(sent < static_cast<std::int64_t>(wire::write_budget));
+        CHECK(h2.engine.open_streams().size() == 1);
+    }
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
 TEST_CASE("HTTP/2 TLS pairs complete short bodies only in HPACK and DATA service order")
 {
     server h2;
