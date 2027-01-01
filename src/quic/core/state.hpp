@@ -357,6 +357,12 @@ private:
 
 struct stream_buffer : stream_end_flags
 {
+    // Keep the end flags and the peer codes inspected together on receive
+    // near each other, before the reassembly and send queues.
+    bool finish{}, reset{}, read_stopped{}, early{}, released{}, announced{};
+    // Released without ending it (driver::park): no RESET_STREAM or STOP_SENDING, later input is discarded.
+    bool parked{};
+    std::optional<std::uint64_t> peer_reset, peer_stop, final_size;
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
     assembler fragments;
 
@@ -422,21 +428,18 @@ struct stream_buffer : stream_end_flags
     // A small ready prefix preserves packet batching. Only bulk writers need a private queue.
     static constexpr unsigned ready_limit = 8;
     [[nodiscard]] static std::size_t retained_send_buffers() noexcept;
-    unsigned ready_frames{};
     std::unique_ptr<stream_backlog> backlog;
+    unsigned ready_frames{};
+    // A RESET_STREAM_AT arrived: from then on a reset may not change its error code.
+    bool reset_at_received{};
     // draft-ietf-quic-reliable-stream-reset. Sending: after a reset, the bytes still delivered (0 for RESET_STREAM)
     // and the reset's error code. Receiving: the smallest Reliable Size of the peer's RESET_STREAM_AT and its code,
     // while the application has not read that far; the reset then reaches it as peer_reset.
     std::uint64_t reliable_size{};
     std::optional<std::uint64_t> reset_code, reset_at, pending_reset;
-    // A RESET_STREAM_AT arrived: from then on a reset may not change its error code.
-    bool reset_at_received{};
     // Set from the configuration as the stream opens.
     receive_window window{std::uint64_t{256} * 1024, std::uint64_t{256} * 1024};
-    std::optional<std::uint64_t> final_size, blocked_at, peer_reset, peer_stop;
-    bool finish{}, reset{}, read_stopped{}, early{}, released{}, announced{};
-    // Released without ending it (driver::park): no RESET_STREAM or STOP_SENDING, later input is discarded.
-    bool parked{};
+    std::optional<std::uint64_t> blocked_at;
 
     stream_buffer() = default;
     stream_buffer(const stream_buffer&) = delete;
