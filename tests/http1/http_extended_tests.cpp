@@ -3440,6 +3440,30 @@ TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector bound
     }
 }
 
+TEST_CASE("multiplexed path validation agrees with URI grammar across whole and overlapping blocks")
+{
+    namespace fields = pace::http::multiplex_fields;
+    for (const auto width : {15U, 16U, 17U, 30U, 31U, 32U, 33U, 49U, 80U})
+    {
+        std::string data(width + 3, '/');
+        const std::string_view path(data.data() + 3, width);
+        for (unsigned pos = 1; pos < width; ++pos)
+        {
+            for (unsigned c = 0; c < 256; ++c)
+            {
+                data[3 + pos] = static_cast<char>(c);
+                CHECK(fields::valid_path(path, "GET") == fields::valid_uri_chars(path, fields::path_characters));
+            }
+            data[3 + pos] = '/';
+            for (const auto* suffix : {"%0f", "%ff?q=x", "%", "%0", "%zz", "%aZ"})
+            {
+                const std::string escaped = std::string(path.substr(0, pos)) + suffix;
+                CHECK(fields::valid_path(escaped, "GET") == fields::valid_uri_chars(escaped, fields::path_characters));
+            }
+        }
+    }
+}
+
 TEST_CASE("HTTP/1 header_timeout closes idle connections and fails a slow head")
 {
     pace::run(

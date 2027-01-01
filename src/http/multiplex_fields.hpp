@@ -6,7 +6,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <span>
 #include <string_view>
+
+#if defined(__SSSE3__) && defined(__x86_64__)
+#include <tmmintrin.h>
+#endif
 
 namespace pace::http::multiplex_fields
 {
@@ -174,9 +180,61 @@ inline bool valid_scheme(std::string_view scheme)
            );
 }
 
+// For each low nibble the set of permitted high nibbles fits in a
+// byte. Non-ASCII bytes have no bit and '%' needs scalar escape checks.
+#if (defined(__ARM_NEON) && defined(__aarch64__)) || (defined(__SSSE3__) && defined(__x86_64__))
+inline bool plain_path_block(std::span<const char, 16> block) noexcept
+{
+    static constexpr auto masks = []
+    {
+        std::array<std::uint8_t, 16> result{};
+        for (unsigned c = 0; c < 128; ++c)
+        {
+            if (path_characters[c])
+            {
+                result[c & 15U] |= static_cast<std::uint8_t>(1U << (c >> 4));
+            }
+        }
+        return result;
+    }();
+    static constexpr std::array<std::uint8_t, 16> bits{1, 2, 4, 8, 16, 32, 64, 128};
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    const auto bytes = vld1q_u8(reinterpret_cast<const std::uint8_t*>(block.data()));
+    const auto possible = vqtbl1q_u8(vld1q_u8(masks.data()), vandq_u8(bytes, vdupq_n_u8(15)));
+    const auto selected = vqtbl1q_u8(vld1q_u8(bits.data()), vshrq_n_u8(bytes, 4));
+    return vminvq_u8(vandq_u8(possible, selected)) != 0;
+#else
+    const auto bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(block.data()));
+    const auto possible = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(masks.data())), bytes);
+    const auto high = _mm_and_si128(_mm_srli_epi16(bytes, 4), _mm_set1_epi8(15));
+    const auto selected = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(bits.data())), high);
+    return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(possible, selected), _mm_setzero_si128())) == 0;
+#endif
+}
+#endif
+
+inline bool valid_path_chars(std::string_view path)
+{
+#if (defined(__ARM_NEON) && defined(__aarch64__)) || (defined(__SSSE3__) && defined(__x86_64__))
+    if (path.size() >= 16)
+    {
+        // Overlap the last block with already accepted bytes. An escape
+        // cannot straddle that overlap because a plain block excludes '%'.
+        while (plain_path_block(std::span{path}.first<16>()))
+        {
+            if (path.size() == 16)
+            {
+                return true;
+            }
+            path.remove_prefix(std::min<std::size_t>(16, path.size() - 16));
+        }
+    }
+#endif
+    return valid_uri_chars(path, path_characters);
+}
+
 inline bool valid_path(std::string_view path, std::string_view method)
 {
-    return !path.empty()
-           && (path.front() == '/' ? valid_uri_chars(path, path_characters) : (method == "OPTIONS" && path == "*"));
+    return !path.empty() && (path.front() == '/' ? valid_path_chars(path) : (method == "OPTIONS" && path == "*"));
 }
 } // namespace pace::http::multiplex_fields
