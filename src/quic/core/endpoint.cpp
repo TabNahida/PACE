@@ -848,13 +848,7 @@ bool endpoint::send(
 )
 {
     return enqueue_packet(
-        std::allocate_shared<packet_route>(
-            send_allocator<packet_route>{},
-            std::move(to),
-            source,
-            std::move(connection),
-            std::move(slice.slab)
-        ),
+        route_pin::make(std::move(to), source, std::move(connection), std::move(slice.slab)),
         std::move(data),
         via,
         candidate_path,
@@ -870,7 +864,7 @@ bool endpoint::send(
 }
 
 bool endpoint::enqueue_packet(
-    std::shared_ptr<const packet_route>&& route,
+    route_pin&& route,
     buffer&& data,
     local_port* via,
     bool candidate_path,

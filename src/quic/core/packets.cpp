@@ -422,9 +422,8 @@ bool connection_state::assemble_packet(
     buffer packet;
     buffer traced_body;
     std::optional<ack_stamp> restamp;
-    const auto route =
-        [&](const std::shared_ptr<send_slab>& block,
-            const std::shared_ptr<crypto::header_protection>& mask) -> std::shared_ptr<const packet_route>
+    const auto route = [&](const std::shared_ptr<send_slab>& block,
+                           const std::shared_ptr<crypto::header_protection>& mask) -> route_pin
     {
         const auto* source = probe ? probe->source : primary_source(socket);
         const bool reusable = turn && !probe && !restamp;
@@ -433,22 +432,14 @@ bool connection_state::assemble_packet(
         {
             return turn->route;
         }
-        auto snapshot = std::allocate_shared<packet_route>(
-            send_allocator<packet_route>{},
-            probe ? probe->peer : peer,
-            source,
-            weak_from_this(),
-            block,
-            mask
-        );
-        snapshot->delay = restamp;
+        auto snapshot = route_pin::make(probe ? probe->peer : peer, source, weak_from_this(), block, mask, restamp);
         if (reusable)
         {
             turn->route = snapshot;
         }
         return snapshot;
     };
-    std::shared_ptr<const packet_route> target;
+    route_pin target;
     std::span<std::byte> region;
     std::uint8_t number_offset{};
     if (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe && !closing

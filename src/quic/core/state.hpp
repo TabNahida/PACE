@@ -108,6 +108,54 @@ inline packet_pacing pace_packet(
 
 struct packet_route;
 
+// A pacing turn, its port queue and the writer run on one reactor.
+// The backend borrows only bytes and addresses. Each slot can pin
+// the route independently, including across partial sends and suspension.
+class route_pin
+{
+    packet_route* value_{};
+
+public:
+    route_pin() = default;
+    route_pin(const route_pin& other) noexcept;
+
+    route_pin(route_pin&& other) noexcept
+        : value_(std::exchange(other.value_, nullptr))
+    {
+    }
+
+    ~route_pin();
+
+    route_pin& operator=(const route_pin& other) noexcept
+    {
+        return *this = route_pin(other);
+    }
+
+    route_pin& operator=(route_pin&& other) noexcept
+    {
+        route_pin moved(std::move(other));
+        std::swap(value_, moved.value_);
+        return *this;
+    }
+
+    template <class... Args>
+    static route_pin make(Args&&... args);
+
+    const packet_route* operator->() const noexcept
+    {
+        return value_;
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return value_ != nullptr;
+    }
+
+    std::size_t use_count() const noexcept;
+
+    bool operator==(const route_pin&) const noexcept = default;
+};
+
 // One flush uses a single eligibility time. Only reuse the arithmetic:
 // the controller is read after every send and the exact charge remains
 // refundable on rejection, including for short and resized packets.
@@ -118,7 +166,7 @@ struct pacing_turn
     std::uint64_t rate{};
     std::size_t burst{};
     packet_pacing earliest{};
-    std::shared_ptr<const packet_route> route{};
+    route_pin route{};
     std::size_t payload_limit = std::numeric_limits<std::size_t>::max();
 
     packet_pacing pace(stamp next, std::size_t length, std::uint64_t new_rate, std::size_t budget)
@@ -1105,6 +1153,11 @@ struct send_slice
 // across suspension. Each packet independently keeps the snapshot alive.
 struct packet_route
 {
+private:
+    friend class route_pin;
+    std::size_t references_ = 1;
+
+public:
     udp::endpoint peer;
     std::optional<udp::packet_info> source;
     std::weak_ptr<connection_state> connection;
@@ -1120,12 +1173,14 @@ struct packet_route
         const udp::packet_info* from,
         std::weak_ptr<connection_state> owner,
         std::shared_ptr<send_slab> block = {},
-        std::shared_ptr<crypto::header_protection> key = {}
+        std::shared_ptr<crypto::header_protection> key = {},
+        std::optional<ack_stamp> delayed_ack = {}
     )
         : peer(std::move(to))
         , connection(std::move(owner))
         , slab(std::move(block))
         , header_key(std::move(key))
+        , delay(delayed_ack)
     {
         if (from && !from->local_address.empty())
         {
@@ -1150,9 +1205,49 @@ struct packet_route
     }
 };
 
+template <class... Args>
+route_pin route_pin::make(Args&&... args)
+{
+    route_pin pin;
+    auto* slot = send_allocator<packet_route>{}.allocate(1);
+    try
+    {
+        pin.value_ = std::construct_at(slot, std::forward<Args>(args)...);
+    }
+    catch (...)
+    {
+        send_allocator<packet_route>{}.deallocate(slot, 1);
+        throw;
+    }
+    return pin;
+}
+
+inline route_pin::route_pin(const route_pin& other) noexcept
+    : value_(other.value_)
+{
+    if (value_)
+    {
+        ++value_->references_;
+    }
+}
+
+inline std::size_t route_pin::use_count() const noexcept
+{
+    return value_ ? value_->references_ : 0;
+}
+
+inline route_pin::~route_pin()
+{
+    if (value_ && !--value_->references_)
+    {
+        std::destroy_at(value_);
+        send_allocator<packet_route>{}.deallocate(value_, 1);
+    }
+}
+
 struct outgoing_packet
 {
-    std::shared_ptr<const packet_route> route;
+    route_pin route;
     buffer data;
     bool candidate_path : 1 = false;
     bool ect0 : 1 = false;
@@ -1673,7 +1768,7 @@ struct endpoint : std::enable_shared_from_this<endpoint>
     // A prepared packet already owns its route snapshot and its bytes. Move
     // those straight into the queue, after the same admission checks as send().
     bool enqueue_packet(
-        std::shared_ptr<const packet_route>&&,
+        route_pin&&,
         buffer&&,
         local_port* via,
         bool candidate_path,

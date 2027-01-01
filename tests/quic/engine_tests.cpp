@@ -1493,7 +1493,7 @@ void attach_slice(
 )
 {
     packet.region = slice.bytes;
-    packet.route = std::make_shared<quic::detail::packet_route>(
+    packet.route = quic::detail::route_pin::make(
         pace::udp::endpoint{},
         nullptr,
         std::weak_ptr<quic::detail::connection_state>{},
@@ -2200,7 +2200,8 @@ TEST_CASE("a paced QUIC run pins exactly its slab and header context across part
     CHECK(queue[rollover - 1].route->slab != queue[rollover].route->slab);
     CHECK(queue[rollover - 1].route->header_key == queue[rollover].route->header_key);
     CHECK(queue[rollover].route == queue.back().route);
-    auto first = std::weak_ptr(queue.front().route);
+    REQUIRE(queue.front().route->header_key);
+    auto first = std::weak_ptr(queue.front().route->header_key);
     port.protect_front();
     CHECK_FALSE(queue[transition - 1].number_offset);
     CHECK(queue[transition].number_offset);
@@ -2281,11 +2282,13 @@ TEST_CASE("QUIC shares immutable routes only until a paced packet changes destin
     }
     CHECK(before->interface_index == 0);
     CHECK(after->interface_index == 7);
-    auto route = std::weak_ptr(queue.front().route);
+    auto route = queue.front().route;
+    CHECK(route.use_count() == 3);
     queue.pop_front();
-    CHECK_FALSE(route.expired());
+    CHECK(route.use_count() == 2);
     queue.pop_front();
-    CHECK(route.expired());
+    CHECK(route.use_count() == 1);
+    CHECK(route->peer.port == peer.port);
 }
 
 TEST_CASE("native QUIC retains a queued slice and its route after an ordinary datagram leaves")
@@ -2371,17 +2374,40 @@ TEST_CASE("native QUIC grouped packet slots survive partial drains and release e
     CHECK(queue.empty());
 }
 
+TEST_CASE("queued QUIC routes keep the last slice alive across copies, moves and replacement")
+{
+    using namespace quic::detail;
+    outgoing_packet packet;
+    attach_slice(packet, {std::make_shared<send_slab>(), {}});
+    auto& route = packet.route;
+    const std::weak_ptr<send_slab> held = route->slab;
+    auto copy = route;
+    auto moved = std::move(copy);
+    CHECK(route == moved);
+    CHECK(moved.use_count() == 2);
+    route = moved;
+    CHECK(moved.use_count() == 2);
+    attach_slice(packet, {});
+    CHECK(moved.use_count() == 1);
+    CHECK_FALSE(held.expired());
+    copy = std::move(moved);
+    CHECK(copy.use_count() == 1);
+    copy = {};
+    CHECK(held.expired());
+    CHECK(route.use_count() == 1);
+}
+
 TEST_CASE("a QUIC port releases complete and partial pages only through the accepted prefix")
 {
     using namespace quic::detail;
     packet_queue queue;
-    std::array<std::weak_ptr<const packet_route>, 27> owners;
+    std::array<std::weak_ptr<send_slab>, 27> owners;
     for (std::size_t i = 0; i < owners.size(); ++i)
     {
         auto& packet = queue.emplace_back();
         packet.path_id = static_cast<std::uint32_t>(i);
-        attach_slice(packet, {});
-        owners[i] = packet.route;
+        attach_slice(packet, {std::make_shared<send_slab>(), {}});
+        owners[i] = packet.route->slab;
     }
     queue.pop_front();
     auto* next = &queue[18];
@@ -2443,7 +2469,7 @@ TEST_CASE("native QUIC batches only borrow a live owner and recheck each packet"
 
     auto other = std::make_shared<connection_io>(test.owner);
     auto& next = port.packets[1];
-    next.route = std::make_shared<packet_route>(next.route->peer, nullptr, other);
+    next.route = route_pin::make(next.route->peer, nullptr, other);
     next.quic.reset();
     next.path_mtu_limited = false;
     REQUIRE(test.owner->live(next, port, current));
@@ -2480,7 +2506,7 @@ TEST_CASE("native QUIC stops borrowing queued packets when a retiring owner's tr
     current->log = qlog_trace::start(*current);
     REQUIRE(current->log);
     auto& next = port.packets.emplace_back();
-    next.route = std::make_shared<packet_route>(test.state->peer, nullptr, test.state);
+    next.route = route_pin::make(test.state->peer, nullptr, test.state);
     REQUIRE(test.owner->open);
     closing = true;
     CHECK_FALSE(test.owner->live(next, port, current));
@@ -2556,7 +2582,7 @@ TEST_CASE("native QUIC retires only matching accepted slots across transmit page
     for (unsigned i = 0; i < 21; ++i)
     {
         auto& slot = output.packets.emplace_back();
-        slot.route = std::make_shared<packet_route>(test.state->peer, nullptr, test.state);
+        slot.route = route_pin::make(test.state->peer, nullptr, test.state);
         auto& q = slot.quic.emplace();
         q.level = kind::application;
         q.generation = c.send_generation;

@@ -1632,8 +1632,7 @@ TEST_CASE("a full QUIC transmit queue still takes a connection's first CONNECTIO
     while (port->has_room(1))
     {
         core::outgoing_packet junk{};
-        junk.route =
-            std::make_shared<core::packet_route>(server_address, nullptr, std::weak_ptr<core::connection_state>{});
+        junk.route = core::route_pin::make(server_address, nullptr, std::weak_ptr<core::connection_state>{});
         junk.data = buffer(1);
         port->packets.emplace_back(std::move(junk));
         ++port->queued;
