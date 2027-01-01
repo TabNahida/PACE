@@ -594,14 +594,28 @@ enum class field_kind
 
 void normalize_outbound_field(std::string& name, std::string_view value, field_kind kind)
 {
-    // Validate each name while folding it into the HTTP/2 wire spelling.
+    // Map valid token bytes to their lowercase spelling. NUL is never
+    // a token byte and marks invalid input without another table lookup.
+    static constexpr auto folded = []
+    {
+        std::array<char, 256> bytes{};
+        for (unsigned i = 0; i < bytes.size(); ++i)
+        {
+            if (http::multiplex_fields::token_characters[i])
+            {
+                bytes[i] = ascii::to_lower(static_cast<char>(i));
+            }
+        }
+        return bytes;
+    }();
     for (auto& c : name)
     {
-        c = ascii::to_lower(c);
-        if (!http::multiplex_fields::field_characters[static_cast<unsigned char>(c)])
+        const auto byte = folded[static_cast<unsigned char>(c)];
+        if (byte == '\0')
         {
             throw std::invalid_argument("invalid HTTP/2 header");
         }
+        c = byte;
     }
     if (name.empty() || !valid_value(value) || forbidden(name)
         || (name == "te" && (kind != field_kind::request || !ascii::iequals(value, "trailers")))
@@ -666,23 +680,23 @@ void add_headers(fields& target, const fields& source, const limits& bounds, fie
 
 void check_combined_headers(const fields& headers, const fields& trailers, const limits& bounds)
 {
-    std::size_t count = 0;
-    std::size_t bytes = 0;
+    // Charge the fixed 32 bytes per field once (RFC 9113). Check the
+    // count by subtraction so the sum and product below cannot overflow.
+    const auto limit = std::min(bounds.max_header_fields, bounds.max_header_bytes / 32);
+    if (headers.size() > limit || trailers.size() > limit - headers.size())
+    {
+        throw std::invalid_argument("HTTP/2 combined header/trailer limit");
+    }
+    auto remaining = bounds.max_header_bytes - (headers.size() + trailers.size()) * 32;
     for (const auto* group : {&headers, &trailers})
     {
         for (const auto& field : *group)
         {
-            if (bounds.max_header_bytes - bytes < 32)
+            if (field.name.size() > remaining || field.value.size() > remaining - field.name.size())
             {
                 throw std::invalid_argument("HTTP/2 combined header/trailer limit");
             }
-            bytes += 32;
-            if (++count > bounds.max_header_fields || field.name.size() > bounds.max_header_bytes - bytes
-                || field.value.size() > bounds.max_header_bytes - bytes - field.name.size())
-            {
-                throw std::invalid_argument("HTTP/2 combined header/trailer limit");
-            }
-            bytes += field.name.size() + field.value.size();
+            remaining -= field.name.size() + field.value.size();
         }
     }
 }
