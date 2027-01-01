@@ -3442,6 +3442,96 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
 }
 
 #ifdef PACE_HAS_TLS
+TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connections on one worker")
+{
+    auto configs = tls_configs(certificates());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            // Mix inline fragments with full DATA frames and shared owners
+            // larger than the retention budget. Each stream has a unique byte.
+            auto body = [](char lane, char part)
+            {
+                static constexpr std::array<std::size_t, 8> sizes{1537, 1430, 6170, 8021, 32800, 1819, 31211, 70399};
+                const auto index = static_cast<std::size_t>(part - 'A');
+                return std::string(sizes[index % sizes.size()], static_cast<char>(lane + index));
+            };
+            auto serve = [&](pace::tcp::stream socket) -> pace::task<void>
+            {
+                const int small = 4096;
+                require(
+                    ::setsockopt(
+                        socket.native_handle(),
+                        SOL_SOCKET,
+                        SO_SNDBUF,
+                        reinterpret_cast<const char*>(&small),
+                        sizeof(small)
+                    ) == 0,
+                    "small TLS server send buffer"
+                );
+                pace::tls::stream stream(std::move(socket), configs.server_config);
+                co_await stream.handshake();
+                co_await pace::http2::serve_connection(
+                    std::move(stream),
+                    [&](const pace::http::request& request)
+                    {
+                        if (request.target == "/aI")
+                        {
+                            throw std::runtime_error("isolated handler failure");
+                        }
+                        auto data = body(request.target.at(1), request.target.at(2));
+                        return pace::http::response{
+                            .shared_body = std::make_shared<const std::string>(std::move(data))
+                        };
+                    }
+                );
+            };
+            auto client = [&](char lane) -> pace::task<void>
+            {
+                pace::tls::stream stream(io, configs.client_config);
+                co_await stream.connect(listener.local_endpoint(), "localhost");
+                constexpr std::size_t count = 24;
+                std::vector<pace::http::request> requests(count);
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    requests[i].method = "GET";
+                    requests[i].target = std::string{'/', lane, static_cast<char>('A' + i)};
+                }
+                auto replies =
+                    co_await pace::http2::async_exchange(std::move(stream), "localhost", std::move(requests));
+                require(replies.size() == count, "TLS reply count");
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    if (lane == 'a' && i == 8)
+                    {
+                        require(replies[i].status == 500, "TLS failure escaped its stream");
+                        continue;
+                    }
+                    require(
+                        replies[i].status == 200 && replies[i].body == body(lane, static_cast<char>('A' + i)),
+                        "crossed TLS body or corrupted frame tail"
+                    );
+                }
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(15s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto first = group.spawn(client('A'));
+                    auto second = group.spawn(client('a'));
+                    auto a = group.spawn(serve(co_await listener.accept()));
+                    auto b = group.spawn(serve(co_await listener.accept()));
+                    co_await std::move(first);
+                    co_await std::move(second);
+                    co_await std::move(a);
+                    co_await std::move(b);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
 {
     auto configs = tls_configs(certificates());

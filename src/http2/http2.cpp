@@ -256,6 +256,46 @@ tcp_driver driver_for(tcp::stream& stream)
     return tcp_driver(stream);
 }
 
+// The TLS writer owns sealed records while an asynchronous socket send
+// is pending. Share one empty framing buffer between such writes.
+struct framing_spare final : pace::detail::idle_cache
+{
+    std::string bytes;
+    bool recent = false;
+
+    framing_spare() noexcept
+        : idle_cache(trim)
+    {
+    }
+
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& spare = static_cast<framing_spare&>(entry);
+        if (std::exchange(spare.recent, false) && spare.bytes.capacity() > wire::default_frame_size / 4)
+        {
+            return true;
+        }
+        std::string{}.swap(spare.bytes);
+        return false;
+    }
+
+    void recycle(wire::output_batch& output)
+    {
+        output.bytes.clear();
+        output.bodies.clear();
+        output.payload_bytes = output.retained_capacity = 0;
+        if (output.bytes.capacity() > bytes.capacity() && output.bytes.capacity() <= 2 * wire::write_budget)
+        {
+            bytes.swap(output.bytes);
+            recent = true;
+            watch();
+        }
+        std::string{}.swap(output.bytes);
+    }
+};
+
+thread_local framing_spare spare_framing;
+
 template <class Transport, bool server = false>
 class tunnel_driver
 {
@@ -376,7 +416,14 @@ public:
                 {
                     // The parked TLS worker has sealed this prefix. Own any tail
                     // that did not fit the scatter list or the write budget.
-                    output.finish_borrow(prefix.size);
+                    const bool borrowed = output.finish_borrow(prefix.size);
+                    // Only a borrowed batch forced the parked TLS worker to
+                    // seal before yielding. Keep all other plaintext intact.
+                    if (borrowed && writer_.active && prefix.size == output.size() && prefix.size <= output.inline_limit
+                        && output.bytes.capacity() > wire::default_frame_size / 4)
+                    {
+                        spare_framing.recycle(output);
+                    }
                 }
             }
             return prefix.size;
@@ -2267,7 +2314,16 @@ struct pump : private pace::detail::idle_cache
         bool progress = false;
         if (offset == output.size() && driver.write_allowed())
         {
-            // A tunnel may still borrow the final slice even when offset has reached the end.
+            // Only borrow storage after the previous writer has finished with every view.
+            if constexpr (requires { output.fit_data_to_write; })
+            {
+                if (output.fit_data_to_write && output.synchronous_write && !state.streams().empty()
+                    && output.bytes.capacity() < spare_framing.bytes.capacity())
+                {
+                    output.bytes.clear();
+                    spare_framing.bytes.swap(output.bytes);
+                }
+            }
             state.engine.take_output(output, trim_idle);
             offset = 0;
             // An empty handoff means the previous write completed. Only
@@ -2289,7 +2345,9 @@ struct pump : private pace::detail::idle_cache
                     output.finish_borrow(count);
                 }
             }
-            offset += count;
+            // A fully sealed, borrowed TLS batch can already have
+            // released all plaintext. The writer still owns the ciphertext.
+            offset = output.size() ? offset + count : 0;
             written += count;
             progress = count != 0;
         }

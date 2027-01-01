@@ -649,12 +649,14 @@ struct output_batch
 
     // Before yielding, own any borrowed frames still needed for a retry. Keep the
     // original wire offsets, including when a short write stopped inside a frame.
-    void finish_borrow(std::size_t sent)
+    bool finish_borrow(std::size_t sent)
     {
+        bool borrowed = false;
         for (auto& part : bodies)
         {
             if (part.borrowed)
             {
+                borrowed = true;
                 if (part.wire_end > sent)
                 {
                     const auto left = std::min(part.length, part.wire_end - sent);
@@ -664,6 +666,7 @@ struct output_batch
                 part.owner.reset();
             }
         }
+        return borrowed;
     }
 
     std::size_t size() const noexcept

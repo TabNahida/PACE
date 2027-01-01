@@ -2252,8 +2252,11 @@ TEST_CASE("HTTP/2 TLS transient short DATA pins survive a partial write without 
         REQUIRE(batch.bodies.front().owner);
         CHECK(batch.retained_capacity == batch.bodies.front().owner->capacity());
         const auto sent = batch.size() - tail + 13;
-        batch.finish_borrow(sent);
+        const auto borrowed = batch.finish_borrow(sent);
+        CHECK(borrowed == !oversized);
         CHECK(last.expired());
+        // An owned retry cannot authorize another inline plaintext release.
+        CHECK_FALSE(batch.finish_borrow(sent));
         std::array<std::string_view, 1> parts;
         REQUIRE(batch.buffers(sent, parts) == 1);
         CHECK(parts.front() == std::string(tail - 13, 'b'));
