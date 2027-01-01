@@ -230,7 +230,6 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     }
     auto stream = std::allocate_shared<stream_buffer>(send_allocator<stream_buffer>{});
     stream->id = id;
-    stream->fragments.shared = stream_fragments;
     stream->fragments.limit = max_stream_fragments;
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
     const auto receive_window = owner->config->stream_window;
@@ -346,8 +345,7 @@ void connection_state::receive_stream(
         return;
     }
     auto& fragments = s->fragments;
-    if (offset == fragments.next && fragments.parts.empty() && !data.empty()
-        && (fragments.shared ? *fragments.shared : 0) < fragments.limit)
+    if (offset == fragments.next && fragments.parts.empty() && !data.empty() && *stream_fragments < fragments.limit)
     {
         // The fragment can be delivered immediately, without allocating an interval in the reassembly map.
         // A complete short stream needs no second receive chunk. For a larger final
@@ -373,6 +371,12 @@ void connection_state::receive_stream(
         }
         fragments.next = end;
         return;
+    }
+    // Keep a shared reference only once the assembler may hold a gap.
+    // Contiguous streams still check the same connection-wide limit above.
+    if (!fragments.shared && !data.empty() && end > fragments.next)
+    {
+        fragments.shared = stream_fragments;
     }
     fragments.insert(offset, data);
     for (auto part = s->fragments.pop(); !part.empty(); part = s->fragments.pop())

@@ -10108,6 +10108,29 @@ TEST_CASE("native server rejects CRYPTO data left at Initial after the ClientHel
     );
 }
 
+TEST_CASE("QUIC acquires a fragment counter only when a stream needs reassembly")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = 2;
+    c.receive_stream(0, 0, pace::as_bytes("ab"), true, std::nullopt, false);
+    c.receive_stream(0, 0, pace::as_bytes("ab"), true, std::nullopt, false);
+    c.receive_stream(0, 2, {}, true, std::nullopt, false);
+    CHECK_FALSE(c.streams.at(0)->fragments.shared);
+    c.receive_stream(4, 0, pace::as_bytes("ab"), false, std::nullopt, false);
+    const auto& stream = *c.streams.at(4);
+    CHECK_FALSE(stream.fragments.shared);
+    c.receive_stream(4, 4, pace::as_bytes("ef"), true, std::nullopt, false);
+    CHECK(stream.fragments.shared == c.stream_fragments);
+    CHECK(*c.stream_fragments == 1);
+    c.receive_stream(4, 2, pace::as_bytes("cd"), false, std::nullopt, false);
+    CHECK(*c.stream_fragments == 0);
+    CHECK(stream.fragments.next == 6);
+    CHECK(pace::as_string_view(stream.ready) == "abcdef");
+}
+
 TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit and duplicate offsets")
 {
     using namespace quic::detail;
@@ -10117,18 +10140,22 @@ TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit an
     c.local.max_uni = 4;
     auto stream = c.stream_for(2);
     stream->fragments.limit = 1;
-    auto& shared = *stream->fragments.shared;
-    shared = 1;
+    // Another stream occupies the entire fragment budget for this one.
+    c.receive_stream(6, 2, pace::as_bytes("cd"), false, std::nullopt, false);
+    CHECK(*c.stream_fragments == 1);
+    CHECK_FALSE(stream->fragments.shared);
     const auto receive = [&](std::string_view data)
     { c.receive_stream(2, 0, pace::as_bytes(data), false, std::nullopt, false); };
     CHECK_THROWS_AS(receive("ab"), quic::wire::error);
     CHECK(stream->fragments.next == 0);
-    shared = 0;
+    CHECK(*c.stream_fragments == 1);
+    c.receive_stream(6, 0, pace::as_bytes("ab"), false, std::nullopt, false);
+    CHECK(*c.stream_fragments == 0);
     receive("ab");
     receive("abcd");
     CHECK(pace::as_string_view(stream->ready) == "abcd");
     CHECK(stream->fragments.next == 4);
-    CHECK(shared == 0);
+    CHECK(*c.stream_fragments == 0);
 }
 
 TEST_CASE("QUIC stream IDs survive direct-slot collisions, contraction and 0-RTT-style reuse")
