@@ -1,4 +1,4 @@
-<!-- source-hash: 4312131071aa -->
+<!-- source-hash: 76ddf468f52c -->
 # `pace::io_context`
 
 [English](io-context.md) · [运行时](README.zh.md)
@@ -87,7 +87,7 @@ worker 分批回收，长连接完全静默时也会按期唤醒。待回收的�
 
 自行管理分配器的应用可在 worker 启动回调里调用 `this_context().set_idle_reclaimer(fn)`。
 `fn` 是一个快速返回、不阻塞的 `void() noexcept` 函数。一次检查排空所有受监测的缓存后，
-worker 会等到可以休眠且收件箱中没有任务时，在当前线程直接调用一次。
+worker 最多在当前线程调用一次 `fn`。就绪任务优先，只有在 worker 可以休眠且收件箱为空时才会调用。
 重新登记缓存、更换或禁用回调会取消待处理的通知。
 此功能默认关闭，注册回调不会单独启动定时器。若分配器回收页面开销较大，请先检查下一次突发时的延迟。
 

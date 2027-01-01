@@ -1,4 +1,4 @@
-<!-- source-hash: 7dbae9586757 -->
+<!-- source-hash: 76e21956e6aa -->
 # QUIC
 
 [English](README.md) · [参考](../README.zh.md)
@@ -1156,7 +1156,7 @@ struct listener_group_options
 | `balance_initial` | `false` | 优先把符合条件的 Initial 分配给连接较少的线程。允许在 eBPF 不可用时回退到经典 BPF |
 
 开启 `balance_initial` 且任一内核程序生效时，若新 Initial 的目标 CID 未指定工作线程，PACE 优先选择
-已分配连接数最少的线程，计数包括排队中的握手。负载相同时保留收到首包的线程。同一初始 CID 的重传和后续
+已分配连接数最少的线程，计数包括排队中的握手。若收到首包的线程也达到这一最低值，则优先选它。同一初始 CID 的重传和后续
 0-RTT 包沿用该分配。若 CID 长度与监听器组一致且末字节为有效线程编号，就已指定线程。Retry 后使用的 CID 也遵循该规则。
 首批数据报可能经过进程内转交，已建立的连接留在原线程。使用单套接字或内核路由未生效时，沿用原有分配方式。
 

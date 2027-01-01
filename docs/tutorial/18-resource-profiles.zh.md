@@ -1,4 +1,4 @@
-<!-- source-hash: e978ce704665 -->
+<!-- source-hash: 31f7cd23e53c -->
 # 18. 选择资源档位
 
 [English](18-resource-profiles.md) · [学习路线](README.zh.md) · [WebTransport](17-webtransport.zh.md)

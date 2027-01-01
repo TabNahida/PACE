@@ -1,4 +1,4 @@
-<!-- source-hash: 90426a5461f8 -->
+<!-- source-hash: 1a48aa66aaa1 -->
 # 构建选项
 
 [English](build-options.md) · [参考](README.zh.md)
@@ -42,8 +42,19 @@ target("app")
 `add_packages("pace")` 会提供 include 路径、`PACE_HAS_<MODULE>` 定义、按顺序排列的库以及系统库。包为每个启用的模块
 安装一个静态库（`libpace_http1.a` 等，就像 Boost 安装 `libboost_*`），应用不需要写出它们的名字。
 `add_requires("pace 1.0.0", …)` 可固定到某个版本。xmake 官方仓库提供正式版本。
-[repo-xmake](https://github.com/TabNahida/repo-xmake) 会先收到每个版本，并提供预发布版本；需要时用
-`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` 添加。[包工作流](../../.github/workflows/package.yml)
+
+### 测试预发布版或指定提交
+
+[repo-xmake](https://github.com/TabNahida/repo-xmake) 只列出正式版。测试预发布版时，填写不带 `v` 前缀的版本号，包配方会从 Git 获取对应标签。
+
+```lua
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
+add_requires("tab-repo@pace 1.5.0-beta.1", {alias = "pace"})
+```
+
+要固定到某次提交，可将 `1.5.0-beta.1` 换成完整的 40 位提交 SHA。已有的 `configs` 可与 `alias` 一起保留，构建目标中继续使用 `add_packages("pace")`。
+
+[包工作流](../../.github/workflows/package.yml)
 通过其中的 `packages/p/pace/xmake.lua` 在 Linux、macOS 和 Windows 上安装每一个提交，并为 Android 和 iOS 链接一个使用方程序。交叉构建照常选择平台，例如 `xmake f -p android --ndk=<path> --ndk_sdkver=30` 或
 `xmake f -p iphoneos`；包定义从 1.0.0-beta.3 起支持 Android 和 iOS。
 

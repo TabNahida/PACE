@@ -42,10 +42,22 @@ target("app")
 `add_packages("pace")` supplies the include path, the `PACE_HAS_<MODULE>` definitions, the libraries in link order
 and the system libraries. The package installs one static library per enabled module (`libpace_http1.a` and so
 on, as Boost installs `libboost_*`); applications never name them. `add_requires("pace 1.0.0", …)` pins a
-release. xmake's official repository serves the final releases. [repo-xmake](https://github.com/TabNahida/repo-xmake)
-gets every release first and also serves the pre-releases; add it with
-`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` to use them. The
-[package workflow](../../.github/workflows/package.yml) installs every commit through its `packages/p/pace/xmake.lua`
+release. The official xmake repository lists stable releases.
+
+### Testing a prerelease or commit
+
+[repo-xmake](https://github.com/TabNahida/repo-xmake) lists only stable releases. To test a prerelease,
+specify its version without the leading `v`. The recipe fetches the matching Git tag.
+
+```lua
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
+add_requires("tab-repo@pace 1.5.0-beta.1", {alias = "pace"})
+```
+
+To pin a commit, replace `1.5.0-beta.1` with its full 40-character SHA. Keep your existing `configs`
+alongside `alias` and continue to use `add_packages("pace")` in the target.
+
+The [package workflow](../../.github/workflows/package.yml) installs every commit through its `packages/p/pace/xmake.lua`
 recipe on Linux, macOS and Windows, and links a consumer for Android and iOS. A cross build selects the
 platform as usual, for example `xmake f -p android --ndk=<path> --ndk_sdkver=30` or `xmake f -p iphoneos`; the
 recipe supports Android and iOS from 1.0.0-beta.3 on.

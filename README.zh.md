@@ -1,4 +1,4 @@
-<!-- source-hash: 113414254476 -->
+<!-- source-hash: fd4a210cecb4 -->
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
@@ -174,9 +174,12 @@ PACE 要求 C++20 或更高版本，包默认用 C++20 构建。通过头文件�
 通常也可以省略 `cxxstandard`。详见[选择 C++ 标准](docs/reference/build-options.zh.md#选择-c-标准)。
 
 默认包包含 HTTP/1.1 和 WebSocket，不需要第三方库。启用 HTTP/2 时默认使用 PACE 的引擎。
-启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。`add_requires("pace 1.0.0", …)` 可固定到某个版本。预发布版本由
-[repo-xmake](https://github.com/TabNahida/repo-xmake) 提供，每个版本也会先在那里发布；需要时用
-`add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` 添加。C++20 命名模块用 `modules = true` 启用：`import pace;`，
+启用 TLS、HTTP/3 等功能时，xmake 会获取对应的库依赖。
+
+`add_requires("pace 1.0.0", …)` 可固定到正式版。[repo-xmake](https://github.com/TabNahida/repo-xmake)
+只列出正式版。测试预发布版或指定提交时，可[指定 Git 标签或完整提交 SHA](docs/reference/build-options.zh.md#测试预发布版或指定提交)。
+
+C++20 命名模块用 `modules = true` 启用：`import pace;`，
 或按模块导入，如 `import pace.runtime;` 和 `import pace.net;`。[包 config 与构建选项 →](docs/reference/build-options.zh.md)
 
 ## 文档

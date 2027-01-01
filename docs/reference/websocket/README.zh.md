@@ -1,4 +1,4 @@
-<!-- source-hash: d24424175543 -->
+<!-- source-hash: 788cd50d4af9 -->
 # WebSocket
 
 [English](README.md) · [参考](../README.zh.md)

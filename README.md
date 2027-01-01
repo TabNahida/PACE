@@ -177,9 +177,11 @@ PACE requires C++20 or newer. The package defaults to C++20. Applications using 
 omit `cxxstandard` even when the application uses C++23. See [choosing the C++ standard](docs/reference/build-options.md#choosing-the-c-standard).
 
 The default package includes HTTP/1.1 and WebSocket and needs no third-party library. Enabling HTTP/2
-uses PACE's engine by default. xmake fetches library dependencies for features such as TLS and HTTP/3. `add_requires("pace 1.0.0", …)` pins a
-release. Pre-releases are served by [repo-xmake](https://github.com/TabNahida/repo-xmake), which gets each release
-first: add it with `add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")` to use them.
+uses PACE's engine by default. xmake fetches library dependencies for features such as TLS and HTTP/3.
+
+`add_requires("pace 1.0.0", …)` pins a stable release. [repo-xmake](https://github.com/TabNahida/repo-xmake)
+lists only stable releases. To test a prerelease or a specific commit, [select its Git tag or full commit SHA](docs/reference/build-options.md#testing-a-prerelease-or-commit).
+
 C++20 named modules are available with `modules = true`: `import pace;`, or one module at a time such as
 `import pace.runtime;` and `import pace.net;`. [Package configs and build options →](docs/reference/build-options.md)
 
