@@ -630,10 +630,10 @@ bool connection_state::send_packet(
         const auto order = on_candidate || r.minimum == micros::max() ? 0 : r.history.sent(now);
         auto& inserted = s.sent.emplace_or_assign(
             pn,
-            [&]
+            [&, frame = std::move(content)]() mutable
             {
                 return sent_packet{
-                    .content = std::move(content),
+                    .content = std::move(frame),
                     .time = now,
                     .size = size,
                     .delivered = r.delivered,
