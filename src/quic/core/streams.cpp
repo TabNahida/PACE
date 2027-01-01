@@ -233,7 +233,10 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     stream->fragments.limit = max_stream_fragments;
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
     const auto receive_window = owner->config->stream_window;
-    stream->window = {receive_window, receive_window, 0, now()};
+    // All peer opens in a packet share its receive instant. Local opens
+    // have no such packet and start their window at the current time.
+    const auto opened_at = !ours && last_received != stamp{} ? last_received : now();
+    stream->window = {receive_window, receive_window, 0, opened_at};
     streams.insert(stream);
     if (!ours && !defer_announcement)
     {

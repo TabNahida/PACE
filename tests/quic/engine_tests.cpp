@@ -5736,6 +5736,32 @@ TEST_CASE("QUIC credits small reads without a clock lookup until either window n
     stream->window = {128, 128, 0, owner->current};
     stream->highest = 128;
     owner->reads = 0;
+    SUBCASE("peer streams share the packet time while local streams sample their own")
+    {
+        c.peer = {"127.0.0.1", 25002};
+        c.connected = c.address_valid = c.peer_validated = c.confirmed = true;
+        c.local.max_bidi = 2;
+        c.remote.max_uni = 1;
+        quic::wire::plaintext packet{{}, 0};
+        for (const auto id : {1U, 5U})
+        {
+            quic::wire::varint(packet.payload, 0x0b);
+            quic::wire::varint(packet.payload, id);
+            quic::wire::varint(packet.payload, 1);
+            packet.payload.push_back(std::byte{1});
+        }
+        const auto size = packet.payload.size();
+        c.frames<false>(kind::application, std::move(packet), size, {c.primary_port(), c.peer});
+        CHECK(owner->reads == 1);
+        CHECK(c.streams.at(1)->window.updated == owner->current);
+        CHECK(c.streams.at(5)->window.updated == owner->current);
+        owner->current += 10ms;
+        const auto local = c.new_stream(quic::stream_type::unidirectional);
+        REQUIRE(local);
+        CHECK(owner->reads == 2);
+        CHECK(local->window.updated == owner->current);
+        CHECK(c.streams.at(1)->window.updated == owner->current - 10ms);
+    }
     SUBCASE("one clock read even when both windows advance")
     {
         for (unsigned i = 0; i < 63; ++i)
