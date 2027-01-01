@@ -1205,6 +1205,44 @@ TEST_CASE("the shared Huffman decoder preserves partial output and rejects EOS a
     CHECK(size == 0);
 }
 
+TEST_CASE("HTTP Huffman decodes every octet at all bit alignments across chunk boundaries")
+{
+    using namespace pace::http::compression;
+    std::array<char, 2560> scratch{};
+    std::string spill;
+    for (std::size_t shift = 0; shift < 8; ++shift)
+    {
+        CAPTURE(shift);
+        // The five-bit prefix symbols move the whole alphabet through
+        // every bit offset and keep the wire form shorter than the literal.
+        std::string value(1024 + shift, '0');
+        for (unsigned octet = 0; octet < 256; ++octet)
+        {
+            value.push_back(static_cast<char>(octet));
+        }
+        std::string field;
+        write_string(field, value);
+        REQUIRE((static_cast<unsigned char>(field.front()) & 0x80U) != 0);
+        std::string_view bytes = field;
+        std::uint64_t length = 0;
+        REQUIRE(read_integer(bytes, 7, length) == parse_result::complete);
+        REQUIRE(length == bytes.size());
+
+        std::string output;
+        std::size_t count = 0;
+        REQUIRE(decode_huffman(bytes, &output, count, value.size()) == string_error::none);
+        CHECK(output == value);
+        CHECK(count == value.size());
+
+        std::string_view view;
+        REQUIRE(decode_huffman_view(bytes, scratch, spill, view, value.size()) == string_error::none);
+        CHECK(view.data() == scratch.data());
+        CHECK(view == value);
+        REQUIRE(decode_huffman_view(bytes, scratch, spill, view, value.size() - 1) == string_error::header_limit);
+        CHECK(view == std::string_view(value).substr(0, value.size() - 1));
+    }
+}
+
 TEST_CASE("Huffman appends count only the current field and preserve earlier literals")
 {
     using namespace pace::http::compression;

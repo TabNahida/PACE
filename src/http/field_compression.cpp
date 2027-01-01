@@ -93,49 +93,54 @@ constexpr auto make_huffman_tree()
 constexpr auto huffman_tree = make_huffman_tree();
 
 // A complete binary tree with 257 leaves has 256 internal states. Leaves
-// immediately emit a symbol and return to the root.
-constexpr auto state_ids = []
+// immediately emit a symbol and return to the root. Number the states in
+// breadth-first order so short unfinished codes use adjacent table entries.
+constexpr auto state_nodes = []
 {
-    std::array<std::uint8_t, huffman_tree.size()> result{};
-    unsigned next = 0;
-    for (std::size_t node = 0; node < huffman_tree.size(); ++node)
+    std::array<unsigned, 256> result{};
+    std::size_t next = 1;
+    for (std::size_t head = 0; head < next; ++head)
     {
-        if (huffman_tree[node].symbol < 0)
+        for (const auto child : huffman_tree[result[head]].next)
         {
-            result[node] = static_cast<std::uint8_t>(next++);
+            if (huffman_tree[child].symbol < 0)
+            {
+                result[next++] = child;
+            }
         }
     }
     return result;
 }();
 
-constexpr auto state_nodes = []
+constexpr auto state_ids = []
 {
-    std::array<unsigned, 256> result{};
-    for (unsigned node = 0; node < huffman_tree.size(); ++node)
+    std::array<std::uint8_t, huffman_tree.size()> result{};
+    for (std::size_t i = 0; i < state_nodes.size(); ++i)
     {
-        if (huffman_tree[node].symbol < 0)
-        {
-            result[state_ids[node]] = node;
-        }
+        result[state_nodes[i]] = static_cast<std::uint8_t>(i);
     }
     return result;
 }();
 
 struct huffman_step
 {
-    std::uint8_t next{};
-    std::uint8_t count{};
     std::array<char, 2> symbols{};
+    std::uint8_t count{};
+    std::uint8_t next{};
 };
 
-template <std::size_t state>
+// The next input byte selects a row independently of the previous step.
+// Only the column lookup needs the state returned by that step.
+template <std::size_t byte>
 constexpr auto huffman_row = []
 {
-    std::array<huffman_step, 256> row{};
-    for (unsigned byte = 0; byte < row.size(); ++byte)
+    // One spare entry per row avoids mapping hot columns to the same cache
+    // sets at a power-of-two stride. The extra storage totals 1 KiB.
+    std::array<huffman_step, state_nodes.size() + 1> row{};
+    for (std::size_t state = 0; state < state_nodes.size(); ++state)
     {
         auto node = state_nodes[state];
-        auto& step = row[byte];
+        auto& step = row[state];
         for (unsigned bit = 8; bit > 0; --bit)
         {
             node = huffman_tree[node].next[(byte >> (bit - 1)) & 1];
@@ -157,8 +162,8 @@ constexpr auto huffman_row = []
     return row;
 }();
 
-constexpr auto transitions = []<std::size_t... states>(std::index_sequence<states...>)
-{ return std::array{huffman_row<states>...}; }(std::make_index_sequence<state_nodes.size()>{});
+constexpr auto transitions = []<std::size_t... bytes>(std::index_sequence<bytes...>)
+{ return std::array{huffman_row<bytes>...}; }(std::make_index_sequence<256>{});
 
 constexpr auto valid_padding = []
 {
@@ -187,9 +192,9 @@ string_error decode_part(
 {
     for (unsigned char byte : part)
     {
-        const auto step = transitions[state][byte];
+        const auto step = transitions[byte][state];
         state = step.next;
-        if (step.count > step.symbols.size())
+        if (step.count > step.symbols.size()) [[unlikely]]
         {
             return string_error::invalid_encoding;
         }
@@ -198,7 +203,7 @@ string_error decode_part(
             std::memcpy(output + written, step.symbols.data(), step.symbols.size());
         }
         written += step.count;
-        if (written > remaining)
+        if (written > remaining) [[unlikely]]
         {
             written = remaining;
             return string_error::header_limit;
