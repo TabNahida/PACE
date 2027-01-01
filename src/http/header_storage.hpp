@@ -1,6 +1,10 @@
 #pragma once
 #include <pace/http/header_map.hpp>
+#include <pace/runtime/resource_profile.hpp>
+#include "runtime/idle_cache.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string_view>
 #include <utility>
@@ -31,26 +35,101 @@ struct header_storage
         fields.storage_.emplace<header_map::overflow>(std::move(buffer));
     }
 
-    static void recycle(header_map& fields, std::vector<header_field>& buffer) noexcept
+    static void resize(header_map& fields, std::size_t size)
+    {
+        fields.storage_.emplace<header_map::overflow>(size);
+    }
+
+    static bool recycle(
+        header_map& fields,
+        std::vector<header_field>& buffer,
+        std::size_t budget = std::size_t{24} * 1024
+    ) noexcept
     {
         // Charge the reserved descriptor array as well as both strings. A
         // large number of small fields can fit within the same worker budget.
         // Fit one 16 KiB head plus descriptors, even with a large Cookie field.
-        constexpr std::size_t budget = std::size_t{24} * 1024;
         if (auto* entries = std::get_if<header_map::overflow>(&fields.storage_);
             entries && entries->capacity() <= budget / sizeof(header_field))
         {
             std::size_t remaining = budget - entries->capacity() * sizeof(header_field);
             for (const auto& field : *entries)
             {
-                if (field.name.capacity() > remaining || field.value.capacity() > remaining - field.name.capacity())
+                if (field.never_index || field.name.capacity() > remaining
+                    || field.value.capacity() > remaining - field.name.capacity())
                 {
-                    return;
+                    return false;
                 }
                 remaining -= field.name.capacity() + field.value.capacity();
             }
             buffer.swap(*entries);
+            return true;
         }
+        return false;
     }
 };
+
+// Borrowed HPACK fields still become owned strings. Refill a small worker
+// stack of vectors from retired streams. Each live request owns its array.
+struct idle_headers final : pace::detail::idle_cache
+{
+    static constexpr std::size_t bytes = 2048;
+    static constexpr std::size_t slots = 64;
+    std::array<std::vector<header_field>, slots> buffers;
+    std::size_t count{};
+    std::size_t cold{};
+
+    idle_headers() noexcept
+        : idle_cache(trim)
+    {
+    }
+
+    static idle_headers& local()
+    {
+        static thread_local idle_headers pool;
+        return pool;
+    }
+
+    void put(header_map& headers, resource_profile profile) noexcept
+    {
+        if (count < (profile == resource_profile::low_memory ? 8U : slots)
+            && header_storage::recycle(headers, buffers[count], bytes))
+        {
+            ++count;
+            watch();
+        }
+    }
+
+    // The decoder must fill every slot before publishing the header map.
+    void take(header_map& headers, std::size_t size)
+    {
+        if (count && size <= bytes / sizeof(header_field))
+        {
+            auto& fields = buffers[count - 1];
+            fields.resize(size);
+            header_storage::take(headers, fields);
+            cold = std::min(cold, --count);
+        }
+        else
+        {
+            header_storage::resize(headers, size);
+        }
+    }
+
+    // The minimum spare count over a whole maintenance interval is the
+    // excess over peak demand. Drop only those buffers, even during bursts.
+    static bool trim(idle_cache& entry) noexcept
+    {
+        auto& pool = static_cast<idle_headers&>(entry);
+        auto remove = pool.cold;
+        while (remove != 0)
+        {
+            --remove;
+            std::vector<header_field>().swap(pool.buffers[--pool.count]);
+        }
+        pool.cold = pool.count;
+        return pool.count != 0;
+    }
+};
+
 } // namespace pace::http::detail

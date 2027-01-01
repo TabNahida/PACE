@@ -3384,6 +3384,70 @@ TEST_CASE("HTTP/2 combines Cookie fields and preserves never-indexed fields on b
     );
 }
 
+TEST_CASE("HTTP/2 refills alternating field sections without leaking fields across streams")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<pace::http::request> saved;
+            const auto handler = [&](const pace::http::request& incoming)
+            {
+                saved.push_back(incoming);
+                return pace::http::text("ok");
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                pace::http::make_handler(handler)
+                            );
+                        }
+                    );
+                    pace::http2::connection connection(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        "localhost"
+                    );
+                    for (int i = 0; i < 12; ++i)
+                    {
+                        pace::http::request next{.method = "GET", .target = "/v/" + std::to_string(i)};
+                        if (i % 3 != 0)
+                        {
+                            next.headers.push_back({"x-tag", std::string(40 + i, 'v')});
+                        }
+                        if (i % 3 == 2)
+                        {
+                            next.headers.push_back({"x-note", "extra"});
+                        }
+                        const auto reply = co_await connection.request(std::move(next));
+                        require(reply.status == 200, "alternating header request failed");
+                    }
+                    co_await connection.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+            REQUIRE(saved.size() == 12);
+            for (std::size_t i = 0; i < saved.size(); ++i)
+            {
+                const auto& incoming = saved[i];
+                CHECK(incoming.target == "/v/" + std::to_string(i));
+                CHECK(incoming.header("host") == "localhost");
+                CHECK(incoming.headers.contains("x-note") == (i % 3 == 2));
+                CHECK(incoming.headers.contains("x-tag") == (i % 3 != 0));
+                if (i % 3 != 0)
+                {
+                    CHECK(incoming.header("x-tag") == std::string(40 + i, 'v'));
+                }
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 streams event bodies larger than the buffered-body limit")
 {
     pace::run(

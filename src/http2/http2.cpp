@@ -1047,13 +1047,35 @@ struct session
     {
         static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
         auto& request = state.request();
+        // Exactly method, path and scheme have separate slots. Authority
+        // is the first ordinary field because pseudo-fields precede them.
+        http::header_field* next = nullptr;
+        if (fields.size() > 4)
+        {
+            http::detail::idle_headers::local().take(request.headers, fields.size() - 3);
+            next = request.headers.begin();
+        }
+        const auto append = [&](std::string_view name, std::string_view value)
+        {
+            if (next)
+            {
+                next->name = name;
+                next->value = value;
+                next->never_index = false;
+                ++next;
+            }
+            else
+            {
+                http::detail::header_storage::append(request.headers, name, value);
+            }
+        };
         for (const auto& field : fields)
         {
             const auto name = field.name;
             const auto value = field.value;
             if (!name.starts_with(':'))
             {
-                http::detail::header_storage::append(request.headers, name, value);
+                append(name, value);
                 continue;
             }
             switch (name[1])
@@ -1068,8 +1090,8 @@ struct session
                     state.authority_default_port = value == "https" ? 443 : value == "http" ? 80 : 0;
                     break;
                 case 'a':
-                    state.authority_index = request.headers.size();
-                    http::detail::header_storage::append(request.headers, "host", value);
+                    state.authority_index = 0;
+                    append("host", value);
                     break;
                 default:
                     throw std::logic_error("unexpected validated HTTP/2 pseudo-header");
@@ -1093,12 +1115,6 @@ struct session
         }
         state.header_bytes += list_size;
         state.header_fields += decoded.size();
-        if (server && !state.trailer_block && !state.connect_request && decoded.size() > 4)
-        {
-            // The validated method, scheme and path have their own slots.
-            // An authority, if present, becomes a regular Host field.
-            state.request().headers.reserve(decoded.size() - 3);
-        }
         if constexpr (std::same_as<Fields, std::span<indexed_field>>)
         {
             if (server && !state.trailer_block && !state.connect_request)
@@ -1106,6 +1122,12 @@ struct session
                 copy_request_views(state, decoded);
                 return;
             }
+        }
+        if (server && !state.trailer_block && !state.connect_request && decoded.size() > 4)
+        {
+            // The validated method, scheme and path have their own slots.
+            // An authority, if present, becomes a regular Host field.
+            state.request().headers.reserve(decoded.size() - 3);
         }
         for (auto& field : decoded)
         {
@@ -1362,6 +1384,10 @@ struct session
                 return;
             }
             discard_input(state);
+        }
+        else if (server && dispatch && state.request().headers.size() > 1)
+        {
+            http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
         }
         --application_streams;
     }

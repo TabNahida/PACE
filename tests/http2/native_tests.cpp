@@ -1,4 +1,5 @@
 #include "http/field_compression.hpp"
+#include "http/header_storage.hpp"
 #include "http/response_head_cache.hpp"
 #include "http2/frame.hpp"
 #include "http2/hpack.hpp"
@@ -152,6 +153,39 @@ struct basic_server
 using server = basic_server<>;
 using replaying_server = basic_server<true>;
 } // namespace
+
+TEST_CASE("multiplexed header slots age while live maps and saved copies stay independent")
+{
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    pace::http::detail::idle_headers pool;
+    constexpr auto profile = pace::resource_profile::balanced;
+    pace::http::header_map first{{"host", "example.test"}, {"x-token", std::string(90, 't')}};
+    const auto copy = first;
+    const auto* original = first.begin();
+    pool.put(first, profile);
+    CHECK(first.empty());
+    REQUIRE(pool.count == 1);
+    pace::http::header_map next;
+    pool.take(next, 2);
+    REQUIRE(next.begin() == original);
+    next[0] = {"host", "other.test"};
+    next[1] = {"other", "value"};
+    CHECK(copy.get("x-token") == std::string(90, 't'));
+    CHECK(copy.get("host") == "example.test");
+    pace::http::header_map spare{{"host", "a"}, {"x", "one"}};
+    pool.put(spare, profile);
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(pool.count == 0);
+    CHECK(next.get("host") == "other.test");
+    CHECK(next.get("other") == "value");
+    next[1].never_index = true;
+    pool.put(next, profile);
+    CHECK(pool.count == 0);
+    next[1] = {"big", std::string(4096, 'x')};
+    pool.put(next, profile);
+    CHECK(pool.count == 0);
+}
 
 TEST_CASE("shared response heads age independently across collisions and idle bursts")
 {
