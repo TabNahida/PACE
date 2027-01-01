@@ -23,7 +23,7 @@ template <class Packet>
 class sent_history
 {
     using entry = std::pair<const std::uint64_t, Packet>;
-    using records = std::list<entry, send_allocator<entry, 2048>>;
+    using records = std::list<entry, flight_allocator<entry>>;
     using position = records::iterator;
     using iterator = records::const_iterator;
     static constexpr std::size_t direct_slots = 8;

@@ -156,4 +156,10 @@ private:
         return pool;
     }
 };
+
+// A full flight can retire many sent packets and their STREAM frames
+// together. Let both pools reuse that burst with the same idle ceiling.
+// Nodes past the inline stack use the released storage itself as links.
+template <class T>
+using flight_allocator = send_allocator<T, 2048>;
 } // namespace pace::quic::detail

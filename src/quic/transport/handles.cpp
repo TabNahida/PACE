@@ -420,7 +420,7 @@ void connection_base::send_datagram(std::span<const std::byte> data)
         ++state_->datagram_counts.rejected_outgoing;
         throw std::system_error(std::make_error_code(std::errc::no_buffer_space));
     }
-    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    auto frame = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     frame->data.reserve(data.size() + 1);
     wire::datagram_frame{data}.write(frame->data);
     state_->enqueue_datagram(std::move(frame));

@@ -367,7 +367,7 @@ buffer packet_space::ack_frame(
 item connection_state::enqueue(kind level, buffer data)
 {
     // Control frames such as NEW_CONNECTION_ID can have an external owner.
-    auto content = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    auto content = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     content->data = std::move(data);
     content->order = frames_queued++;
     space(level).pending.push_back(content);
@@ -1633,7 +1633,7 @@ std::pair<item, std::size_t> connection_state::bundle(const packet_space& s, std
     }
     // Skipped slots are still retired in wire order. Size the ownership
     // list for the live frames only, including across abandoned streams.
-    auto combined = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    auto combined = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     combined->parts.reserve(ready);
     for (std::size_t i = 0; i < count; ++i)
     {

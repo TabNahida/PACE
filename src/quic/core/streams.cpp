@@ -1008,7 +1008,7 @@ item stream_backlog::take()
 
     // Materialize one independent recovery record per ready slot. The run
     // never aliases a transmitted record, even across loss and PTO.
-    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    auto frame = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     frame->stream = next->stream;
     frame->bytes = next->bytes;
     frame->offset = next->offset;
@@ -1038,7 +1038,7 @@ void stream_backlog::consume_prefix(std::size_t length)
     {
         // Every shifted start lies between two original starts with the
         // same varint width. Only the last slice can cross a boundary.
-        auto body = std::allocate_shared<transmission>(send_allocator<transmission>{});
+        auto body = std::allocate_shared<transmission>(flight_allocator<transmission>{});
         body->stream = next->stream;
         body->bytes = stride;
         body->offset = next->offset + length;
@@ -1075,7 +1075,7 @@ item stream_backlog::take_aligned(std::size_t room)
         {
             return take();
         }
-        auto prefix = std::allocate_shared<transmission>(send_allocator<transmission>{});
+        auto prefix = std::allocate_shared<transmission>(flight_allocator<transmission>{});
         prefix->stream = first.stream;
         prefix->bytes = capacity;
         prefix->offset = first.offset;
@@ -1181,7 +1181,7 @@ void connection_state::send_stream(
     }
     // STREAM frames need no owner outside the queue. Publish the complete
     // frame, including its backing, before a deferred flush can see it.
-    auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
+    auto frame = std::allocate_shared<transmission>(flight_allocator<transmission>{});
     frame->stream = stream->observe();
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;

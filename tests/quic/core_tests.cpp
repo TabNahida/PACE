@@ -2559,7 +2559,7 @@ TEST_CASE("QUIC bursts recycle send nodes above the inline stack and trim them w
     };
 
     pace::detail::cache_maintenance worker{0ms};
-    core::send_allocator<record, 2048> cache;
+    core::flight_allocator<record> cache;
     auto payload = std::make_shared<unsigned>(37);
     auto* pinned = std::construct_at(cache.allocate(1), payload);
     const auto burst = [&](unsigned count)

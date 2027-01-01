@@ -106,7 +106,9 @@ keeps its own pool per connection. Clients and low-memory servers keep all four 
 Only storage from destroyed nodes is reused. The pools grow on demand.
 
 HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
-count observed over the interval. Native QUIC sends draw from four 64 KiB blocks per worker, up to
+count observed over the interval. The QUIC packet history and frame pools each retain at most 2,048
+vacant nodes per worker. Both grow on demand and release payloads before reusing the storage.
+Native QUIC sends draw from four 64 KiB blocks per worker, up to
 two per port. Deep queues of full-sized packets can draw on the shared burst reserve above. Blocks
 are allocated on demand and remain live while any packet references them. In profiles with a burst
 reserve, a sustained run of full-sized STREAM packets can share a temporary 64 KiB block when the
