@@ -53,7 +53,8 @@ struct header_storage
         }
     }
 
-    static bool recycle(
+    // Return the storage charged against the budget, or zero on rejection.
+    static std::size_t recycle(
         header_map& fields,
         std::vector<header_field>& buffer,
         std::size_t budget = std::size_t{24} * 1024
@@ -71,14 +72,14 @@ struct header_storage
                 if (field.never_index || field.name.capacity() > remaining
                     || field.value.capacity() > remaining - field.name.capacity())
                 {
-                    return false;
+                    return 0;
                 }
                 remaining -= field.name.capacity() + field.value.capacity();
             }
             buffer.swap(*entries);
-            return true;
+            return budget - remaining;
         }
-        return false;
+        return 0;
     }
 };
 
@@ -130,13 +131,17 @@ struct idle_file_headers final : pace::detail::idle_cache
 
 // The minimum spare count over a whole maintenance interval is the
 // excess over peak demand. Drop only those buffers, even during bursts.
-template <class Storage, std::size_t extent>
+template <class Storage, std::size_t extent, std::size_t budget = 0>
 struct idle_slots : pace::detail::idle_cache
 {
     static constexpr std::size_t slots = extent;
     std::array<Storage, slots> buffers;
     std::size_t count{};
     std::size_t cold{};
+    // A prefix sum keeps the charge for a pop constant-time. Omit the
+    // accounting when the per-slot limit alone bounds retained storage.
+    static constexpr auto capacity_bytes = budget;
+    std::array<std::size_t, budget ? slots + 1 : 0> charged{};
 
     idle_slots() noexcept
         : idle_cache(trim)
@@ -148,8 +153,12 @@ struct idle_slots : pace::detail::idle_cache
         return count >= (profile == resource_profile::low_memory ? 8U : slots);
     }
 
-    void stored() noexcept
+    void stored(std::size_t bytes = 0) noexcept
     {
+        if constexpr (budget != 0)
+        {
+            charged[count + 1] = charged[count] + bytes;
+        }
         ++count;
         watch();
     }
@@ -162,11 +171,27 @@ struct idle_slots : pace::detail::idle_cache
     static bool trim(idle_cache& entry) noexcept
     {
         auto& pool = static_cast<idle_slots&>(entry);
-        auto remove = pool.cold;
-        while (remove != 0)
+        // The untouched entries are at the bottom of this LIFO stack.
+        // Keep the buffers that fitted this worker's most recent requests.
+        if (const auto remove = pool.cold)
         {
-            --remove;
-            Storage{}.swap(pool.buffers[--pool.count]);
+            for (std::size_t i = 0; i < remove; ++i)
+            {
+                Storage{}.swap(pool.buffers[i]);
+            }
+            pool.count -= remove;
+            for (std::size_t i = 0; i < pool.count; ++i)
+            {
+                pool.buffers[i].swap(pool.buffers[i + remove]);
+            }
+            if constexpr (budget != 0)
+            {
+                const auto retired = pool.charged[remove];
+                for (std::size_t i = 1; i <= pool.count; ++i)
+                {
+                    pool.charged[i] = pool.charged[i + remove] - retired;
+                }
+            }
         }
         pool.cold = pool.count;
         return pool.count != 0;
@@ -175,7 +200,7 @@ struct idle_slots : pace::detail::idle_cache
 
 // Borrowed HPACK fields still become owned strings. Refill a small worker
 // stack of vectors from retired streams. Each live request owns its array.
-struct idle_headers final : idle_slots<std::vector<header_field>, 64>
+struct idle_headers final : idle_slots<std::vector<header_field>, 128, std::size_t{128} * 1024>
 {
     static constexpr std::size_t bytes = 2048;
 
@@ -187,13 +212,20 @@ struct idle_headers final : idle_slots<std::vector<header_field>, 64>
 
     void put(header_map& headers, resource_profile profile) noexcept
     {
-        if (!full(profile) && header_storage::recycle(headers, buffers[count], bytes))
+        if (full(profile))
+        {
+            return;
+        }
+        // Fit wider stream batches without increasing the original worker
+        // budget of 64 arrays at 2 KiB each.
+        const auto available = std::min(bytes, capacity_bytes - charged[count]);
+        if (const auto used = header_storage::recycle(headers, buffers[count], available))
         {
             if constexpr (!cache_request_fields)
             {
                 header_storage::clear_fields(buffers[count]);
             }
-            stored();
+            stored(used);
         }
     }
 

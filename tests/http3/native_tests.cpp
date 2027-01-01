@@ -2161,6 +2161,66 @@ TEST_CASE("HTTP/3 checks individual request pseudo-field grammars even when path
     CHECK(options.pseudo[3] == "*");
 }
 
+TEST_CASE("multiplexed header reuse keeps the recently used arrays within the worker byte budget")
+{
+    using pace::http::header_map;
+    using pace::http::detail::idle_headers;
+    constexpr auto profile = pace::resource_profile::balanced;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    idle_headers pool;
+    for (std::size_t i = 0; i < idle_headers::slots; ++i)
+    {
+        header_map fields{{"host", "example.test"}, {"x-tag", "short"}};
+        pool.put(fields, profile);
+    }
+    REQUIRE(pool.count == idle_headers::slots);
+    REQUIRE(pool.count >= 100);
+    CHECK(worker.poll_timeout(-1) == 0);
+    // Leave only the bottom array cold. Exercise overlapping compaction
+    // and the prefix sums used to charge variable-size fields.
+    const auto first = pool.charged[1];
+    std::vector<header_map> active(pool.count - 1);
+    for (auto& fields : active)
+    {
+        pool.take(fields, 2);
+    }
+    REQUIRE(pool.count == 1);
+    active.back()[1].value = std::string(128, 'a');
+    const auto* last = active.back().begin();
+    for (auto& fields : active)
+    {
+        pool.put(fields, profile);
+    }
+    REQUIRE(pool.count == idle_headers::slots);
+    const auto before = pool.charged[pool.count];
+    CHECK(worker.poll_timeout(-1) == 0);
+    REQUIRE(pool.count == active.size());
+    CHECK(pool.charged[pool.count] == before - first);
+    header_map live;
+    pool.take(live, 2);
+    CHECK(live.begin() == last);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(pool.count == 0);
+    CHECK(live[1].value.capacity() >= 128);
+
+    for (std::size_t i = 0; i < idle_headers::slots; ++i)
+    {
+        header_map large{{"host", "example.test"}, {"x-tag", std::string(1300, 'b')}};
+        pool.put(large, profile);
+        if (!large.empty())
+        {
+            CHECK(large[1].value.size() == 1300);
+            break;
+        }
+    }
+    REQUIRE(pool.count > 0);
+    CHECK(pool.count < idle_headers::slots);
+    CHECK(pool.charged[pool.count] <= std::size_t{128} * 1024);
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(live[1].value.capacity() >= 128);
+}
+
 TEST_CASE("HTTP/3 reuses empty path storage after validating each new target")
 {
     using targets = pace::http::detail::idle_targets;
