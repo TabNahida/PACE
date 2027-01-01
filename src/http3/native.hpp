@@ -178,6 +178,7 @@ inline constexpr std::size_t data_chunk_size = 16384;
 // Leave 1 KiB per pair for packet and frame headers, ACKs and the response head.
 inline constexpr std::size_t large_data_chunk_size = 2 * data_chunk_size - 512;
 inline constexpr std::size_t fair_interval = std::size_t{64} * 1024;
+inline constexpr std::size_t solo_data_size = 4 * fair_interval;
 
 inline bool reserved_frame(std::uint64_t type)
 {
@@ -1330,7 +1331,8 @@ public:
                         // queue checks and partial-write cursor unchanged.
                         if (item.backing && item.fin && !item.large_frames && !item.notify && item.body.size() > limit)
                         {
-                            length = std::min(item.body.size(), detail::fair_interval);
+                            const bool alone = queued() == 1 && !selected->input.priority.incremental;
+                            length = std::min(item.body.size(), alone ? detail::solo_data_size : detail::fair_interval);
                             item.continuations = static_cast<std::uint8_t>((length - 1) / detail::data_chunk_size);
                         }
                         std::string prefix;
@@ -1378,12 +1380,21 @@ public:
         }
         const auto& item = stream->output;
         const auto served = sent_body_bytes - fair_at;
-        const auto turn = detail::fair_interval - (served < detail::fair_interval ? served : 0);
+        const auto spent = served < detail::fair_interval ? served : 0;
+        // Cross a turn only if it starts on a whole slice and there
+        // is no competing output. Recheck after every short write.
+        const bool solo = !spent && first == slice && queued() == 1;
+        const auto turn = solo ? detail::solo_data_size : detail::fair_interval - spent;
         if (slots < 2 || !item.continuations || turn <= first || room <= offer.chunks[0].size() + first)
         {
             return 0;
         }
-        const auto extra = std::min({slots - 1, (turn - first) / slice, std::size_t{item.continuations}});
+        // A short final slice can fit even when a full slice would cross the turn.
+        auto extra = std::min(slots - 1, std::size_t{item.continuations});
+        if (item.body.size() > turn)
+        {
+            extra = std::min(extra, (turn - first) / slice);
+        }
         room -= offer.chunks[0].size();
         auto count = std::min(first + extra * slice, item.body.size());
         if (room < count)
@@ -1438,7 +1449,13 @@ public:
         if (body)
         {
             item.last_service = ++clock;
-            if (sent_body_bytes - fair_at >= detail::fair_interval)
+            if (body > detail::fair_interval)
+            {
+                // Extra full turns were only joined from an aligned boundary
+                // with no competing stream. A short write may stop in any turn.
+                fair_at = sent_body_bytes + (body - 1) / detail::fair_interval * detail::fair_interval;
+            }
+            else if (sent_body_bytes - fair_at >= detail::fair_interval)
             {
                 fair_at = sent_body_bytes;
             }

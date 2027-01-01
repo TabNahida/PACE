@@ -1226,6 +1226,115 @@ TEST_CASE("HTTP/3 combines immutable DATA writes only within credit, service and
     }
 }
 
+TEST_CASE("HTTP/3 joins a short final slice that ends at a fairness boundary")
+{
+    constexpr auto slice = detail::data_chunk_size;
+    constexpr auto turn = detail::fair_interval;
+    events calls;
+    calls.file = std::make_shared<const std::string>(turn - slice - 33, 's');
+    calls.body = *calls.file;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    for (const auto id : {0, 4, 8})
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    }
+
+    auto write = conn.write();
+    REQUIRE(write.id == 0);
+    REQUIRE(conn.extend_body(write, turn, 4) == 2);
+    REQUIRE(write.fin);
+    conn.advance(0, write.chunks[0].size() + write.chunks[1].size());
+    conn.close(0, no_error);
+
+    calls.file = std::make_shared<const std::string>(slice + 33, 'a');
+    calls.body = *calls.file;
+    write = conn.write();
+    REQUIRE(write.id == 4);
+    const auto room = write.chunks[0].size() + slice + 33;
+    CHECK(conn.extend_body(write, room - 1, 2) == 0);
+    CHECK_FALSE(write.fin);
+    REQUIRE(conn.extend_body(write, room, 2) == 1);
+    REQUIRE(write.fin);
+    CHECK(write.chunks[1].size() == slice + 33);
+    conn.advance(4, room);
+    conn.close(4, no_error);
+    CHECK(conn.write().id == 8);
+}
+
+TEST_CASE("HTTP/3 joins solo immutable slices without moving a waiting stream's fairness turn")
+{
+    constexpr auto slice = detail::data_chunk_size;
+    constexpr auto turn = detail::fair_interval;
+    events calls;
+    calls.file = std::make_shared<const std::string>(4 * turn + 39, 's');
+    calls.body = *calls.file;
+    engine<events> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    (void)drain(conn, 3);
+    const auto request = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    const auto submit = [&](stream_id id)
+    {
+        (void)conn.read(id, request, true);
+        conn.submit(id, {{":status", "200"}}, true);
+    };
+    submit(0);
+    auto write = conn.write();
+    const auto prefix = write.chunks[0].size();
+    REQUIRE(write.chunks[1].size() == slice);
+    CHECK(conn.extend_body(write, prefix + 4 * turn, 1) == 0);
+    REQUIRE(conn.extend_body(write, prefix + 4 * turn, 16) == 15);
+    CHECK(write.chunks[1].size() == 4 * turn);
+    CHECK_FALSE(write.fin);
+
+    SUBCASE("a short write ends just beyond the second turn")
+    {
+        conn.advance(0, prefix + 2 * turn + 19);
+        submit(4);
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        REQUIRE(write.chunks[0].empty());
+        CHECK(write.chunks[1].data() == calls.file->data() + 2 * turn + 19);
+        REQUIRE(conn.extend_body(write, 4 * turn, 16) == 3);
+        REQUIRE(write.chunks[1].size() == turn - 19);
+        conn.advance(0, turn - 19);
+        CHECK(conn.write().id == 4);
+    }
+    SUBCASE("a hard limit ends exactly at a turn")
+    {
+        write = conn.write();
+        REQUIRE(conn.extend_body(write, prefix + 2 * turn, 16, true) == 7);
+        REQUIRE(write.chunks[1].size() == 2 * turn);
+        conn.advance(0, prefix + 2 * turn);
+        submit(4);
+        CHECK(conn.write().id == 4);
+    }
+    SUBCASE("the body can continue under incremental priority")
+    {
+        conn.advance(0, prefix + turn + slice);
+        submit(4);
+        std::string updates = hex("000400");
+        for (const auto id : {0, 4})
+        {
+            std::string update;
+            write_varint(update, id);
+            update.append("u=3, i");
+            append_frame(updates, 0xf0700, update);
+        }
+        (void)conn.read(2, updates, false);
+        write = conn.write();
+        REQUIRE(write.id == 4);
+        CHECK(conn.extend_body(write, 4 * turn, 16) == 0);
+        conn.advance(4, write.chunks[0].size() + slice);
+        write = conn.write();
+        CHECK(write.id == 0);
+        CHECK(conn.extend_body(write, 4 * turn, 16) == 0);
+    }
+}
+
 TEST_CASE("HTTP/3 larger buffered DATA frames preserve partial writes and the next fairness turn")
 {
     events calls;
