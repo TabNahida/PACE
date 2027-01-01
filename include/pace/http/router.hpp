@@ -197,7 +197,8 @@ struct handler_access
         const handler& handle,
         request& incoming,
         std::optional<response>& immediate,
-        handler_base::route_hint* hint = nullptr
+        handler_base::route_hint* hint = nullptr,
+        bool pin_held = false
     )
     {
         const auto* impl = get(handle);
@@ -207,7 +208,9 @@ struct handler_access
         }
         if (incoming.route_snapshot)
         {
-            return impl;
+            // Never install a request-local selection in the connection's
+            // immutable route hint. Only a caller holding the pin may follow it.
+            return pin_held ? impl->resolve_buffered(incoming, immediate, nullptr) : impl;
         }
         if (hint && hint->router == impl && (!hint->exact || hint->exact->matches(incoming)))
         {
@@ -1360,12 +1363,24 @@ public:
         route_hint* hint
     ) const override
     {
-        if (!routes_.dynamic_ && !routes_.hosts_)
+        // A live mount might have pinned an inner table, not this router.
+        return incoming.route_snapshot ? this : resolve_table(this, routes_, incoming, immediate, hint);
+    }
+
+    static const handler_base* resolve_table(
+        const handler_base* owner,
+        const router& routes,
+        request& incoming,
+        std::optional<response>& immediate,
+        route_hint* hint
+    )
+    {
+        if (!routes.dynamic_ && !routes.hosts_)
         {
             std::span<const router::route_entry> methods;
             route_key key;
             auto* exact = hint && hint->exact ? &key : nullptr;
-            if (const auto* selected = routes_.select(incoming, incoming.path(), &methods, &incoming, exact))
+            if (const auto* selected = routes.select(incoming, incoming.path(), &methods, &incoming, exact))
             {
                 // Only remember a direct, synchronous callback of this
                 // immutable table. Wrappers still run for every request.
@@ -1379,7 +1394,7 @@ public:
                         {
                             *hint->exact = key;
                         }
-                        hint->router = this;
+                        hint->router = owner;
                         hint->direct = leaf;
                         return leaf;
                     }
@@ -1387,14 +1402,14 @@ public:
                 return handler_access::resolve(*selected, incoming, immediate);
             }
             // A miss (including a regex miss) should not repeat selection or start a child task.
-            const auto status = routes_.fallback_status(methods, incoming.method);
-            if (!routes_.error_handler(status))
+            const auto status = routes.fallback_status(methods, incoming.method);
+            if (!routes.error_handler(status))
             {
-                immediate = routes_.default_response(status, methods);
+                immediate = routes.default_response(status, methods);
                 return nullptr;
             }
         }
-        return this;
+        return owner;
     }
 
     [[nodiscard]] const streaming_function* stream_for(const request& incoming) const override

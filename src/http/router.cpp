@@ -465,6 +465,20 @@ struct router::dynamic_state final : detail::handler_base
         return *incoming.route_snapshot;
     }
 
+    const handler_base* resolve_buffered(
+        request& incoming,
+        std::optional<response>& immediate,
+        route_hint*
+    ) const override
+    {
+        const auto* selected = incoming.route_snapshot.get();
+        if (!selected || selected->outer || selected->owner != key || incoming.matched_path)
+        {
+            return this;
+        }
+        return detail::routing_handler::resolve_table(this, selected->table, incoming, immediate, nullptr);
+    }
+
     task<response> call(request& incoming, bool borrowed) const override
     {
         if (borrowed)

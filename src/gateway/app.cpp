@@ -285,7 +285,7 @@ public:
         {
             // Check authority and certificate coverage before consulting the selected router's key.
             auto* keyed = hint && hint->exact ? hint : nullptr;
-            return detail::handler_access::resolve(table_->handlers[site], incoming, immediate, keyed);
+            return detail::handler_access::resolve(table_->handlers[site], incoming, immediate, keyed, true);
         }
         return this;
     }

@@ -1645,6 +1645,105 @@ TEST_CASE("multiplexed dispatch avoids child state for synchronous replies and k
     );
 }
 
+TEST_CASE("multiplexed dispatch keeps live callbacks pinned across publication and request moves")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            namespace h = pace::http;
+            h::router live({.dynamic = true});
+            std::optional<h::request> saved;
+            pace::cancellation_source parent;
+            auto owner = std::make_shared<h::http_dispatch>(io, h::make_handler(live), parent.token());
+            const h::close_http_dispatch close{*owner};
+            const auto select = [&](std::string target)
+            {
+                h::request req{.method = "GET", .target = std::move(target)};
+                require(!owner->select(req, 0, 4096) && req.route_snapshot, "missing live selection");
+                return req;
+            };
+            auto state = std::make_shared<unsigned>(41);
+            const std::weak_ptr<unsigned> previous(state);
+            live.get(
+                "/item",
+                [&, keep = std::move(state)](h::request req)
+                {
+                    saved = std::move(req);
+                    h::router fresh;
+                    fresh.get("/item", [](const h::request&) { return h::text("third"); });
+                    live.publish(std::move(fresh));
+                    // Refresh the worker while the first callback is still using the old table.
+                    (void)select("/item");
+                    require(!previous.expired() && *keep == 41, "released the callback while it was running");
+                    return h::text("first");
+                }
+            );
+            auto first = select("/item?first");
+            h::router next;
+            next.get("/item", [](const h::request&) { return h::text("second"); });
+            live.publish(std::move(next));
+            auto second = select("/item?second");
+            h::detail::handler_base::route_key key;
+            h::detail::handler_base::route_hint hint{.exact = &key};
+            std::string order;
+            const auto submit = [&](std::int64_t id, h::request req)
+            {
+                owner->start(
+                    id,
+                    std::move(req),
+                    {},
+                    0,
+                    true,
+                    [&](const h::response& reply, std::size_t)
+                    {
+                        order += reply.body;
+                        return true;
+                    },
+                    nullptr,
+                    &hint
+                );
+            };
+            submit(1, std::move(first));
+            require(saved && saved->target == "/item?first" && !saved->route_snapshot, "saved a live pin");
+            require(previous.expired(), "retained a retired callback");
+            submit(3, std::move(second));
+            submit(5, select("/item"));
+            require(order == "firstsecondthird" && !hint.direct && owner->children.empty(), "wrong live callback");
+
+            live.get(
+                "/fail",
+                [](h::request req) -> h::response
+                {
+                    req.target.clear();
+                    throw std::runtime_error("handler failure");
+                }
+            );
+            owner->on_error = [](const h::handler_failure& error) -> std::optional<h::response>
+            { return h::text(std::string(error.target), 503); };
+            submit(7, select("/fail?q"));
+            require(
+                order == "firstsecondthird/fail?q" && owner->completed.empty(),
+                "lost the original target of a throwing callback"
+            );
+
+            live.get(
+                "/async",
+                [&](const h::request& req) -> pace::task<h::response>
+                {
+                    co_await io.yield();
+                    require(!req.route_snapshot, "application received a live pin");
+                    co_return h::text(req.target);
+                }
+            );
+            submit(9, select("/async"));
+            live.publish(h::router{});
+            (void)select("/absent");
+            co_await owner->wait_completion();
+            require(owner->completed.front().response.body == "/async" && !owner->active, "lost asynchronous pin");
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 batch exchange and single GET round trip")
 {
     using profile = pace::resource_profile;

@@ -408,7 +408,8 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
     )
     {
         const detail::handler_base* selected = nullptr;
-        if (start_inline && !stream && open && request.method != "CONNECT" && !request.route_snapshot)
+        if (start_inline && !stream && open && request.method != "CONNECT"
+            && (!request.route_snapshot || (!reports && !routed)))
         {
             // A synchronous handler cannot suspend or race a stream reset on this
             // owner. Keep the parent's cancellation checks, but no child task or
@@ -419,15 +420,26 @@ struct http_dispatch : std::enable_shared_from_this<http_dispatch>
             {
                 parent.throw_if_cancelled();
                 std::optional<response> immediate;
-                selected = detail::handler_access::resolve(routed ? *routed : handle, request, immediate, hint);
+                selected = detail::handler_access::resolve(routed ? *routed : handle, request, immediate, hint, true);
                 if (immediate)
                 {
+                    const detail::dynamic_selection pin(request);
                     finished.emplace(id, buffered_body, std::move(*immediate));
                 }
                 else if (selected && selected->call_sync)
                 {
                     context.remember(on_error, request);
-                    finished.emplace(id, buffered_body, *selected, request);
+                    if (request.route_snapshot)
+                    {
+                        // A reentrant callback may publish another table. Keep
+                        // the old one alive but out of a saved or moved request.
+                        const detail::dynamic_selection pin(request);
+                        finished.emplace(id, buffered_body, *selected, request);
+                    }
+                    else
+                    {
+                        finished.emplace(id, buffered_body, *selected, request);
+                    }
                     parent.throw_if_cancelled();
                 }
             }
