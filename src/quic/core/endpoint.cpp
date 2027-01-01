@@ -870,17 +870,21 @@ bool endpoint::enqueue_packet(
     {
         return false;
     }
-    if (output.transformed && !host->encode(output, data))
+    if (output.transformed)
     {
-        if (filtered)
+        if (!host->encode(output, data))
         {
-            *filtered = true;
+            if (filtered)
+            {
+                *filtered = true;
+            }
+            return false;
         }
-        return false;
-    }
-    if (!open || (!reserved && !output.has_room(size)))
-    {
-        return false;
+        // A packet transform can close the endpoint or enqueue other datagrams.
+        if (!open || (!reserved && !output.has_room(size)))
+        {
+            return false;
+        }
     }
     const auto extra = local_port::extra_slots(size);
     output.packets.emplace_back(
@@ -897,7 +901,12 @@ bool endpoint::enqueue_packet(
     );
     output.jumbo_slots += extra;
     ++output.queued;
-    host->transmit(output);
+    // An active writer drains the queue, including packets appended while
+    // its previous submission is suspended. Wake only an idle port.
+    if (!output.writing)
+    {
+        host->transmit(output);
+    }
     return true;
 }
 

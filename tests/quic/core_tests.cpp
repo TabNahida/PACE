@@ -400,6 +400,32 @@ TEST_CASE("QUIC DATAGRAM statistics distinguish an asynchronous send from a reje
     }
 }
 
+TEST_CASE("QUIC asks for one writer per busy period and wakes the drained port again")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto& sender = *test.client;
+    auto& port = *test.client_node->port;
+    const auto before = test.client_node->transmit_calls;
+    REQUIRE_FALSE(port.writing);
+    for (const auto* data : {"one", "two", "three"})
+    {
+        queue_datagram(sender, data);
+        sender.flush<false>();
+        REQUIRE(port.writing);
+        CHECK(test.client_node->transmit_calls == before + 1);
+    }
+    CHECK(port.packets.size() == 3);
+    REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "three"); }, 1s));
+    REQUIRE_FALSE(port.writing);
+    const auto after = test.client_node->transmit_calls;
+    queue_datagram(sender, "next");
+    sender.flush<false>();
+    CHECK(test.client_node->transmit_calls == after + 1);
+    REQUIRE(test.net.run_until([&] { return received_datagram(*test.server, "next"); }, 1s));
+}
+
 TEST_CASE("QUIC batch completion counts only DATAGRAMs in the accepted prefix")
 {
     pair test;

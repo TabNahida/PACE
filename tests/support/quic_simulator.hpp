@@ -166,6 +166,7 @@ public:
 
     // Progress reports the core gave the application.
     std::size_t notifications{};
+    std::size_t transmit_calls{};
 
     // The writer of `port`'s queue.
     writer& writer_of(const core::port_ref& port)
@@ -611,6 +612,7 @@ inline void quic_node::arm(core::connection_state& c, stamp deadline)
 
 inline void quic_node::transmit(core::local_port& socket)
 {
+    ++transmit_calls;
     if (!std::exchange(socket.writing, true))
     {
         network_.transmitting_.emplace_back(this, socket.shared_from_this());
