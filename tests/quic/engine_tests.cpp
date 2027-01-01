@@ -1311,6 +1311,52 @@ TEST_CASE("BBRv1 ages the bandwidth filter only on rounds with useful delivery s
     CHECK(bbr.congestion_window() == 51600);
 }
 
+TEST_CASE("BBRv1 expires tied peaks and retains a mid-round maximum across wraparound")
+{
+    using namespace std::chrono_literals;
+    quic::cc::bbr_v1 bbr;
+    quic::cc::sample e{};
+    e.rtt = e.latest_rtt = 100ms;
+    e.bytes = 100;
+    const auto ack = [&](std::uint64_t rate, bool new_round = true, bool limited = false)
+    {
+        if (new_round)
+        {
+            e.delivered_at_send = e.delivered;
+            e.sent = e.now;
+            e.now += e.rtt;
+        }
+        e.application_limited = limited;
+        e.delivery_rate = rate;
+        e.delivered += e.bytes;
+        bbr.on_ack(e);
+        return bbr.pacing_rate();
+    };
+
+    const auto low = ack(200000);
+    const auto high = ack(600000);
+    CHECK(high > low);
+    CHECK(ack(200000) == high);
+    CHECK(ack(600000, false, true) == high);
+    CHECK(ack(200000, false) == high);
+    for (unsigned i = 0; i < 9; ++i)
+    {
+        CHECK(ack(200000) == high);
+    }
+    // One tied peak remains. A sparse ACK cannot age it out.
+    CHECK(ack(10000, true, true) == high);
+    CHECK(ack(200000, false) == low);
+    const auto mid = ack(400000, false);
+    CHECK(mid > low);
+    CHECK(mid < high);
+    for (unsigned i = 0; i < 9; ++i)
+    {
+        CHECK(ack(200000) == mid);
+    }
+    CHECK(ack(200000) == low);
+    CHECK(bbr.state_name(e.now) == "startup");
+}
+
 TEST_CASE("BBRv1 keeps a persistent-congestion collapse through probe_rtt")
 {
     using namespace std::chrono_literals;

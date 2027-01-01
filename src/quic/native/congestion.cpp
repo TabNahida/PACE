@@ -196,7 +196,7 @@ double bbr_v1::gain() const
 
 std::uint64_t bbr_v1::pacing_rate() const
 {
-    auto rate = *std::max_element(bandwidth_.begin(), bandwidth_.end());
+    auto rate = bandwidth_[peak_round_];
     if (mode_ == mode::startup)
     {
         // Sparse control traffic must not pace the next flight below the initial
@@ -245,7 +245,7 @@ void bbr_v1::on_ack(const sample& e)
         next_round_ = e.delivered;
         bandwidth_round_pending_ = true;
     }
-    const auto previous = *std::max_element(bandwidth_.begin(), bandwidth_.end());
+    const auto previous = bandwidth_[peak_round_];
     if (!e.application_limited || e.delivery_rate >= previous)
     {
         // A lower application-limited sample says nothing about path capacity.
@@ -253,13 +253,27 @@ void bbr_v1::on_ack(const sample& e)
         if (bandwidth_round_pending_)
         {
             round_ = (round_ + 1) % bandwidth_.size();
-            bandwidth_[round_] = 0;
+            bandwidth_[round_] = e.delivery_rate;
             bandwidth_round_pending_ = false;
+            // Only overwriting the winning round with a lower sample
+            // can invalidate the maximum. Later ACKs can only raise it.
+            if (round_ == peak_round_ && e.delivery_rate < previous)
+            {
+                const auto peak = std::max_element(bandwidth_.begin(), bandwidth_.end()) - bandwidth_.begin();
+                peak_round_ = static_cast<std::uint8_t>(peak);
+            }
         }
-        auto& peak = bandwidth_[round_];
-        peak = std::max(peak, e.delivery_rate);
+        else
+        {
+            auto& current = bandwidth_[round_];
+            current = std::max(current, e.delivery_rate);
+        }
+        if (e.delivery_rate >= previous)
+        {
+            peak_round_ = static_cast<std::uint8_t>(round_);
+        }
     }
-    const auto rate = *std::max_element(bandwidth_.begin(), bandwidth_.end());
+    const auto rate = bandwidth_[peak_round_];
     const bool expired = min_stamp_ != clock::time_point{} && e.now - min_stamp_ > std::chrono::seconds(10);
     if (expired || min_stamp_ == clock::time_point{} || e.latest_rtt <= min_rtt_)
     {

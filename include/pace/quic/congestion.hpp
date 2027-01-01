@@ -169,6 +169,7 @@ private:
         probe_rtt
     };
     mode mode_ = mode::startup;
+    std::uint8_t peak_round_{};
     std::array<std::uint64_t, 10> bandwidth_{};
     std::size_t round_{}, cycle_{};
     std::uint64_t next_round_{}, full_bandwidth_{}, window_ = 12000, prior_window_{}, recovery_window_{};
