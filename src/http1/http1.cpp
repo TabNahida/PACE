@@ -5029,10 +5029,10 @@ struct server_session
                         throw parse_failure{501};
                     }
                     const auto body_limit = admitted_body_limit.value_or(bounds.max_body_bytes);
-                    const bool buffered =
-                        incoming.frame.chunked
-                            ? consume_buffered_chunks(input, bounds, body_limit, message.body)
-                            : consume_buffered_body(input, incoming.frame.length.value_or(0), body_limit, message.body);
+                    const auto length = incoming.frame.length.value_or(0);
+                    const bool buffered = incoming.frame.chunked
+                                              ? consume_buffered_chunks(input, bounds, body_limit, message.body)
+                                              : consume_buffered_body(input, length, body_limit, message.body);
                     if (!buffered && !std::is_same_v<Transport, tcp::stream> && !incoming.frame.chunked
                         && !input.borrowed.empty())
                     {
@@ -5044,7 +5044,7 @@ struct server_session
                             stream,
                             {std::exchange(input.borrowed, {}), 0, false},
                             pending,
-                            *incoming.frame.length,
+                            length,
                             message.body
                         );
                     }
@@ -5145,7 +5145,6 @@ struct server_session
                         input.compact();
                         reply = co_await handle(std::move(incoming.message));
                     }
-                    keep_alive = keep_alive && !reply->close && !(drain && drain->requested());
                 }
                 catch (const std::system_error& error)
                 {
@@ -5186,7 +5185,12 @@ struct server_session
                     keep_alive = false;
                 }
             }
+            if (!reply) [[unlikely]]
+            {
+                throw std::logic_error("HTTP/1 dispatch completed without a response");
+            }
             auto& outgoing = *reply;
+            keep_alive = keep_alive && !outgoing.close && !(drain && drain->requested());
             if constexpr (std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>)
             {
                 if (batchable && keep_alive && !http10 && !reports && !options.admit && !options.on_error)
