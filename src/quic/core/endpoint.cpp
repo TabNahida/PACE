@@ -599,7 +599,7 @@ bool endpoint::live(
         }
         // A 1-RTT ACK sealed before the writer stalled, once the handshake is confirmed: handshake flights keep
         // their packets. An ACK still unsealed takes its ACK Delay now.
-        const bool unsealed = quic.restamp.has_value();
+        const bool unsealed = quic.needs_stamp;
         const bool stale = quic.ack_path && !unsealed && quic.level == kind::application && c->confirmed
                            && quic.stalls != c->recovery_for(id).stalls;
         if (stale || (unsealed && !c->stamp_ack(packet)))

@@ -3457,9 +3457,13 @@ TEST_CASE("QUIC keeps the ACK delay timestamp only until first submission")
         FAIL("missing queued ACK metadata");
         return;
     }
-    CHECK_FALSE(first.quic->restamp.has_value());
-    CHECK(deferred.quic->restamp.has_value());
+    CHECK_FALSE(first.quic->needs_stamp);
+    CHECK_FALSE(first.route->delay);
+    CHECK(deferred.quic->needs_stamp);
+    REQUIRE(deferred.route->delay);
+    CHECK(first.route != deferred.route);
     REQUIRE(test.owner->live(deferred, port));
+    CHECK_FALSE(deferred.quic->needs_stamp);
     const auto sealed = deferred.data;
     REQUIRE(test.owner->live(deferred, port));
     CHECK(deferred.data == sealed);

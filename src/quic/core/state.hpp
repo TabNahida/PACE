@@ -980,8 +980,7 @@ struct queued_packet
     bool paced{}, candidate{}, congestion_limited{};
     // A path validation packet that answers a PATH_CHALLENGE: the only packet a retired port still sends.
     bool response{}, datagram{};
-    // Present only while a delayed ACK is waiting for its first seal.
-    std::optional<ack_stamp> restamp{};
+    bool needs_stamp{}; // Delayed ACK, not yet sealed by the writer.
 };
 
 enum class output_result
@@ -1024,6 +1023,9 @@ struct packet_route
 
     std::shared_ptr<send_slab> slab;
     std::shared_ptr<crypto::header_protection> header_key;
+    // A delayed ACK always gets a private snapshot. Other packets do not
+    // have to carry its timestamp and offsets through the writer queue.
+    std::optional<ack_stamp> delay{};
 
     packet_route(
         udp::endpoint to,

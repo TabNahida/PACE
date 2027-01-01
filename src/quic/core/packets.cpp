@@ -326,12 +326,14 @@ bool connection_state::send_packet(
     const auto pn = s.next++;
     buffer packet;
     buffer traced_body;
+    std::optional<ack_stamp> restamp;
     const auto route =
         [&](const std::shared_ptr<send_slab>& block,
             const std::shared_ptr<crypto::header_protection>& mask) -> std::shared_ptr<const packet_route>
     {
         const auto* source = probe ? probe->source : primary_source(socket);
-        if (!probe && turn && turn->route && turn->route->slab == block && turn->route->header_key == mask
+        const bool reusable = turn && !probe && !restamp;
+        if (reusable && turn->route && turn->route->slab == block && turn->route->header_key == mask
             && turn->route->matches(peer, source))
         {
             return turn->route;
@@ -344,7 +346,8 @@ bool connection_state::send_packet(
             block,
             mask
         );
-        if (!probe && turn)
+        snapshot->delay = restamp;
+        if (reusable)
         {
             turn->route = snapshot;
         }
@@ -353,7 +356,6 @@ bool connection_state::send_packet(
     std::shared_ptr<const packet_route> target;
     std::span<std::byte> region;
     std::uint8_t number_offset{};
-    std::optional<ack_stamp> restamp;
     if (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe && !closing
         && size <= ethernet_payload)
     {
@@ -538,7 +540,7 @@ bool connection_state::send_packet(
             purpose == packet_probe::validation && !payload.empty()
                 && payload.front() == std::byte{wire::path_response_frame::first},
             datagram,
-            restamp
+            restamp.has_value()
         );
     }
     bool filtered = false;
@@ -721,12 +723,16 @@ bool connection_state::send_packet(
 
 bool connection_state::stamp_ack(outgoing_packet& packet)
 {
-    if (!packet.quic || !packet.quic->restamp)
+    if (!packet.quic || !packet.quic->needs_stamp)
     {
         return true;
     }
     auto& quic = *packet.quic;
-    auto& deferred = *quic.restamp;
+    if (!packet.route->delay)
+    {
+        return false;
+    }
+    const auto& deferred = *packet.route->delay;
     auto& tx = key(kind::application).tx;
     if (!tx || deferred.keys != key_epoch)
     {
@@ -744,7 +750,7 @@ bool connection_state::stamp_ack(outgoing_packet& packet)
     data[deferred.delay_field] = static_cast<std::byte>(0x40 | (units >> 8));
     data[deferred.delay_field + 1] = static_cast<std::byte>(units & 0xff);
     tx->seal(data, deferred.header_size, quic.number, packet.path_id);
-    quic.restamp.reset();
+    quic.needs_stamp = false;
     return true;
 }
 
