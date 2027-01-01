@@ -286,11 +286,13 @@ struct gateway_dispatch
         deadline expires,
         http1::socket_cancellations* shared = nullptr,
         connection_slot slot = {},
-        keep_alive_position position = {}
+        keep_alive_position position = {},
+        group_access::isolated_root lifetime = {}
     ) const
     {
         try
         {
+            lifetime.check();
             // A later request cannot start another protocol handshake.
             auto protocol =
                 position.served && rebalancer ? net::edge_protocol::http1 : net::classify_edge_protocol(prefix);
@@ -361,10 +363,34 @@ struct gateway_dispatch
         }
     }
 
+    // serve_one already catches every connection failure. Bind it to
+    // the group directly instead of suspending a second root and allocating
+    // a join result which the acceptor never reads.
+    void launch(
+        task_group& group,
+        http1::socket_cancellations& shared,
+        tcp::stream&& socket,
+        deadline expires,
+        connection_slot slot = {},
+        keep_alive_position position = {}
+    ) const
+    {
+        auto work = serve_one(
+            std::move(socket),
+            {},
+            expires,
+            &shared,
+            std::move(slot),
+            position,
+            group_access::isolated_root(group)
+        );
+        this_context().spawn(task_access::bind(std::move(work), group.token()));
+    }
+
     void spawn(task_group& group, http1::socket_cancellations& shared, tcp::stream&& socket) const
     {
         const auto expires = pace::detail::proxy_policy::accept_deadline(socket, options.accept_timeout);
-        (void)group.spawn(serve_one(std::move(socket), {}, expires, &shared));
+        launch(group, shared, std::move(socket), expires);
     }
 
     task<void> receive(channel<worker_balance::delivery>& inbox) const
@@ -375,14 +401,14 @@ struct gateway_dispatch
                 auto& shared = http1::socket_cancellations::attach(group);
                 while (auto item = co_await inbox.receive())
                 {
-                    (void)group.spawn(serve_one(
+                    launch(
+                        group,
+                        shared,
                         std::move(item->socket).take(this_context()),
-                        {},
                         item->expires,
-                        &shared,
                         std::move(item->slot),
                         item->position
-                    ));
+                    );
                 }
             }
         );
@@ -416,7 +442,7 @@ struct gateway_dispatch
         {
             return;
         }
-        (void)group.spawn(serve_one(std::move(socket), {}, expires, &shared, std::move(slot)));
+        launch(group, shared, std::move(socket), expires, std::move(slot));
     }
 };
 

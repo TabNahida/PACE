@@ -91,6 +91,51 @@ struct group_access
         }
     };
 
+    /// Reservation for a root which isolates every exception and needs
+    /// no individual join handle. The root owns this until its frame is
+    /// destroyed. The group's normal boundary still waits for every root.
+    class isolated_root
+    {
+        std::shared_ptr<state> owner_;
+
+    public:
+        isolated_root() noexcept = default;
+
+        template <class Group>
+        explicit isolated_root(const Group& group)
+            : owner_(group.state_)
+        {
+            owner_->check();
+            if (!owner_->accepting)
+            {
+                throw std::logic_error("task group is closed");
+            }
+            owner_->source.token().throw_if_cancelled();
+            ++owner_->pending;
+        }
+
+        isolated_root(const isolated_root&) = delete;
+        isolated_root& operator=(const isolated_root&) = delete;
+        isolated_root(isolated_root&&) noexcept = default;
+        isolated_root& operator=(isolated_root&&) = delete;
+
+        ~isolated_root()
+        {
+            if (owner_)
+            {
+                owner_->child_finished();
+            }
+        }
+
+        void check() const
+        {
+            if (owner_)
+            {
+                owner_->source.token().throw_if_cancelled();
+            }
+        }
+    };
+
     /// The shared state of one child and its join_handle.
     template <class T>
     struct child
