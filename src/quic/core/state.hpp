@@ -585,12 +585,15 @@ struct packet_space
     stamp ack_sent{};
 
     // A pending ACK can ride on outgoing data. Repeat an unconfirmed ACK at
-    // most once per interval. Only sample the clock when there is feedback
-    // to send, using that same instant to encode the ACK Delay.
+    // most once per interval. Test repeats at the start of a paced batch,
+    // before the writer can submit its first packet. A new ACK never waits
+    // for that interval. Sample the actual clock for every ACK Delay.
     template <class Now>
-    std::optional<stamp> piggyback_time(Now now, micros interval) const
+    std::optional<stamp> piggyback_time(Now now, micros interval, const pacing_turn* turn = nullptr) const
     {
-        if ((ack_at == never && eliciting_through <= ack_confirmed_through) || received.empty())
+        if (received.empty()
+            || (ack_at == never
+                && (eliciting_through <= ack_confirmed_through || (turn && turn->time - ack_sent < interval))))
         {
             return std::nullopt;
         }

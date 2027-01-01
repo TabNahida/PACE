@@ -3141,6 +3141,45 @@ TEST_CASE("QUIC reads the clock for a piggyback ACK only while feedback is outst
     CHECK(samples == 3);
 }
 
+TEST_CASE("QUIC skips repeat ACK clock reads during one paced batch but timestamps fresh feedback")
+{
+    using namespace quic::detail;
+    packet_space space;
+    auto at = stamp{} + 1s;
+    REQUIRE(space.remember(8, at));
+    space.eliciting_through = 9;
+    space.sent_ack(at);
+    pacing_turn turn{.time = at + 999us};
+    unsigned samples = 0;
+    const auto now = [&]
+    {
+        ++samples;
+        return at;
+    };
+
+    // The repeat interval expires while building packets that the writer has yet to see.
+    at += 1100us;
+    for (int i = 0; i < 64; ++i)
+    {
+        CHECK_FALSE(space.piggyback_time(now, 1ms, &turn));
+    }
+    CHECK(samples == 0);
+    CHECK(space.piggyback_time(now, 1ms) == at);
+    turn.time += 1us;
+    CHECK(space.piggyback_time(now, 1ms, &turn) == at);
+    CHECK(samples == 2);
+
+    space.sent_ack(at);
+    CHECK_FALSE(space.piggyback_time(now, 1ms, &turn));
+    CHECK(samples == 2);
+    REQUIRE(space.remember(9, at));
+    space.eliciting_through = 10;
+    space.ack_at = at + 25ms;
+    at += 25us;
+    CHECK(space.piggyback_time(now, 1ms, &turn) == at);
+    CHECK(samples == 3);
+}
+
 TEST_CASE("QUIC keeps the ACK delay timestamp only until first submission")
 {
     using namespace quic::detail;

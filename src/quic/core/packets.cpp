@@ -234,7 +234,7 @@ bool connection_state::send_packet(
     {
         // Behind a blocked writer the standalone ACK needs a later ACK Delay.
         // A DATAGRAM without a length must remain the last frame in its packet.
-        if (const auto at = s.piggyback_time([this] { return now(); }, std::max(micros(1000), r.srtt / 4)))
+        if (const auto at = s.piggyback_time([this] { return now(); }, std::max(micros(1000), r.srtt / 4), turn))
         {
             const auto base = packet_size(payload_size).size();
             const auto mtu = send_mtu(0);
