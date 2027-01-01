@@ -2612,6 +2612,14 @@ io_context::timer_handle flag_at(
 // Keep handler argument temporaries out of the server coroutine's exception frame on MSVC x86.
 bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool allow_inline_reply)
 {
+    if (state.ready.empty())
+    {
+        return false;
+    }
+    // Keep a hint for this ready batch only. The static router validates
+    // the current method and path before selecting a synchronous callback.
+    http::detail::handler_base::route_key key;
+    http::detail::handler_base::route_hint hint{.exact = &key};
     bool dispatched = false;
     // Count slots once so immediately completed handlers cannot monopolize the reactor.
     const auto slots =
@@ -2667,7 +2675,8 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
                 state.respond(id, reply);
                 return true;
             },
-            routed
+            routed,
+            dispatch.reports ? nullptr : &hint
         );
     }
     return dispatched;

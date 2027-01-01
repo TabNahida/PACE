@@ -1632,6 +1632,51 @@ TEST_CASE("HTTP/3 preserves concurrent large responses while a paused reader wai
     CHECK(completed == streams);
 }
 
+TEST_CASE("HTTP/3 batched exact routes retain fresh queries and recheck methods, captures and misses")
+{
+    fixture test(certificates());
+    pace::http::router routes;
+    routes.get(
+        "/read",
+        [](const pace::http::request& req) { return pace::http::text("read:" + std::string(req.query())); }
+    );
+    routes.post("/read", [](const pace::http::request& req) { return pace::http::text("write:" + req.body); });
+    routes.get(
+        "/read/:id",
+        [](const pace::http::request& req) { return pace::http::text("item:" + std::string(req.path_param("id"))); }
+    );
+    bool complete = false;
+    auto exercise = [&]() -> pace::task<void>
+    {
+        auto connection = co_await pace::quic::connect(test.client, test.listener->local_endpoint(), "localhost");
+        std::vector<pace::http::request> batch;
+        for (std::size_t i = 0; i < 6; ++i)
+        {
+            batch.push_back({.method = "GET", .target = "/read?first"});
+            batch.push_back({.method = "GET", .target = "/read?" + std::to_string(i)});
+            batch.push_back({.method = "POST", .target = "/read", .body = "body"});
+            batch.push_back({.method = "GET", .target = "/read/" + std::to_string(i)});
+            batch.push_back({.method = "GET", .target = "/missing"});
+        }
+        const auto replies = co_await pace::http3::async_exchange(std::move(connection), "localhost", std::move(batch));
+        REQUIRE(replies.size() == 30);
+        for (std::size_t i = 0; i < 6; ++i)
+        {
+            CHECK(replies[i * 5].body == "read:first");
+            CHECK(replies[i * 5 + 1].body == "read:" + std::to_string(i));
+            CHECK(replies[i * 5 + 2].body == "write:body");
+            CHECK(replies[i * 5 + 3].body == "item:" + std::to_string(i));
+            CHECK(replies[i * 5 + 4].status == 404);
+        }
+        complete = true;
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes));
+    test.io.spawn(exercise());
+    test.io.run();
+    REQUIRE(complete);
+}
+
 TEST_CASE("HTTP/3 routes requests by authority and returns 421 for a different SNI")
 {
     fixture test(certificates());
