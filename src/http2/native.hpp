@@ -889,6 +889,11 @@ struct engine_state
     bool validate_fields(const auto& fields, stream& state, bool end_stream)
     {
         using namespace http::multiplex_fields;
+        // Reg-name, port and percent-triplet syntax already exclude raw
+        // whitespace and controls. Keep the full field-value check for IP
+        // literals, whose address parser can use platform C-string APIs.
+        const auto authority_valid = [](std::string_view text)
+        { return (!text.starts_with('[') || valid_field_value(text)) && valid_authority(text); };
         bool regular = false;
         std::string_view host;
         static constexpr std::array<std::string_view, 6>
@@ -954,19 +959,20 @@ struct engine_state
                 length = bytes;
                 continue;
             }
-            if (!valid_field_value(value))
-            {
-                return false;
-            }
             if (name == "host")
             {
-                if (state.received_head || !host.empty() || !valid_authority(value))
+                if (state.received_head || !host.empty() || !authority_valid(value))
                 {
                     return false;
                 }
                 host = value;
+                continue;
             }
-            else if (name == "priority")
+            if (!valid_field_value(value))
+            {
+                return false;
+            }
+            if (name == "priority")
             {
                 requested_priority = http::parse_priority(value);
             }
@@ -992,7 +998,7 @@ struct engine_state
             // The common HTTP methods and schemes are complete valid tokens.
             // Keep the full grammar for extension methods and other schemes.
             if ((pseudo & status_bit) != 0 || (method != "GET" && method != "POST" && !valid_token(method))
-                || ((pseudo & (1U << 3)) != 0 && (!valid_field_value(authority) || !valid_authority(authority)))
+                || ((pseudo & (1U << 3)) != 0 && !authority_valid(authority))
                 || (!authority.empty() && !host.empty() && !ascii::iequals(authority, host)))
             {
                 return false;
@@ -1953,8 +1959,16 @@ private:
         {
             last_peer_stream = id;
             pending.kind = block_kind::request;
-            auto saved = idle_priorities.extract(id);
-            idle_priorities.erase(idle_priorities.begin(), idle_priorities.upper_bound(id));
+            std::optional<http::priority_parameters> saved;
+            if (!idle_priorities.empty())
+            {
+                const auto end = idle_priorities.upper_bound(id);
+                if (end != idle_priorities.begin() && std::prev(end)->first == id)
+                {
+                    saved = std::prev(end)->second;
+                }
+                idle_priorities.erase(idle_priorities.begin(), end);
+            }
             if (local_goaway || peer_goaway || streams.size() + idle_priorities.size() >= bounds.max_concurrent_streams
                 || accepted == bounds.max_requests_per_connection)
             {
@@ -1966,7 +1980,7 @@ private:
                 current = &open_stream(id);
                 if (saved)
                 {
-                    current->priority = saved.mapped();
+                    current->priority = *saved;
                     current->priority_overridden = true;
                 }
             }

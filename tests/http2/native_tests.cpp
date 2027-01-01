@@ -2192,6 +2192,55 @@ TEST_CASE("repeated request fields respect stream flags, priority overrides and 
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
+TEST_CASE("HTTP/2 consumes only applicable idle priorities when stream IDs skip ahead")
+{
+    limits bounds;
+    bounds.max_concurrent_streams = 4;
+    replaying_server h2(bounds);
+    h2.receive(frame(wire::priority_update, 0, 0, hex("00000003") + "u=1"));
+    h2.receive(frame(wire::priority_update, 0, 0, hex("00000007") + "u=2"));
+    h2.receive(frame(wire::priority_update, 0, 0, hex("0000000b") + "u=4"));
+    for (auto id : {1, 5, 7, 11})
+    {
+        h2.receive(frame(wire::headers, 5, id, get_block));
+    }
+    auto& open = h2.engine.open_streams();
+    REQUIRE(open.size() == 4);
+    CHECK_FALSE(open.at(1).priority_overridden);
+    CHECK_FALSE(open.at(5).priority_overridden);
+    CHECK(open.at(7).priority_overridden);
+    CHECK(open.at(7).priority.urgency == 2);
+    CHECK(open.at(11).priority_overridden);
+    CHECK(open.at(11).priority.urgency == 4);
+    CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 validates raw controls and escapes in both Host and authority")
+{
+    for (const auto* name : {":authority", "host"})
+    {
+        const auto accepted = [&](std::string value)
+        {
+            server h2;
+            hpack encoder;
+            const pace::http::header_map
+                fields{{":method", "GET"}, {":scheme", "https"}, {":path", "/"}, {name, std::move(value)}};
+            h2.receive(frame(wire::headers, 5, 1, encoder.encode(fields)));
+            CHECK(h2.engine.connection_error() == wire::no_error);
+            return h2.engine.open_streams().contains(1);
+        };
+        CHECK(accepted("app%2ename:443"));
+        CHECK(accepted("[::1]:8443"));
+        CHECK(accepted("[v1.zone]:8443"));
+        CHECK_FALSE(accepted("app%2"));
+        CHECK_FALSE(accepted("app.example:443 "));
+        CHECK_FALSE(accepted("app.\tname"));
+        CHECK_FALSE(accepted("a\r\nb"));
+        CHECK_FALSE(accepted(std::string("localhost\0extra", 15)));
+        CHECK_FALSE(accepted(std::string("[::1\0extra]", 11)));
+    }
+}
+
 TEST_CASE("HTTP/2 decodes identical field sections afresh when request caching is disabled")
 {
     replaying_server h2;
