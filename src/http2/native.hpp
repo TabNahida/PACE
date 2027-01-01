@@ -574,6 +574,23 @@ struct output_batch
         return bytes.size() + payload_bytes;
     }
 
+    // A separate DATA slice splits the surrounding frame bytes. In a full
+    // TLS record keep room for an incoming tail, a header, one short body,
+    // another header and the next large body. A slice reaching the end of
+    // this record can itself occupy that last position. Earlier records do
+    // not count, so only the last two gathered slices need inspection.
+    bool fits_record(std::size_t start, std::size_t size) const noexcept
+    {
+        const auto offset = start % default_frame_size;
+        const std::size_t slots = offset + size >= default_frame_size ? 2 : 1;
+        if (bodies.size() < slots)
+        {
+            return true;
+        }
+        const auto& prior = bodies[bodies.size() - slots];
+        return prior.wire_end - prior.length <= start - offset;
+    }
+
     std::size_t buffers(std::size_t offset, std::span<std::string_view> parts) const;
 };
 
@@ -1187,11 +1204,23 @@ struct engine_state
         {
             return false;
         }
+        // Fragmenting a full TLS record can force a copy of the entire
+        // record. Keep tiny pieces and excess fragments next to their
+        // headers. This only changes the scatter list, never frame sizing.
+        const bool short_slice = payload.size() < default_frame_size / 2;
+        const bool inline_tls =
+            item.split_body && batch.fit_data_to_write && batch.synchronous_write && batch.inline_limit >= write_budget;
+        if (short_slice && inline_tls
+            && (payload.size() < default_frame_size / 8
+                || !batch.fits_record(queued.size() + gathered_bytes + frame_header_size, payload.size())))
+        {
+            return false;
+        }
         const auto retention_limit = std::min(batch_size, bounds.max_queued_output_bytes);
         // Charge a shared allocation once across consecutive frames. A
         // transient pin was never charged and cannot extend into a retry.
-        const bool retained = item.split_body && !batch.bodies.empty() && !batch.bodies.back().borrowed
-                              && batch.bodies.back().owner == item.split_body;
+        const bool adjacent = item.split_body && !batch.bodies.empty() && batch.bodies.back().owner == item.split_body;
+        const bool retained = adjacent && !batch.bodies.back().borrowed;
         const auto extra = retained ? 0 : owner.capacity();
         const bool transient = extra > retention_limit - batch.retained_capacity;
         if (transient)
@@ -1200,7 +1229,9 @@ struct engine_state
             // aggregate would exceed the limit. finish_borrow materializes
             // outstanding frames before a short write can suspend the pump.
             const bool can_pin = owner.capacity() > retention_limit || (batch.fit_data_to_write && item.split_body);
-            if (!can_pin || !batch.synchronous_write || payload.size() < default_frame_size / 2)
+            // A short tail must not introduce another oversized allocation.
+            if (!can_pin || !batch.synchronous_write
+                || (short_slice && (!inline_tls || (!adjacent && owner.capacity() > retention_limit))))
             {
                 return false;
             }
@@ -1222,7 +1253,8 @@ struct engine_state
                     std::allocate_shared<std::string>(reactor_allocator<std::string>{}, std::move(item.outgoing));
                 item.body.buffered = std::string_view(*item.split_body).substr(begin + payload.size());
             }
-            part.owner = item.split_body;
+            // finish_data releases the stream's last slice immediately.
+            part.owner = remaining ? item.split_body : std::move(item.split_body);
             part.begin = begin;
             if (transient)
             {

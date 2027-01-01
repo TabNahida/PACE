@@ -1430,6 +1430,92 @@ TEST_CASE("HTTP/2 drops inline pins for shared DATA that would exceed the aggreg
     }
 }
 
+TEST_CASE("HTTP/2 gathers shared pieces across full TLS records without changing the DATA sequence")
+{
+    constexpr auto chunk = wire::default_frame_size / 4;
+    for (const bool full : {false, true})
+    {
+        server h2;
+        std::string heads;
+        std::string data;
+        for (int id = 1; id < 16; id += 2)
+        {
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            auto& item = h2.engine.open_streams().at(id);
+            item.split_body = std::make_shared<std::string>(chunk, static_cast<char>('a' + id));
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *item.split_body});
+            heads += frame(wire::headers, wire::flag_end_headers, id, hex("88"));
+            data += frame(wire::data, wire::flag_end_stream, id, *item.split_body);
+        }
+        wire::output_batch batch;
+        batch.fit_data_to_write = true;
+        batch.synchronous_write = full;
+        batch.inline_limit = full ? 2 * wire::write_budget : chunk;
+        h2.engine.take_output(batch);
+        CHECK(h2.engine.open_streams().empty());
+        CHECK(h2.engine.connection_send_window() == wire::initial_window - 8 * chunk);
+        REQUIRE(batch.bodies.size() == (full ? 4 : 8));
+        if (full)
+        {
+            // The fourth and eighth pieces cross a record boundary. Neither
+            // prevents the next record from gathering its first full piece.
+            constexpr std::array ids{1, 7, 9, 15};
+            for (std::size_t i = 0; i < ids.size(); ++i)
+            {
+                CHECK(batch.bodies[i].bytes() == std::string(chunk, static_cast<char>('a' + ids[i])));
+            }
+        }
+        const auto expected = heads + data;
+        for (const auto sent :
+             {0U, wire::default_frame_size - 1, wire::default_frame_size, 2 * wire::default_frame_size})
+        {
+            std::array<std::string_view, 16> parts;
+            const auto count = batch.buffers(sent, parts);
+            std::string retry;
+            for (const auto part : std::span(parts).first(count))
+            {
+                retry.append(part);
+            }
+            CHECK(retry == expected.substr(sent));
+        }
+    }
+}
+
+TEST_CASE("HTTP/2 TLS transient short DATA pins survive a partial write without retaining oversized bodies")
+{
+    constexpr auto chunk = wire::default_frame_size;
+    constexpr auto tail = chunk / 4;
+    for (const bool oversized : {false, true})
+    {
+        server h2;
+        std::weak_ptr<const std::string> last;
+        for (const int id : {1, 3})
+        {
+            h2.receive(frame(wire::headers, 5, id, get_block));
+            auto body = std::make_shared<std::string>();
+            body->reserve(id == 3 && oversized ? 2 * wire::write_budget : 2 * chunk + 4096);
+            body->append(id == 1 ? chunk : tail, id == 1 ? 'a' : 'b');
+            h2.engine.open_streams().at(id).split_body = body;
+            h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *body});
+            last = body;
+        }
+        wire::output_batch batch;
+        batch.fit_data_to_write = batch.synchronous_write = true;
+        batch.inline_limit = 2 * wire::write_budget;
+        h2.engine.take_output(batch);
+        REQUIRE(batch.bodies.size() == (oversized ? 1 : 2));
+        CHECK(last.expired() == oversized);
+        REQUIRE(batch.bodies.front().owner);
+        CHECK(batch.retained_capacity == batch.bodies.front().owner->capacity());
+        const auto sent = batch.size() - tail + 13;
+        batch.finish_borrow(sent);
+        CHECK(last.expired());
+        std::array<std::string_view, 1> parts;
+        REQUIRE(batch.buffers(sent, parts) == 1);
+        CHECK(parts.front() == std::string(tail - 13, 'b'));
+    }
+}
+
 TEST_CASE("HTTP/2 moves a large buffered response once and preserves the suffix across window updates")
 {
     server h2;
