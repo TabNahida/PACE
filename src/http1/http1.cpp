@@ -1047,13 +1047,31 @@ bool consume_buffered_chunks(request_input& pending, const limits& bounds, std::
     std::size_t total = 0;
     for (std::size_t count = 0; count < bounds.max_chunks; ++count)
     {
-        const auto end = header_scan::find_crlf(input);
-        if (end == std::string_view::npos || end + 2 > bounds.max_chunk_line_bytes)
+        std::size_t size = 0;
+        const auto line = input.substr(0, bounds.max_chunk_line_bytes);
+        if (line.empty())
         {
             return false;
         }
-        const auto size = chunk_size(input.substr(0, end));
-        input.remove_prefix(end + 2);
+        // Unsigned from_chars accepts a run of hexadecimal digits with no sign,
+        // base prefix or whitespace. Consume it only with the complete CRLF.
+        const auto [end, error] = std::from_chars(line.data(), line.data() + line.size(), size, 16);
+        const auto digits = static_cast<std::size_t>(end - line.data());
+        if (error == std::errc{} && line.substr(digits).starts_with("\r\n"))
+        {
+            input.remove_prefix(digits + 2);
+        }
+        else
+        {
+            // Keep extensions and malformed sizes on the full grammar.
+            const auto boundary = header_scan::find_crlf(line);
+            if (boundary == std::string_view::npos)
+            {
+                return false;
+            }
+            size = chunk_size(line.substr(0, boundary));
+            input.remove_prefix(boundary + 2);
+        }
         if (!size)
         {
             // The blank line is part of the trailer byte budget, even with no fields.
@@ -1061,10 +1079,17 @@ bool consume_buffered_chunks(request_input& pending, const limits& bounds, std::
             {
                 return false;
             }
-            body.reserve(total);
-            for (const auto part : std::span(parts).first(count))
+            if (count == 1)
             {
-                body.append(part);
+                body.append(parts.front());
+            }
+            else if (count)
+            {
+                body.reserve(total);
+                for (const auto part : std::span(parts).first(count))
+                {
+                    body.append(part);
+                }
             }
             pending.offset += available.size() - input.size() + 2;
             return true;

@@ -237,6 +237,13 @@ pace::task<void> buffered_chunk_pipeline(pace::io_context& io)
     require(result.find("\r\n\r\n" + binary + "HTTP/1.1 200") != std::string::npos, "binary chunk changed");
     const auto invalid = co_await raw_exchange(io, address, head + "1\r\na\r\n0\r\nX: y\r\n\r\n" + next);
     require(invalid.starts_with("HTTP/1.1 431"), "trailer byte limit lost");
+    const auto exact = co_await raw_exchange(io, address, head + "0000000A\r\n0123456789\r\n00\r\n\r\n" + next);
+    require(exact.find("\r\n\r\n0123456789HTTP/1.1 200") != std::string::npos, "lost chunk at line limit");
+    require(exact.ends_with("\r\n\r\n/next"), "chunk at line limit consumed the next request");
+    const auto over = co_await raw_exchange(io, address, head + "000000001\r\nx\r\n0\r\n\r\n" + next);
+    require(over.starts_with("HTTP/1.1 431"), "hexadecimal chunk size escaped the line limit");
+    const auto prefix = co_await raw_exchange(io, address, head + "0x1\r\nx\r\n0\r\n\r\n" + next);
+    require(prefix.starts_with("HTTP/1.1 400"), "partial hexadecimal chunk size accepted");
     const auto oversized = co_await raw_exchange(io, address, head + "9\r\n123456789\r\n2\r\nab\r\n0\r\n\r\n" + next);
     require(oversized.starts_with("HTTP/1.1 413"), "combined chunks exceeded the body limit");
 }
