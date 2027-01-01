@@ -174,6 +174,29 @@ TEST_CASE("QUIC consumes a run of canonical PADDING without consuming the follow
     CHECK_THROWS_AS(read_frame(input, kind::application), error);
 }
 
+TEST_CASE("QUIC PADDING respects packet boundaries and every position of a following frame")
+{
+    for (auto offset : {0U, 1U, 7U, 15U, 31U})
+    {
+        buffer packet(offset + 192);
+        for (unsigned n = 1; n <= 129; ++n)
+        {
+            const auto payload = bytes(packet).subspan(offset);
+            reader input{payload.first(n)};
+            CHECK(std::get<padding_frame>(read_frame(input, kind::application)).length == n);
+            CHECK(input.rest.empty());
+
+            // Plenty of zero bytes follow the PING inside the same packet.
+            packet[offset + n] = std::byte{1};
+            input = {payload};
+            CHECK(std::get<padding_frame>(read_frame(input, kind::application)).length == n);
+            CHECK(input.rest.data() == payload.subspan(n).data());
+            CHECK(std::holds_alternative<ping_frame>(read_frame(input, kind::application)));
+            packet[offset + n] = std::byte{};
+        }
+    }
+}
+
 TEST_CASE("QUIC writes a STREAM header into its exact packet slot at every varint boundary")
 {
     constexpr std::array<std::uint64_t, 9>

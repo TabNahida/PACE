@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <stdexcept>
 #include <type_traits>
 
@@ -20,10 +21,17 @@ void check_end(std::uint64_t offset, bytes data, const char* reason)
 
 padding_frame padding_frame::read(reader& r, std::uint64_t)
 {
+    // PADDING often fills the rest of a datagram. Skip whole zero blocks,
+    // then stop at the exact byte of the next frame, even on unaligned input.
+    constexpr std::array<std::byte, 32> zero{};
+    const auto size = r.rest.size();
+    while (r.rest.size() >= zero.size() && std::memcmp(r.rest.data(), zero.data(), zero.size()) == 0)
+    {
+        r.rest = r.rest.subspan(zero.size());
+    }
     const auto end = std::ranges::find_if(r.rest, [](auto b) { return b != std::byte{0}; });
-    const auto run = static_cast<std::size_t>(end - r.rest.begin());
-    r.rest = r.rest.subspan(run);
-    return {1 + run};
+    r.rest = r.rest.subspan(static_cast<std::size_t>(end - r.rest.begin()));
+    return {1 + (size - r.rest.size())};
 }
 
 void padding_frame::write(buffer& out) const
