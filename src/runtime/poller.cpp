@@ -110,9 +110,9 @@ void poller::forget(native_socket_type fd) noexcept
     impl_->backend->forget(fd);
 }
 
-std::size_t poller::wait(std::span<poll_event> events, int timeout_ms)
+std::size_t poller::wait(std::span<poll_event> events, poll_timeout timeout)
 {
-    return impl_->backend->wait(events, timeout_ms);
+    return impl_->backend->wait(events, timeout);
 }
 
 void poller::wake() noexcept

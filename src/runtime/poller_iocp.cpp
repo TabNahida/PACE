@@ -441,7 +441,7 @@ public:
         }
     }
 
-    std::size_t wait(std::span<poll_event> events, int timeout) override
+    std::size_t wait(std::span<poll_event> events, poll_timeout timeout) override
     {
         if (events.empty())
         {
@@ -455,7 +455,7 @@ public:
                 entries.data(),
                 static_cast<ULONG>(std::min(entries.size(), events.size())),
                 &received,
-                timeout < 0 ? INFINITE : static_cast<DWORD>(timeout),
+                timeout.milliseconds < 0 ? INFINITE : static_cast<DWORD>(timeout.milliseconds),
                 FALSE
             ))
         {

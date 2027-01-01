@@ -12,6 +12,7 @@
 
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(__APPLE__) || defined(__FreeBSD__)
 #include "runtime/descriptor_map.hpp"
@@ -49,7 +50,7 @@ public:
 #ifndef _WIN32
     void check_process() const override;
 #endif
-    std::size_t wait(std::span<poll_event>, int) override;
+    std::size_t wait(std::span<poll_event>, poll_timeout) override;
     void wake() noexcept override;
 
     bool persistent() const noexcept override
@@ -88,6 +89,9 @@ struct native_poller::implementation
 {
     int queue = -1;
     int notification = -1;
+#if defined(SYS_epoll_pwait2) && __SIZEOF_LONG__ == 8
+    bool precise_waits = true;
+#endif
     // Registrations the reactor counts on, used to size a batch. The kernel drops one without notice when its
     // descriptor is closed; the reactor's record of the descriptor (poll_registration) keeps this in step.
     std::size_t subscriptions = 0;
@@ -209,7 +213,7 @@ void native_poller::remove_known(native_socket_type fd, poll_registration known)
     }
 }
 
-std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
+std::size_t native_poller::wait(std::span<poll_event> output, poll_timeout delay)
 {
     if (output.empty())
     {
@@ -226,7 +230,33 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
         // Returning part of the list rotates pending peers ahead of the sockets this turn services.
         capacity = std::min(capacity, std::max<std::size_t>(1, impl_->subscriptions / 2));
     }
-    const int count = ::epoll_wait(impl_->queue, events.data(), static_cast<int>(capacity), timeout_ms);
+    const auto wait_ready = [&]
+    {
+#if defined(SYS_epoll_pwait2) && __SIZEOF_LONG__ == 8
+        // Older kernels and restricted containers can lack epoll_pwait2.
+        // Keep ordinary zero, infinite and whole-millisecond polls unchanged.
+        if (delay.rounding_ns && impl_->precise_waits)
+        {
+            const timespec duration{delay.seconds(), delay.nanoseconds()};
+            const auto count = ::syscall(
+                SYS_epoll_pwait2,
+                impl_->queue,
+                events.data(),
+                static_cast<int>(capacity),
+                &duration,
+                nullptr,
+                0L
+            );
+            if (count >= 0 || (errno != ENOSYS && errno != EPERM))
+            {
+                return static_cast<int>(count);
+            }
+            impl_->precise_waits = false;
+        }
+#endif
+        return ::epoll_wait(impl_->queue, events.data(), static_cast<int>(capacity), delay.milliseconds);
+    };
+    const int count = wait_ready();
     if (count < 0)
     {
         if (errno == EINTR)
@@ -427,7 +457,7 @@ void native_poller::remove(native_socket_type fd) noexcept
     impl_->interests.erase(fd);
 }
 
-std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
+std::size_t native_poller::wait(std::span<poll_event> output, poll_timeout delay)
 {
     if (output.empty())
     {
@@ -437,16 +467,14 @@ std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
     // kevent initializes every returned entry; unused capacity is never read.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): kevent fills the entries it returns
     std::array<struct kevent, max_batch> events;
-    timespec timeout{};
-    timeout.tv_sec = timeout_ms / 1000;
-    timeout.tv_nsec = (timeout_ms % 1000) * 1000000L;
+    const timespec timeout{delay.seconds(), delay.nanoseconds()};
     const int count = ::kevent(
         impl_->queue,
         nullptr,
         0,
         events.data(),
         static_cast<int>(std::min(output.size(), events.size())),
-        timeout_ms < 0 ? nullptr : &timeout
+        delay.milliseconds < 0 ? nullptr : &timeout
     );
     if (count < 0)
     {
@@ -689,13 +717,13 @@ void native_poller::remove(native_socket_type fd) noexcept
     }
 }
 
-std::size_t native_poller::wait(std::span<poll_event> output, int timeout_ms)
+std::size_t native_poller::wait(std::span<poll_event> output, poll_timeout delay)
 {
     if (output.empty())
     {
         return 0;
     }
-    int ready = ::WSAPoll(impl_->descriptors.data(), static_cast<ULONG>(impl_->descriptors.size()), timeout_ms);
+    int ready = ::WSAPoll(impl_->descriptors.data(), static_cast<ULONG>(impl_->descriptors.size()), delay.milliseconds);
     if (ready == SOCKET_ERROR)
     {
         if (::WSAGetLastError() == WSAEINTR)

@@ -732,11 +732,11 @@ void io_context::run_loop()
         {
             continue;
         }
-        int timeout = -1;
+        poll_timeout delay;
         if (!p.ready.empty() || p.completions.pending || !p.posts.empty() || inbox_buffered || inbox_deferred
             || (p.cancellations && p.cancellations->pending.load(std::memory_order_acquire)))
         {
-            timeout = 0;
+            delay = {0};
         }
         else if (!p.timers.empty() || (p.callbacks && !p.callbacks->callbacks.empty()))
         {
@@ -746,12 +746,10 @@ void io_context::run_loop()
                 deadline = std::min(deadline, p.callbacks->callbacks.begin()->first.first);
             }
             const auto current = std::chrono::steady_clock::now();
-            auto ms =
-                deadline <= current ? 0 : std::chrono::ceil<std::chrono::milliseconds>(deadline - current).count();
-            timeout = static_cast<int>(std::min<decltype(ms)>(ms, INT_MAX));
+            delay = deadline <= current ? poll_timeout{0} : poll_timeout::after(deadline - current);
         }
-        timeout = caches.poll_timeout(
-            timeout,
+        int timeout = caches.poll_timeout(
+            delay.milliseconds,
             [&p]() noexcept { return p.inbox.load(std::memory_order_acquire) != implementation::inbox_state::pending; }
         );
         timer_timing.close();
@@ -771,6 +769,10 @@ void io_context::run_loop()
             std::size_t count = 0;
             {
                 implementation::inbox_wait wait(p, timeout);
+                if (timeout != delay.milliseconds)
+                {
+                    delay = {timeout};
+                }
                 // A racing post can also make the wait nonblocking. Task-only loops have no descriptor
                 // readiness to collect. The next bounded turn checks both inbox and timers again.
                 if (timeout == 0 && !p.waiting && p.socket_operations.empty())
@@ -779,7 +781,7 @@ void io_context::run_loop()
                 }
                 count = profiling::measure(
                     timeout == 0 ? profiling::stage::poll_nonblocking : profiling::stage::poll_blocking,
-                    [&] { return p.poller.wait(events, timeout); }
+                    [&] { return p.poller.wait(events, delay); }
                 );
             }
             if (count && count <= 8)

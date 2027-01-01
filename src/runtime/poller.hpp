@@ -3,14 +3,50 @@
 #include <pace/runtime/io_backend.hpp>
 #include <pace/runtime/platform.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
 
 namespace pace
 {
 struct socket_io;
+
+// Millisecond backends need a ceiling. Keep the part introduced by
+// rounding so timespec backends can still wait for the actual deadline.
+struct poll_timeout
+{
+    int milliseconds = -1;
+    int rounding_ns = 0;
+
+    static constexpr poll_timeout after(std::chrono::steady_clock::duration remaining) noexcept
+    {
+        if (remaining <= std::chrono::steady_clock::duration::zero())
+        {
+            return {0};
+        }
+        constexpr int limit = std::numeric_limits<int>::max();
+        if (remaining >= std::chrono::milliseconds(limit))
+        {
+            return {limit};
+        }
+        const auto rounded = std::chrono::ceil<std::chrono::milliseconds>(remaining);
+        const auto excess = std::chrono::duration_cast<std::chrono::nanoseconds>(rounded - remaining);
+        return {static_cast<int>(rounded.count()), static_cast<int>(excess.count())};
+    }
+
+    [[nodiscard]] constexpr int seconds() const noexcept
+    {
+        return milliseconds > 0 ? (milliseconds - (rounding_ns ? 1 : 0)) / 1000 : 0;
+    }
+
+    [[nodiscard]] constexpr int nanoseconds() const noexcept
+    {
+        return milliseconds > 0 ? (milliseconds - 1000 * seconds()) * 1000000 - rounding_ns : 0;
+    }
+};
 
 struct poll_event
 {
@@ -59,7 +95,13 @@ public:
     );
     void remove(native_socket_type fd, poll_registration known = poll_registration::unknown) noexcept;
     void forget(native_socket_type fd) noexcept; // Owner is about to close the native socket.
-    std::size_t wait(std::span<poll_event> events, int timeout_ms);
+    std::size_t wait(std::span<poll_event> events, poll_timeout timeout);
+
+    std::size_t wait(std::span<poll_event> events, int timeout_ms)
+    {
+        return wait(events, poll_timeout{timeout_ms});
+    }
+
     void wake() noexcept;
     void check_process() const;
     void start_drain() noexcept;

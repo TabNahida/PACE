@@ -31,7 +31,7 @@ struct poller_backend
         remove(fd);
     }
 
-    virtual std::size_t wait(std::span<poll_event>, int) = 0;
+    virtual std::size_t wait(std::span<poll_event>, poll_timeout) = 0;
     virtual void wake() noexcept = 0;
 
     virtual void check_process() const

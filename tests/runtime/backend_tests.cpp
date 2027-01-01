@@ -190,6 +190,29 @@ void drain(pace::native_socket_type fd)
 }
 } // namespace
 
+TEST_CASE("reactor poll intervals retain fractional milliseconds across a second boundary")
+{
+    using namespace std::chrono_literals;
+    using pace::poll_timeout;
+    constexpr auto precise = poll_timeout::after(999875us);
+    CHECK(precise.milliseconds == 1000);
+    CHECK(precise.seconds() == 0);
+    CHECK(precise.nanoseconds() == 999875000);
+    constexpr auto longer = poll_timeout::after(1000125us);
+    CHECK(longer.milliseconds == 1001);
+    CHECK(longer.seconds() == 1);
+    CHECK(longer.nanoseconds() == 125000);
+    CHECK(poll_timeout::after(10us).nanoseconds() == 10000);
+    CHECK(poll_timeout::after(1s).rounding_ns == 0);
+    CHECK(poll_timeout::after(0ms).milliseconds == 0);
+    CHECK(poll_timeout::after(-1ms).milliseconds == 0);
+    const auto large = poll_timeout::after(std::chrono::steady_clock::duration::max());
+    CHECK(large.milliseconds == std::numeric_limits<int>::max());
+    CHECK(large.rounding_ns == 0);
+    CHECK(large.nanoseconds() == 647000000);
+    CHECK(poll_timeout{}.milliseconds < 0);
+}
+
 TEST_CASE("completion index preserves descriptor order across collisions, growth and idle shrink")
 {
     using namespace pace;

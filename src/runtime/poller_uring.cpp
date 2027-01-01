@@ -806,7 +806,7 @@ public:
         }
     }
 
-    std::size_t wait(std::span<poll_event> output, int timeout) override
+    std::size_t wait(std::span<poll_event> output, poll_timeout timeout) override
     {
         if (output.empty())
         {
@@ -823,11 +823,12 @@ public:
             prepare_requests();
             busy = submit_entries() == -EBUSY;
         }
-        if (!busy && !control_pending() && !ready_head_ && timeout != 0)
+        if (!busy && !control_pending() && !ready_head_ && timeout.milliseconds != 0)
         {
-            __kernel_timespec duration{.tv_sec = timeout / 1000, .tv_nsec = (timeout % 1000) * 1000000LL};
+            __kernel_timespec duration{.tv_sec = timeout.seconds(), .tv_nsec = timeout.nanoseconds()};
             io_uring_cqe* first = nullptr;
-            const auto result = io_uring_wait_cqe_timeout(&ring_, &first, timeout < 0 ? nullptr : &duration);
+            const auto result =
+                io_uring_wait_cqe_timeout(&ring_, &first, timeout.milliseconds < 0 ? nullptr : &duration);
             if (result != -EINTR && result != -ETIME && result != -EAGAIN && result != -EBUSY)
             {
                 check_ring(result, "io_uring_wait_cqe");
