@@ -1704,9 +1704,8 @@ struct session
         engine.submit_informational(id, headers);
     }
 
-    void submit_response(int64_t id, http::response& result, bool streaming = false)
+    void submit_response(wire::stream_id id, stream_state& state, http::response& result, bool streaming)
     {
-        auto& state = streams.at(id);
         // Keep streams with application callbacks or response observation
         // on the general path so their header and body boundaries stay distinct.
         if (!streaming && !state.flow && !state.head_request && !state.connect_request && !state.delivery.get()
@@ -1830,14 +1829,14 @@ struct session
         state.replied = true;
     }
 
-    void respond(wire::stream_id id, http::response& result, bool streaming = false)
+    void respond(wire::stream_id id, stream_state& state, http::response& result, bool streaming = false)
     {
         try
         {
-            submit_response(id, result, streaming);
+            submit_response(id, state, result, streaming);
             if (dispatch && dispatch->reports)
             {
-                if (auto* observation = streams.at(id).delivery.get())
+                if (auto* observation = state.delivery.get())
                 {
                     const auto pending = engine.pending_framing(id);
                     observation->head_size = pending - std::min(pending, observation->pending_informational);
@@ -2032,7 +2031,10 @@ struct session
             for (unsigned batch = 0; batch < 16; ++batch)
             {
                 std::span<char> input(bytes);
-                const auto found = streams.find(id);
+                // A peer request has no flow before on_request admits it. Check
+                // again after each engine read: HEADERS may start a streaming body.
+                const auto found =
+                    server && transport.request == request_phase::none ? streams.end() : streams.find(id);
                 if (found != streams.end() && found->second.flow)
                 {
                     input = input.first(input.size() - std::min(input.size(), found->second.flow->input.size()));
@@ -2706,7 +2708,7 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
             }
             request = {};
             http::response rejected{.status = 425, .body = "Too Early\n"};
-            state.respond(id, rejected);
+            state.respond(id, found->second, rejected);
             continue;
         }
         const auto* routed = dispatch.reports
@@ -2726,7 +2728,7 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
                     return false;
                 }
                 state.buffered -= bytes;
-                state.respond(id, reply);
+                state.respond(id, found->second, reply);
                 return true;
             },
             routed,
@@ -2913,7 +2915,7 @@ task<bool> run_server(
                     accepted = result.response.status >= 200 && result.response.status < 300;
                     const bool marked = until_handoff && !switching && accepted && result.response.handoff
                                         && !stream.flow && !result.error && !stream.connect_request;
-                    state.respond(result.id, result.response);
+                    state.respond(result.id, stream, result.response);
                     if ((handoff || marked) && state.streams.contains(result.id) && !state.resets.contains(result.id))
                     {
                         state.switch_stream = result.id;
@@ -2952,7 +2954,7 @@ task<bool> run_server(
                     flow.informational.clear();
                     if (flow.head && (!flow.suppress || flow.finished))
                     {
-                        state.respond(id, *flow.head, true);
+                        state.respond(id, stream, *flow.head, true);
                         flow.head.reset();
                     }
                     if (std::exchange(flow.resume, false) && std::exchange(flow.deferred, false))
