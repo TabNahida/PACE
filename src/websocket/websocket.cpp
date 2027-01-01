@@ -1052,15 +1052,11 @@ struct basic_stream<Transport>::implementation
         return reinterpret_cast<char*>(input.data());
     }
 
-    void received(std::size_t count)
+    void received(std::size_t count) noexcept
     {
         if (count == no_input)
         {
             return;
-        }
-        if (!count)
-        {
-            invalid("WebSocket EOF without a complete closing frame");
         }
         input_end += count;
     }
@@ -1945,6 +1941,8 @@ struct basic_stream<Transport>::implementation
             co_return receive_result<batch>{};
         }
         std::exception_ptr failure;
+        // A zero-length read is an abnormal EOF even between messages.
+        // Exit the parser with a status, sharing the usual close reporting.
         std::uint16_t code = 0;
         const auto& cancellation = co_await current_token{};
         try
@@ -1961,7 +1959,7 @@ struct basic_stream<Transport>::implementation
                 }
                 check();
                 frame_info frame;
-                for (std::size_t need = 2; !parse_frame(state, frame, need, batch && filled != 0);)
+                for (std::size_t need = 2; buffered() < need || !parse_frame(state, frame, need, batch && filled != 0);)
                 {
                     if constexpr (batch)
                     {
@@ -1970,44 +1968,54 @@ struct basic_stream<Transport>::implementation
                             co_return filled;
                         }
                     }
-                    while (buffered() < need)
-                    {
-                        cancellation.throw_if_cancelled();
+                    cancellation.throw_if_cancelled();
+                    std::size_t count = no_input;
 #if defined(__linux__)
-                        if constexpr (std::is_same_v<Wire, implementation> && relay_access::spliceable<Transport>)
+                    if constexpr (std::is_same_v<Wire, implementation> && relay_access::spliceable<Transport>)
+                    {
+                        // A tunnel exposes TCP only after its Upgrade read-ahead is drained.
+                        auto* socket = relay_access::forwarded_socket(transport, true);
+                        if (socket && tcp::read_hint::completion(*socket))
                         {
-                            // A tunnel exposes TCP only after its Upgrade read-ahead is drained.
-                            auto* socket = relay_access::forwarded_socket(transport, true);
-                            if (socket && tcp::read_hint::completion(*socket))
+                            const auto space = read_space();
+                            const auto result = co_await tcp::read_hint::post(*socket, space);
+                            if (!result.supported)
                             {
-                                const auto space = read_space();
-                                const auto result = co_await tcp::read_hint::post(*socket, space);
-                                if (!result.supported)
+                                count = co_await tcp::read_hint::retry(*socket, space);
+                            }
+                            else
+                            {
+                                if (result.error)
                                 {
-                                    received(co_await tcp::read_hint::retry(*socket, space));
-                                }
-                                else
-                                {
-                                    if (result.error)
+                                    if constexpr (with_result)
                                     {
-                                        if constexpr (with_result)
-                                        {
-                                            // The throwing path closes in the exception handler below.
-                                            transport.close();
-                                        }
-                                        co_return result_access::fail<with_result, receive_result<batch>>(
-                                            result.error.code(),
-                                            "TCP read_some"
-                                        );
+                                        // The throwing path closes in the exception handler below.
+                                        transport.close();
                                     }
-                                    received(static_cast<std::size_t>(result.value));
+                                    co_return result_access::fail<with_result, receive_result<batch>>(
+                                        result.error.code(),
+                                        "TCP read_some"
+                                    );
                                 }
-                                continue;
+                                count = static_cast<std::size_t>(result.value);
                             }
                         }
-#endif
-                        received(co_await read_input(wire, read_space()));
                     }
+#endif
+                    if (count == no_input)
+                    {
+                        count = co_await read_input(wire, read_space());
+                    }
+                    if (!count)
+                    {
+                        code = 1002;
+                        break;
+                    }
+                    received(count);
+                }
+                if (code)
+                {
+                    break;
                 }
                 const auto size = frame.size;
                 // A peer may close in the middle of a fragmented message. Only
@@ -2038,14 +2046,15 @@ struct basic_stream<Transport>::implementation
                             wire,
                             direct ? as_writable_bytes(std::span<char>(payload + offset, size - offset)) : read_space()
                         );
+                        if (!count)
+                        {
+                            code = 1002;
+                            break;
+                        }
                         if (direct)
                         {
                             if (count != no_input)
                             {
-                                if (!count)
-                                {
-                                    invalid("WebSocket EOF without a complete closing frame");
-                                }
                                 offset += count;
                             }
                             continue;
@@ -2055,6 +2064,10 @@ struct basic_stream<Transport>::implementation
                         std::copy_n(input_data() + input_begin, part, payload + offset);
                         input_begin += part;
                         offset += part;
+                    }
+                    if (code)
+                    {
+                        break;
                     }
                 }
                 if (frame.masked)
@@ -2161,7 +2174,7 @@ struct basic_stream<Transport>::implementation
             }
             throw;
         }
-        if (code && upgraded && !close_sent)
+        if (report && code && upgraded && !close_sent)
         {
             try
             {
@@ -2174,8 +2187,24 @@ struct basic_stream<Transport>::implementation
                 // The close frame is best effort; the protocol error is rethrown below.
             }
         }
-        transport.close();
-        std::rethrow_exception(failure);
+        if (report)
+        {
+            transport.close();
+        }
+        if (failure)
+        {
+            std::rethrow_exception(failure);
+        }
+        // EOF without a Close frame is still a protocol error. Resolve it
+        // only after the best-effort Close, without unwinding to send it.
+        if constexpr (with_result)
+        {
+            co_return result<receive_result<batch>>::failure(std::make_error_code(std::errc::protocol_error));
+        }
+        else
+        {
+            invalid("WebSocket EOF without a complete closing frame");
+        }
     }
 };
 
@@ -3000,7 +3029,7 @@ task<void> accept_upgrade(
 {
     const bool http1 = request.version.starts_with("HTTP/1.");
     unsigned status = 400;
-    std::string key;
+    std::string_view key;
     upgrade_request offered{request.target, std::string(request.header("host")), {}, {}};
     try
     {
@@ -3040,6 +3069,7 @@ task<void> accept_upgrade(
     http::response switching;
     switching.status = 101;
     switching.content_type.clear();
+    switching.headers.reserve(2);
     switching.headers.push_back({"Upgrade", "websocket"});
     switching.headers.push_back({"Sec-WebSocket-Accept", accept_key(key)});
     std::string selected;
@@ -3055,7 +3085,30 @@ task<void> accept_upgrade(
     auto upgraded = co_await writer.accept_tunnel(std::move(switching));
     tunnel_transport transport(std::move(upgraded), std::move(selected));
     basic_stream<tunnel_transport> socket(std::move(transport), role::server, bounds);
-    co_await run_session(handle, socket, nullptr);
+
+    // A switched HTTP/1 connection has no extended CONNECT abort
+    // state. Close the tunnel here on both return and stack unwinding.
+    struct session_guard
+    {
+        tunneled_stream& stream;
+
+        explicit session_guard(tunneled_stream& socket)
+            : stream(socket)
+        {
+        }
+
+        session_guard(const session_guard&) = delete;
+        session_guard& operator=(const session_guard&) = delete;
+        session_guard(session_guard&&) = delete;
+        session_guard& operator=(session_guard&&) = delete;
+
+        ~session_guard()
+        {
+            stream.close();
+        }
+    } guard{socket};
+
+    co_await handle(socket);
 }
 
 #if defined(PACE_HAS_HTTP2) || defined(PACE_HAS_HTTP3)

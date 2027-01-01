@@ -1203,13 +1203,71 @@ TEST_CASE("WebSocket result batches distinguish a peer close from EOF and invali
             {
                 co_await socket.shutdown_write();
             }
-            require((co_await read_frame(socket, pending, false)).first == 0x88, "missing close frame");
+            const auto close = co_await read_frame(socket, pending, false);
+            require(close.first == 0x88, "missing close frame");
+            require(close.second == (clean ? "\x03\xe8" : "\x03\xea"), "wrong WebSocket close code");
             done.finish();
         };
         io.spawn(server());
         io.spawn(client());
         io.run();
         require(done.count == 2, "result batch test incomplete");
+    }
+}
+
+TEST_CASE("WebSocket batches report truncated headers and payloads through both error APIs")
+{
+    const auto full = frame(2, std::string(8192, 'x'));
+    for (const auto prefix : std::array<std::size_t, 4>{1, 7, 9, full.size() - 1})
+    {
+        for (const bool as_result : {false, true})
+        {
+            pace::io_context io;
+            pace::tcp::listener listener(io, {"127.0.0.1", 0});
+            completion done{io};
+            auto server = [&]() -> pace::task<void>
+            {
+                ws::stream socket(co_await listener.accept(), ws::role::server);
+                co_await socket.accept();
+                std::array<ws::message, 2> slots;
+                if (as_result)
+                {
+                    const auto read = co_await socket.receive_batch(pace::as_result, slots);
+                    require(read.error() == std::errc::protocol_error, "truncation accepted as a peer close");
+                }
+                else
+                {
+                    bool failed = false;
+                    try
+                    {
+                        (void)co_await socket.receive_batch(slots);
+                    }
+                    catch (const ws::protocol_error& error)
+                    {
+                        failed = error.close_code() == 1002 && error.code() == std::errc::protocol_error;
+                    }
+                    require(failed, "truncation did not throw the WebSocket protocol error");
+                }
+                require(!socket.is_open() && !socket.peer_close_code(), "EOF invented a peer close");
+                done.finish();
+            };
+            auto client = [&]() -> pace::task<void>
+            {
+                auto socket = co_await pace::tcp::connect(listener.local_endpoint());
+                std::string pending;
+                co_await socket.write_all(pace::as_bytes(request));
+                (void)co_await read_head(socket, pending);
+                co_await socket.write_all(pace::as_bytes(std::string_view(full).substr(0, prefix)));
+                co_await socket.shutdown_write();
+                const auto close = co_await read_frame(socket, pending, false);
+                require(close.first == 0x88 && close.second == "\x03\xea", "truncation did not send Close 1002");
+                done.finish();
+            };
+            io.spawn(server());
+            io.spawn(client());
+            io.run();
+            require(done.count == 2, "truncated frame test incomplete");
+        }
     }
 }
 

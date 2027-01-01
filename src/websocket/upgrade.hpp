@@ -37,7 +37,10 @@ inline std::string accept_key(std::string_view key)
 {
     // SHA-1 is required by RFC 6455 for this public upgrade challenge. It is not
     // used for certificate verification or as a general security primitive.
-    std::string bytes(key);
+    // A 24-character client key, the GUID and padding occupy two blocks.
+    std::string bytes;
+    bytes.reserve(128);
+    bytes.append(key);
     bytes += "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     const std::uint64_t bits = bytes.size() * 8;
     bytes += static_cast<char>(0x80);
