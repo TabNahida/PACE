@@ -1469,6 +1469,18 @@ struct direct_routes
         message.version.clear();
         message.target.clear();
         message.body.clear();
+        // Keep one bounded, empty descriptor in this active batch.
+        // A longer next section replaces it with a freshly filled array.
+        if (message.headers.size() == 1)
+        {
+            auto& field = message.headers.front();
+            if (!field.never_index && field.name.capacity() <= 128 && field.value.capacity() <= 512)
+            {
+                field.name.clear();
+                field.value.clear();
+                return true;
+            }
+        }
         if (message.headers.size() > 1)
         {
             recycle_request_fields(message.headers, head_storage().fields);
@@ -1576,6 +1588,7 @@ framing parse_request_fields(
 {
     if (text.empty())
     {
+        headers.clear();
         return parse_framing(headers, version, true);
     }
     const auto remember = [base = text.data(), offsets](std::size_t index, field_view field)
@@ -1594,7 +1607,14 @@ framing parse_request_fields(
     if (text.empty())
     {
         remember(0, first);
-        http::detail::header_storage::append(headers, first.name, first.value);
+        if (!http::detail::cache_request_fields && !headers.empty())
+        {
+            assign_field(headers.front(), first);
+        }
+        else
+        {
+            http::detail::header_storage::append(headers, first.name, first.value);
+        }
         // With just a Host there are no framing fields. The normal field
         // scanner has already checked syntax, whitespace and count limits.
         if (iequals(first.name, "host"))
@@ -4716,6 +4736,17 @@ struct server_session
     bool transferable = false;
     bool idle = false;
     bool drained = false;
+    // The root owns a fixed stream capability. A live router advertises it
+    // even when none of its current paths stream.
+    const bool may_stream = [&]
+    {
+        if constexpr (std::is_same_v<Handler, handler>)
+        {
+            const auto* root = http::detail::handler_access::get(handle);
+            return root && root->streams();
+        }
+        return false;
+    }();
     // Both budgets begin at the same instant. Only the earlier one can fire while reading a head.
     const bool shorter_head =
         options.header_timeout && (!options.request_timeout || *options.header_timeout < *options.request_timeout);
@@ -4842,7 +4873,10 @@ struct server_session
                 }
                 complete = true;
                 deadline.check();
-                if (shorter_head)
+                // A buffered route with no body or admission hook has already
+                // received every byte. There is no request phase left to arm.
+                if (shorter_head
+                    && (options.admit || may_stream || incoming.frame.chunked || incoming.frame.length.value_or(0)))
                 {
                     // Admission and body reads inherit the original request budget.
                     deadline.start(stream, options.request_timeout, nullptr, now);
@@ -4934,7 +4968,8 @@ struct server_session
                 {
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
-                        if (const auto* route = http::detail::select_stream(site ? *site : handle, message))
+                        if (const auto* route =
+                                may_stream ? http::detail::select_stream(site ? *site : handle, message) : nullptr)
                         {
                             input.compact();
                             if (batch)

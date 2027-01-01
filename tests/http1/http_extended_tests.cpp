@@ -7588,6 +7588,116 @@ TEST_CASE("HTTP/1 starts a buffered task with a live request and orders factory 
     );
 }
 
+TEST_CASE("HTTP/1 a live router can add its first streaming route during a buffered request")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            pace::http::router routes({.dynamic = true});
+            routes.get(
+                "/start",
+                [&]
+                {
+                    routes.post(
+                        "/new",
+                        [](const request&,
+                           pace::http::body_reader& reader,
+                           pace::http::body_writer& writer) -> pace::task<void>
+                        {
+                            std::string body;
+                            for (;;)
+                            {
+                                auto chunk = co_await reader.read();
+                                if (chunk.empty())
+                                {
+                                    break;
+                                }
+                                body += chunk;
+                            }
+                            co_await writer.start({}, body.size());
+                            co_await writer.write(body);
+                        }
+                    );
+                    return pace::http::text("start");
+                }
+            );
+            pace::http1::server_options options;
+            options.bounds.max_body_bytes = 1;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, pace::http::make_handler(routes), options));
+                    const auto wire = co_await raw_exchange(
+                        io,
+                        listener.local_endpoint(),
+                        "GET /start HTTP/1.1\r\nHost: example.test\r\n\r\n"
+                        "POST /new HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\nContent-Length: "
+                        "5\r\n\r\nfresh"
+                    );
+                    require(wire.find("\r\n\r\nstartHTTP/1.1 200") != std::string::npos, "first streamed route");
+                    require(wire.ends_with("\r\n\r\nfresh"), "stream must bypass the buffered request limit");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 read-only pipeline handlers see only the current field slots and framing")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<request> saved;
+            pace::http::handler handle = [&](const request& incoming)
+            {
+                saved.push_back(incoming);
+                return pace::http::text(incoming.target);
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(listener, handle));
+                    const auto wire = co_await raw_exchange(
+                        io,
+                        listener.local_endpoint(),
+                        "GET /one HTTP/1.1\r\nHost: first\r\n\r\n"
+                        "GET /two HTTP/1.1\r\nHost: second.staging.example.test\r\n\r\n"
+                        "POST /three HTTP/1.1\r\nHost: third\r\nX-Only: before\r\nX-Only: after\r\nContent-Length: "
+                        "3\r\n\r\nxyz"
+                        "GET /four HTTP/1.1\r\nX-Now: ok\r\nHost: fourth\r\n\r\n"
+                        "GET /five HTTP/1.1\r\nHost: fifth\r\n\r\n"
+                        "GET /empty HTTP/1.0\r\n\r\n"
+                    );
+                    require(wire.ends_with("/empty"), "pipeline response order");
+                    require(saved.size() == 6, "one call per pipeline head");
+                    require(saved[0].headers.size() == 1 && saved[0].header("Host") == "first", "first copy");
+                    require(
+                        saved[1].headers.size() == 1 && saved[1].header("Host") == "second.staging.example.test",
+                        "long host"
+                    );
+                    require(
+                        saved[2].headers.size() == 4 && saved[2].headers[2].value == "after" && saved[2].body == "xyz",
+                        "duplicate fields and upload retained"
+                    );
+                    require(
+                        saved[3].headers.size() == 2 && saved[3].body.empty() && saved[3].header("X-Only").empty()
+                            && saved[3].header("Host") == "fourth",
+                        "no stale fields"
+                    );
+                    require(saved[4].headers.size() == 1 && saved[4].header("Host") == "fifth", "shrink to one");
+                    require(saved[5].headers.empty() && saved[5].version == "HTTP/1.0", "shrink to zero");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 synchronous handler errors follow complete earlier replies in a pipeline")
 {
     pace::run(
