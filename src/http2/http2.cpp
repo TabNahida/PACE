@@ -1375,8 +1375,38 @@ struct session
         }
     }
 
+    void recycle_request(wire::stream& state) noexcept
+    {
+        if (dispatch)
+        {
+            http::detail::idle_targets::release(state.request().target, dispatch->io.profile());
+            if (state.request().headers.size() > 1)
+            {
+                http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
+            }
+        }
+    }
+
+    // Normal server close without a live body stream. No callback here
+    // may reenter the stream table during a batched release.
+    void retire_buffered(wire::stream& state) noexcept
+    {
+        if (state.counted)
+        {
+            ready.erase(state);
+            buffered -= std::exchange(state.buffered, 0);
+            recycle_request(state);
+            --application_streams;
+        }
+    }
+
     void on_close(int32_t id, wire::stream& state, uint32_t error)
     {
+        if (server && !state.flow && error == wire::no_error)
+        {
+            retire_buffered(state);
+            return;
+        }
         if (server && !state.counted)
         {
             return; // The initial field section never reached the application.
@@ -1449,13 +1479,9 @@ struct session
             }
             discard_input(state);
         }
-        else if (server && dispatch)
+        else if (server)
         {
-            http::detail::idle_targets::release(state.request().target, dispatch->io.profile());
-            if (state.request().headers.size() > 1)
-            {
-                http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
-            }
+            recycle_request(state);
         }
         --application_streams;
     }

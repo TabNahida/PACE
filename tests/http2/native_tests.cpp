@@ -52,6 +52,7 @@ struct basic_events
 
     std::function<void(std::span<indexed_field>)> inspect_fields;
     bool ended_at_begin = false;
+    unsigned individual_closes = 0;
 
     void on_headers_begin(std::int32_t, wire::stream&, wire::block_kind, bool end_stream)
     {
@@ -101,6 +102,7 @@ struct basic_events
 
     void on_close(std::int32_t, wire::stream&, std::uint32_t)
     {
+        ++individual_closes;
     }
 
     wire::body_chunk provide(std::int32_t id, wire::stream&, std::size_t capacity)
@@ -2991,7 +2993,123 @@ TEST_CASE("HTTP/2 TLS pairs complete short bodies only in HPACK and DATA service
     }
     CHECK(h2.engine.connection_send_window() == wire::initial_window - 3);
     CHECK(h2.engine.sent_data_bytes() == 3);
+    CHECK(h2.events.individual_closes == 2);
     CHECK(h2.engine.open_streams().empty());
+}
+
+TEST_CASE("short HTTP/2 replies retain urgency and incremental rotation after a prior turn")
+{
+    struct batch_events : basic_events<false>
+    {
+        unsigned grouped = 0;
+
+        void retire_buffered(wire::stream&) noexcept
+        {
+            ++grouped;
+        }
+    } events;
+
+    wire::engine engine(true, limits{}, events);
+    engine.receive(std::string(wire::client_preface) + frame(wire::settings, 0, 0));
+    const auto send = [&]
+    {
+        std::string bytes;
+        engine.take_output(bytes);
+        return bytes;
+    };
+    (void)send();
+    const auto priority = [&](int id, std::string_view value)
+    {
+        std::string payload;
+        wire::append_uint(payload, id, 4);
+        payload += value;
+        engine.receive(frame(wire::priority_update, 0, 0, payload));
+    };
+    const auto submit = [&](int id)
+    {
+        auto& stream = engine.open_streams().at(id);
+        stream.outgoing = std::to_string(id);
+        engine.submit_response(id, {{":status", "200"}}, {.buffered = stream.outgoing});
+    };
+    const auto head = [](int id) { return frame(wire::headers, wire::flag_end_headers, id, hex("88")); };
+    const auto body = [](int id) { return frame(wire::data, wire::flag_end_stream, id, std::to_string(id)); };
+    engine.receive(frame(wire::headers, 5, 1, get_block) + frame(wire::headers, 5, 3, get_block));
+    priority(1, "u=2, i");
+    priority(3, "u=2, i");
+    std::uint64_t prior = 0;
+    SUBCASE("equal priorities keep out-of-order HEADERS and send DATA in turn")
+    {
+        engine.receive(frame(wire::headers, 5, 5, get_block));
+        priority(5, "u=2, i");
+        submit(5);
+        submit(1);
+        submit(3);
+        wire::output_batch batch;
+        batch.fit_data_to_write = true;
+        engine.take_output(batch);
+        CHECK(batch.bytes == head(5) + head(1) + head(3) + body(1) + body(3) + body(5));
+        CHECK(events.grouped == 3);
+    }
+    SUBCASE("a previously served sibling means the next incremental gets the first turn")
+    {
+        submit(3);
+        CHECK(send() == head(3) + body(3));
+        engine.receive(frame(wire::headers, 5, 5, get_block));
+        priority(5, "u=2, i");
+        submit(1);
+        submit(5);
+        CHECK(send() == head(1) + head(5) + body(5) + body(1));
+        CHECK(events.individual_closes == 3);
+    }
+    SUBCASE("a late nonincremental peer wins the tie before any short DATA is committed")
+    {
+        engine.receive(frame(wire::headers, 5, 5, get_block));
+        submit(1);
+        submit(3);
+        submit(5);
+        priority(5, "u=2");
+        CHECK(send() == head(1) + head(3) + head(5) + body(5) + body(1) + body(3));
+        CHECK(events.individual_closes == 3);
+    }
+    SUBCASE("a fairness turn inside the batch keeps the ordinary DATA scheduler")
+    {
+        engine.receive(frame(wire::headers, 5, 5, get_block));
+        const std::string fill(wire::initial_window, 'a');
+        engine.submit_response(5, {{":status", "200"}}, {.buffered = fill});
+        (void)send();
+        REQUIRE(engine.sent_data_bytes() == fill.size());
+        prior = fill.size();
+        engine.receive(frame(wire::window_update, 0, 0, hex("0000ffff")));
+        engine.receive(frame(wire::headers, 5, 7, get_block));
+        priority(7, "u=2, i");
+        submit(1);
+        submit(3);
+        submit(7);
+        CHECK(send() == head(1) + head(3) + head(7) + body(1) + body(3) + body(7));
+        CHECK(events.individual_closes == 4);
+    }
+    SUBCASE("a blocked peer leaves all staged DATA for the normal scheduler")
+    {
+        engine.receive(frame(wire::headers, 5, 5, get_block));
+        priority(5, "u=2, i");
+        engine.receive(frame(wire::settings, 0, 0, hex("000400000000")));
+        (void)send();
+        engine.receive(frame(wire::window_update, 0, 1, hex("00000001")));
+        engine.receive(frame(wire::window_update, 0, 5, hex("00000001")));
+        submit(1);
+        submit(3);
+        submit(5);
+        CHECK(send() == head(1) + head(3) + head(5) + body(1) + body(5));
+        CHECK(engine.credit_starved());
+        CHECK(events.grouped == 0);
+        engine.receive(frame(wire::window_update, 0, 3, hex("00000001")));
+        CHECK(send() == body(3));
+        CHECK(events.individual_closes == 3);
+    }
+    CHECK(events.individual_closes + events.grouped == (prior ? 4 : 3));
+    CHECK(engine.connection_send_window() == wire::initial_window - 3);
+    CHECK(engine.sent_data_bytes() == prior + 3);
+    CHECK(engine.open_streams().empty());
 }
 
 TEST_CASE("HTTP/2 TLS DATA shares a single wire budget across control, gathered and streamed bytes")

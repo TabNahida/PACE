@@ -441,6 +441,20 @@ public:
         rows_.erase(pos);
     }
 
+    // Every remaining node belongs to a verified complete turn. No
+    // lookup can occur during a nonthrowing, application-private release.
+    template <class Release>
+    void retire_all(Release release) noexcept
+    {
+        cursor_.reset();
+        slots_.clear();
+        while (!rows_.empty())
+        {
+            release(rows_.front().second);
+            rows_.pop_front();
+        }
+    }
+
     void trim_idle()
     {
         if (empty() && slots_.capacity() > default_frame_size / sizeof(slot))
@@ -2434,21 +2448,38 @@ private:
         }
     }
 
-    // A gathered TLS write with only complete, short replies can finish
-    // each response next to its HEADERS without changing the order of
-    // either HPACK updates or DATA service. Do not commit a partial plan.
-    void pair_replies(std::string& output)
+    // Server sessions can retire a complete turn without stream callbacks.
+    // Other handlers still receive on_close for every individual stream.
+    static constexpr bool batch_retirement = requires(Handler& handler, stream& item) {
+        { handler.retire_buffered(item) } noexcept;
+    };
+
+    // A batch of equal-priority short replies can retire in stream order.
+    // Validate the entire turn before exposing any DATA. In particular an
+    // incremental cursor ahead of the first stream can reorder this turn.
+    // Plain, single-stream and prioritized writes retain HEADERS first.
+    // Gathered TLS writes without priorities keep bodies next to their heads.
+    template <bool headers_first>
+    void batch_short_replies(std::string& output)
     {
         auto heads = std::string_view(queued);
         const auto limit = std::min(batch_size, bounds.max_queued_output_bytes);
-        if (failed || prioritized || streams.size() < 2 || heads.empty() || heads.size() >= limit)
+        if (failed || streams.empty() || heads.empty() || heads.size() >= limit)
         {
             return;
         }
         auto room = limit - heads.size();
         auto credit = send_window;
         auto sent = data_bytes;
+        const auto first_priority = streams.begin()->second.priority;
+        if (headers_first && first_priority.incremental
+            && streams.begin()->first <= last_incremental[first_priority.urgency])
+        {
+            return;
+        }
         output.clear();
+        // A single stream needs no staging once its own checks pass.
+        auto& frames = headers_first && streams.size() == 1 ? queued : output;
         for (const auto& [id, item] : streams)
         {
             const auto payload = item.body.buffered;
@@ -2460,29 +2491,64 @@ private:
             {
                 return;
             }
-            const auto head = read_frame_header(heads);
-            if (!head || head->type != headers || head->flags != flag_end_headers || head->stream_id != id
-                || head->length > heads.size() - frame_header_size)
+            if constexpr (headers_first)
             {
-                return;
+                if (item.priority.urgency != first_priority.urgency
+                    || item.priority.incremental != first_priority.incremental
+                    || payload.size() != item.outgoing.size())
+                {
+                    return;
+                }
             }
-            const auto prefix = frame_header_size + head->length;
-            output.append(heads.substr(0, prefix));
-            heads.remove_prefix(prefix);
-            write_frame(output, data, flag_end_stream, id, payload);
+            else
+            {
+                const auto head = read_frame_header(heads);
+                if (!head || head->type != headers || head->flags != flag_end_headers || head->stream_id != id
+                    || head->length > heads.size() - frame_header_size)
+                {
+                    return;
+                }
+                const auto prefix = frame_header_size + head->length;
+                output.append(heads.substr(0, prefix));
+                heads.remove_prefix(prefix);
+            }
+            write_frame(frames, data, flag_end_stream, id, payload);
             credit -= count;
             sent += payload.size();
             room -= frame_header_size + payload.size();
         }
-        if (!heads.empty())
+        if constexpr (headers_first)
         {
-            return;
+            if (!output.empty())
+            {
+                queued.append(output);
+            }
         }
-        queued.swap(output);
-        for (auto remaining = streams.size(); remaining && !failed; --remaining)
+        else
         {
-            const auto first = streams.begin();
-            finish_data(first, body_status::end, first->second.body.buffered.size());
+            if (!heads.empty())
+            {
+                return;
+            }
+            queued.swap(output);
+        }
+        // No flow, observer or trailer needs a per-frame notification.
+        // Each DATA is final, and no fairness turn fell inside this batch.
+        // Preserve ordinary close events for handlers that need them.
+        if constexpr (batch_retirement)
+        {
+            send_window = credit;
+            data_bytes = sent;
+            last_incremental[first_priority.urgency] = std::prev(streams.end())->first;
+            streams.retire_all([&](stream& item) noexcept { events_.retire_buffered(item); });
+        }
+        else
+        {
+            for (auto remaining = streams.size(); remaining && !failed; --remaining)
+            {
+                const auto first = streams.begin();
+                finish_data(first, body_status::end, first->second.body.buffered.size());
+            }
         }
     }
 
@@ -2623,9 +2689,16 @@ private:
         {
             retire(id, no_error);
         }
-        if (batch && batch->fit_data_to_write && server)
+        if (server)
         {
-            pair_replies(output);
+            if (!prioritized && batch && batch->fit_data_to_write && streams.size() > 1)
+            {
+                batch_short_replies<false>(output);
+            }
+            else if constexpr (batch_retirement)
+            {
+                batch_short_replies<true>(output);
+            }
         }
         produce(batch);
         if (batch)
