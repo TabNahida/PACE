@@ -3,8 +3,9 @@
 #include "runtime/idle_cache.hpp"
 
 #include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <memory>
 
@@ -15,11 +16,12 @@ namespace pace::http3
 class stream_nodes : private pace::detail::idle_cache
 {
 public:
-    static constexpr std::size_t max_cached = 16;
+    static constexpr std::size_t default_limit = 16;
+    static constexpr std::size_t worker_limit = 64;
 
     explicit stream_nodes(std::size_t limit) noexcept
         : idle_cache(trim)
-        , limit_(static_cast<std::uint8_t>(std::min(limit, max_cached)))
+        , limit_(static_cast<std::uint8_t>(std::min(limit, worker_limit)))
     {
     }
 
@@ -41,9 +43,9 @@ public:
     {
         if (n == 1 && count_ && release_ == release<T>)
         {
-            --count_;
+            auto* block = pop();
             cold_ = std::min(cold_, count_);
-            return static_cast<T*>(nodes_[count_]);
+            return static_cast<T*>(block);
         }
         return std::allocator<T>{}.allocate(n);
     }
@@ -51,25 +53,37 @@ public:
     template <class T>
     void deallocate(T* block, std::size_t n) noexcept
     {
-        if (n == 1 && count_ < limit_ && (!count_ || release_ == release<T>))
+        if (n == 1 && sizeof(T) >= sizeof(void*) && count_ < limit_ && (!count_ || release_ == release<T>))
         {
             if (!count_)
             {
                 watch();
                 release_ = release<T>;
             }
-            nodes_[count_++] = block;
+            // The container has already destroyed this node. Store only a
+            // free-list link in its storage, without alignment assumptions.
+            std::memcpy(static_cast<void*>(block), static_cast<const void*>(&head_), sizeof(head_));
+            head_ = block;
+            ++count_;
             return;
         }
         std::allocator<T>{}.deallocate(block, n);
     }
 
 private:
+    void* pop() noexcept
+    {
+        --count_;
+        auto* block = head_;
+        std::memcpy(static_cast<void*>(&head_), block, sizeof(head_));
+        return block;
+    }
+
     void reduce(std::size_t keep) noexcept
     {
         while (count_ > keep)
         {
-            release_(nodes_[--count_]);
+            release_(pop());
         }
     }
 
@@ -89,7 +103,7 @@ private:
         std::allocator<T>{}.deallocate(static_cast<T*>(block), 1);
     }
 
-    std::array<void*, max_cached> nodes_{};
+    void* head_ = nullptr;
     const std::uint8_t limit_;
     std::uint8_t count_ = 0;
     std::uint8_t cold_ = 0;

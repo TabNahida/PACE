@@ -66,7 +66,8 @@ int main()
 | Linux QUIC native batch receive slots, 64 KiB each | 8 | 4 | 2 | 8 |
 | Additional QUIC send blocks per worker during bursts, 64 KiB each | 8 | 8 | 0 | 8 |
 | Completed QUIC packet buffers per port, up to 2 KiB each | 64 | 32 | 8 | 64 |
-| Idle HTTP/3 nodes per pool, four pools per connection | 16 | 8 | 2 | 16 |
+| Idle HTTP/3 nodes per connection-local pool | 16 | 8 | 2 | 16 |
+| Idle HTTP/3 nodes per shared server pool on each worker | 64 | 64 | 0 | 64 |
 | Largest fraction of UDP capacity eligible for compaction | off | 1/16 | 1/4 | 1/4 for the default 64 KiB |
 | Reuse the default UDP receive window per thread | no | no | yes | yes |
 | Cleartext HTTP/2 read scratch, 64 KiB | per connection | shared | shared | per connection |
@@ -99,7 +100,12 @@ owns its buffer until completion, even while the connection is quiet.
 
 HTTP/2 can release empty parser and output storage after a quiet interval once all streams and writes
 drain. HTTP/2 and HTTP/3 retire unused response metadata independently of each connection's
-compression state. HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
+compression state. On the server, each worker shares three pools of empty HTTP/3 nodes across
+connections, one each for requests, QUIC stream handles and HTTP/3 framing. The priority scheduler
+keeps its own pool per connection. Clients and low-memory servers keep all four pools per connection.
+Only storage from destroyed nodes is reused. The pools grow on demand.
+
+HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
 count observed over the interval. Native QUIC sends draw from four 64 KiB blocks per worker, up to
 two per port. Deep queues of full-sized packets can draw on the shared burst reserve above. Blocks
 are allocated on demand and remain live while any packet references them. When all slots are busy,

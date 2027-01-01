@@ -253,19 +253,41 @@ bool datagrams_negotiated(Transport& transport)
     return quic::detail::driver::datagrams_negotiated(transport);
 }
 
+// Share empty storage only. Each connection owns its live requests,
+// transport handles, wire rows and the scheduler separately.
+struct worker_nodes
+{
+    stream_nodes wire{stream_nodes::worker_limit};
+    stream_nodes requests{stream_nodes::worker_limit};
+    stream_nodes transports{stream_nodes::worker_limit};
+
+    static std::shared_ptr<worker_nodes> acquire(io_context& io, bool server)
+    {
+        if (!server || io.profile() == resource_profile::low_memory || io_context::current() != &io)
+        {
+            return {};
+        }
+        static const auto key = std::make_shared<int>();
+        return std::static_pointer_cast<worker_nodes>(
+            io.local_state(key, [] { return std::make_shared<worker_nodes>(); })
+        );
+    }
+};
+
 // The HTTP/3 engine's handler: the application side of one connection.
 struct session
 {
     limits bounds;
     bool datagrams;
+    std::shared_ptr<worker_nodes> nodes;
     wire::engine<session> engine;
     bool server;
     std::optional<int64_t> goaway;
     http::http_dispatch* dispatch = nullptr;
     stream_nodes request_nodes, transport_nodes;
-    stream_table<stream_state> streams{request_nodes};
+    stream_table<stream_state> streams;
     using transport_map = stream_table<transport_state, quic::detail::driver::signal_watch>;
-    transport_map transports{transport_nodes};
+    transport_map transports;
     std::vector<transport_map::iterator> retiring;
     std::deque<int64_t> ready;
     std::vector<http::response> responses;
@@ -341,24 +363,35 @@ struct session
     // the client may open in all (QUIC MAX_STREAMS).
     std::uint64_t peer_bidi_end = 0, peer_bidi_limit = 0;
 
-    session(const io_context& io, bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
+    session(io_context& io, bool is_server, limits value, bool enable_datagrams, bool enable_webtransport = false)
         : session(
               is_server,
               value,
               enable_datagrams,
               enable_webtransport,
-              pace::detail::limits_for(io.profile()).http3_idle_nodes
+              pace::detail::limits_for(io.profile()).http3_idle_nodes,
+              worker_nodes::acquire(io, is_server)
           )
     {
     }
 
-    session(bool is_server, limits value, bool enable_datagrams, bool enable_webtransport, std::size_t idle_nodes)
+    session(
+        bool is_server,
+        limits value,
+        bool enable_datagrams,
+        bool enable_webtransport,
+        std::size_t idle_nodes,
+        std::shared_ptr<worker_nodes> cache
+    )
         : bounds(validate_limits(value))
         , datagrams(enable_datagrams)
-        , engine(is_server, bounds, *this, enable_datagrams, idle_nodes)
+        , nodes(std::move(cache))
+        , engine(is_server, bounds, *this, enable_datagrams, idle_nodes, nodes ? &nodes->wire : nullptr)
         , server(is_server)
         , request_nodes(idle_nodes)
         , transport_nodes(idle_nodes)
+        , streams(nodes ? nodes->requests : request_nodes)
+        , transports(nodes ? nodes->transports : transport_nodes)
     {
         if (enable_webtransport)
         {

@@ -424,7 +424,7 @@ struct engine_state
     http::detail::shared_head_cache<encoded_head> shared_heads;
 
     stream_nodes wire_nodes, scheduler_nodes;
-    stream_table<wire_stream> streams{wire_nodes};
+    stream_table<wire_stream> streams;
 
     // Among streams of equal urgency, non-incremental responses go first.
     // The last key component keeps the original stream-ID tie break.
@@ -466,13 +466,20 @@ struct engine_state
     std::size_t clock = 0, sent_body_bytes = 0, fair_at = 0;
     std::array<stream_id, 8> last_incremental{};
 
-    engine_state(bool is_server, const limits& value, bool datagrams, std::size_t idle_nodes)
+    engine_state(
+        bool is_server,
+        const limits& value,
+        bool datagrams,
+        std::size_t idle_nodes,
+        stream_nodes* shared_nodes = nullptr
+    )
         : server(is_server)
         , bounds(value)
         , datagrams_enabled(datagrams)
         , compression(value.max_dynamic_table_bytes)
         , wire_nodes(idle_nodes)
         , scheduler_nodes(idle_nodes)
+        , streams(shared_nodes ? *shared_nodes : wire_nodes)
     {
         last_incremental.fill(-1);
     }
@@ -1225,9 +1232,10 @@ public:
         const limits& bounds,
         Handler& handler,
         bool datagrams = true,
-        std::size_t idle_nodes = stream_nodes::max_cached
+        std::size_t idle_nodes = stream_nodes::default_limit,
+        stream_nodes* shared_nodes = nullptr
     )
-        : engine_state(server, bounds, datagrams, idle_nodes)
+        : engine_state(server, bounds, datagrams, idle_nodes, shared_nodes)
         , events_(handler)
     {
         static_assert(engine_handler<Handler>);

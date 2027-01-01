@@ -848,6 +848,42 @@ TEST_CASE("HTTP/3 bounds idle stream and scheduler nodes without limiting active
     }
 }
 
+TEST_CASE("HTTP/3 connections share vacant wire nodes without sharing live state")
+{
+    using pace::http3::stream_nodes;
+    pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+    stream_nodes pool{stream_nodes::worker_limit};
+    detail::engine_state first(true, {}, false, 8, &pool);
+    detail::engine_state second(true, {}, false, 8, &pool);
+    first.queue_head(0, "live", false);
+    for (stream_id id = 4; id <= stream_id{80} * 4; id += 4)
+    {
+        first.queue_head(id, "temporary", false);
+    }
+    for (stream_id id = 4; id <= stream_id{80} * 4; id += 4)
+    {
+        first.close(id, no_error);
+    }
+    CHECK(pool.retained() == stream_nodes::worker_limit);
+    CHECK(first.wire_nodes.retained() == 0);
+    CHECK(worker.poll_timeout(-1) == 0);
+
+    // Both connections have a live stream numbered zero. A recycled node
+    // must be empty before the other connection schedules its response.
+    second.queue_head(0, "other", false);
+    CHECK(pool.retained() == stream_nodes::worker_limit - 1);
+    CHECK(first.streams.at(0).output.framing.bytes() == "live");
+    CHECK(second.streams.at(0).output.framing.bytes() == "other");
+    second.close(0, no_error);
+    CHECK(worker.poll_timeout(-1) == 0);
+    CHECK(pool.retained() == 1);
+    CHECK(worker.poll_timeout(-1) == -1);
+    CHECK(pool.retained() == 0);
+    CHECK(first.streams.at(0).output.framing.bytes() == "live");
+    first.close(0, no_error);
+    CHECK(pool.retained() == 1);
+}
+
 TEST_CASE("HTTP/3 serves ready rows in ID order across gaps, resets and late arrivals")
 {
     detail::engine_state state(true, {}, false, 8);
