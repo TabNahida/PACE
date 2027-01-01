@@ -1,6 +1,7 @@
 #pragma once
 
 #include "quic/core/send_allocator.hpp"
+#include "runtime/idle_cache.hpp"
 
 #include <array>
 #include <bit>
@@ -34,12 +35,56 @@ class stream_index
         return static_cast<std::size_t>(ordinal + ordinal / 128 + ordinal / 16'384 + 3 * (id % 4)) & (width - 1);
     }
 
+    // A worker can lend the empty array from a drained burst to the next
+    // burst. Do not register a connection or its live owners for maintenance.
+    struct spare_window final : pace::detail::idle_cache
+    {
+        static inline thread_local bool retired = false;
+        std::unique_ptr<owner[]> slots;
+        std::size_t width = 0;
+
+        spare_window() noexcept
+            : idle_cache(trim)
+        {
+        }
+
+        spare_window(const spare_window&) = delete;
+        spare_window& operator=(const spare_window&) = delete;
+
+        ~spare_window()
+        {
+            retired = true;
+        }
+
+        static spare_window& local() noexcept
+        {
+            static thread_local spare_window cache;
+            return cache;
+        }
+
+        static bool trim(idle_cache& entry) noexcept
+        {
+            auto& cache = static_cast<spare_window&>(entry);
+            cache.slots.reset();
+            cache.width = 0;
+            return false;
+        }
+
+        void store(std::unique_ptr<owner[]> empty, std::size_t capacity) noexcept
+        {
+            slots = std::move(empty);
+            width = capacity;
+            watch();
+        }
+    };
+
     struct window
     {
         std::array<owner, initial> small;
         std::unique_ptr<owner[]> large;
         std::map<std::uint64_t, owner, std::less<>, send_allocator<entry>> sparse;
-        std::size_t width = initial;
+        std::uint16_t width = initial;
+        std::uint16_t peak = 0;
         std::size_t count = 0;
 
         std::span<owner> slots() noexcept
@@ -49,9 +94,25 @@ class stream_index
 
         void grow()
         {
-            const auto next = width * 2;
-            auto expanded = std::make_unique<owner[]>(next);
-            // Doubling preserves every previously distinct low-bit index.
+            auto next = static_cast<std::uint16_t>(width * 2);
+            std::unique_ptr<owner[]> expanded;
+            // Only a connection that previously needed this capacity can
+            // skip growth steps. One small burst consumes the hint.
+            if (width == initial && peak && !spare_window::retired)
+            {
+                auto& cache = spare_window::local();
+                if (cache.width == peak && cache.slots)
+                {
+                    next = peak;
+                    expanded = std::move(cache.slots);
+                }
+            }
+            if (!expanded)
+            {
+                expanded = std::make_unique<owner[]>(next);
+            }
+            peak = 0;
+            // Growth by a power of two preserves distinct low-bit indices.
             for (auto& stream : slots())
             {
                 if (stream)
@@ -63,7 +124,7 @@ class stream_index
             width = next;
         }
 
-        void trim() noexcept
+        void trim(bool reuse) noexcept
         {
             // Leave headroom after a contraction. If older streams alias a
             // slot, retry at a lower occupancy rather than allocating here.
@@ -91,7 +152,15 @@ class stream_index
                     small[position(stream->id, initial)] = std::move(stream);
                 }
             }
-            large.reset();
+            if (reuse && peak && !spare_window::retired)
+            {
+                spare_window::local().store(std::move(large), width);
+            }
+            else
+            {
+                large.reset();
+                peak = 0;
+            }
             width = initial;
             // Reclaim the tree nodes of long-lived streams displaced by
             // the burst. Leave a collision in the tree, just as on insert.
@@ -150,6 +219,11 @@ public:
         return table_ ? table_->count : static_cast<std::size_t>(single_ != nullptr);
     }
 
+    std::size_t indexed_slots() const noexcept
+    {
+        return table_ ? table_->width : 0;
+    }
+
     bool empty() const noexcept
     {
         return size() == 0;
@@ -184,7 +258,7 @@ public:
         ++table_->count;
     }
 
-    void erase(std::uint64_t id)
+    void erase(std::uint64_t id, bool reuse = false)
     {
         if (!table_)
         {
@@ -215,9 +289,16 @@ public:
         {
             table_.reset();
         }
-        else
+        else if (table_->width > 2 * initial)
         {
-            table_->trim();
+            if (reuse && table_->count == table_->width / 2)
+            {
+                table_->peak = table_->width;
+            }
+            else
+            {
+                table_->trim(reuse);
+            }
         }
     }
 

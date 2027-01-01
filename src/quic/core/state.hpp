@@ -2137,6 +2137,8 @@ struct connection_state
     std::shared_ptr<local_port> close_output;
     std::uint64_t close_sequence{};
     bool version_locked{}, peer_validated{};
+    // Only socket workers can donate empty stream windows after a burst.
+    bool reuse_stream_windows{};
     std::optional<wire::protection> original_rx;
     stream_index<stream_buffer> streams;
     // Out-of-order STREAM fragments held across all streams. 8192 fragments cost under 1 MB of overhead per

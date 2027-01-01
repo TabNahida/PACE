@@ -10645,6 +10645,64 @@ TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit an
     CHECK(*c.stream_fragments == 0);
 }
 
+TEST_CASE("QUIC workers reuse a drained stream window without pinning live streams")
+{
+    using namespace quic::detail;
+    for (const auto profile : {pace::resource_profile::balanced, pace::resource_profile::low_memory})
+    {
+        pace::io_context io(pace::io_backend::automatic, profile);
+        auto exercise = [&]() -> pace::task<void>
+        {
+            pace::detail::cache_maintenance worker{std::chrono::milliseconds{0}};
+            paced_test_connection test(io);
+            auto& streams = test.state->streams;
+            auto retained = std::make_shared<stream_buffer>();
+            retained->id = 2;
+            streams.insert(retained);
+            const auto open = [&](std::uint64_t first, std::uint64_t count)
+            {
+                for (std::uint64_t i = 0; i < count; ++i)
+                {
+                    auto stream = std::make_shared<stream_buffer>();
+                    stream->id = first + 4 * i;
+                    streams.insert(stream);
+                }
+            };
+            const auto retire = [&](std::uint64_t first)
+            {
+                std::weak_ptr<stream_buffer> old = streams.at(first);
+                for (std::uint64_t i = 0; i < 64; ++i)
+                {
+                    auto stream = streams.at(first + 4 * i);
+                    stream->finish = stream->fin_acked = true;
+                    stream->final_size = 0;
+                    test.state->release(*stream);
+                }
+                CHECK(old.expired());
+                REQUIRE(streams.size() == 1);
+                CHECK(streams.at(2) == retained);
+                CHECK(streams.indexed_slots() == 8);
+            };
+
+            open(0, 64);
+            CHECK(streams.indexed_slots() == 128);
+            retire(0);
+            open(256, 8);
+            CHECK(streams.indexed_slots() == (profile == pace::resource_profile::low_memory ? 16 : 128));
+            open(288, 56);
+            retire(256);
+            (void)worker.poll_timeout(-1);
+            open(512, 8);
+            CHECK(streams.indexed_slots() == 16);
+            CHECK(streams.at(2) == retained);
+            io.stop();
+            co_return;
+        };
+        io.spawn(exercise());
+        io.run();
+    }
+}
+
 TEST_CASE("QUIC stream IDs survive direct-slot collisions, contraction and 0-RTT-style reuse")
 {
     using namespace quic::detail;

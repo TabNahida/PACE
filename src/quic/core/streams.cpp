@@ -440,7 +440,7 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
     }
     // Coalesce closed IDs by initiator and direction, so late retransmissions cannot reopen streams.
     insert_number(closed_streams[s.id % 4], s.id / 4);
-    streams.erase(s.id);
+    streams.erase(s.id, reuse_stream_windows);
 }
 
 void connection_state::reset_received(stream_buffer& s, std::uint64_t code)

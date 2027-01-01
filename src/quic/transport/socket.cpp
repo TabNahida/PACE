@@ -819,6 +819,7 @@ connection_io::connection_io(std::shared_ptr<endpoint> owner)
     , events(engine_of(*this).io)
     , incoming_stream(engine_of(*this).io)
 {
+    reuse_stream_windows = engine_of(*this).io.profile() != resource_profile::low_memory;
 }
 
 connection_io::~connection_io()
