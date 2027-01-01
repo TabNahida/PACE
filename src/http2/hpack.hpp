@@ -53,6 +53,18 @@ struct hpack_encoding
     bool generated_date = false;
 };
 
+// A hint for the four standard response fields in independent mode.
+// Positions are valid only for the same fields and encoder revision. No
+// literal or serialized field block is kept between submissions.
+struct hpack_indices
+{
+    std::array<std::uint8_t, 4> positions{};
+    std::uint8_t count = 0;
+    bool generated_date = false;
+    bool seen = false;
+    std::uint64_t revision = 0;
+};
+
 class hpack
 {
 public:
@@ -84,8 +96,10 @@ public:
     std::string encode(const http::header_map& fields);
     std::string_view encode(const http::header_map& fields, hpack_encoding& cached);
 
+    std::string encode(const http::header_map& fields, hpack_indices& hints);
+
 private:
-    std::string encode_fields(const http::header_map& fields, bool index_date);
+    std::string encode_fields(const http::header_map& fields, bool index_date, hpack_indices* hints = nullptr);
     std::optional<indexed_field> lookup(std::size_t index) const;
     void resize(std::size_t capacity);
 

@@ -18,6 +18,8 @@ struct static_field
     std::string_view value;
 };
 
+constexpr std::size_t minimum_date_table = 512;
+
 constexpr std::array<static_field, 62> static_table{{
     {},
     {":authority", ""},
@@ -547,7 +549,7 @@ std::string hpack::encode(const http::header_map& fields)
     return encode_fields(fields, false);
 }
 
-std::string hpack::encode_fields(const http::header_map& fields, bool index_date)
+std::string hpack::encode_fields(const http::header_map& fields, bool index_date, hpack_indices* hints)
 {
     std::string result;
     if (minimum_update_)
@@ -587,6 +589,10 @@ std::string hpack::encode_fields(const http::header_map& fields, bool index_date
         }
         if (exact_index != 0)
         {
+            if (hints && exact_index < 127 && hints->count < hints->positions.size())
+            {
+                hints->positions[hints->count++] = static_cast<std::uint8_t>(exact_index);
+            }
             write_integer(result, exact_index, 7, 128);
             continue;
         }
@@ -605,6 +611,30 @@ std::string hpack::encode_fields(const http::header_map& fields, bool index_date
     return result;
 }
 
+std::string hpack::encode(const http::header_map& fields, hpack_indices& hints)
+{
+    if (hints.count && hints.revision == revision_ && hints.count == fields.size())
+    {
+        // Every field still has a single-byte index. Generate a new block.
+        std::string result(hints.count, '\0');
+        for (unsigned i = 0; i < hints.count; ++i)
+        {
+            result[i] = static_cast<char>(128U | hints.positions[i]);
+        }
+        return result;
+    }
+    hints.count = 0;
+    hints.revision = revision_;
+    const bool index_date = hints.generated_date && hints.seen && capacity_ >= minimum_date_table;
+    hints.seen = true;
+    auto result = encode_fields(fields, index_date, &hints);
+    if (hints.revision != revision_ || hints.count != fields.size())
+    {
+        hints.count = 0;
+    }
+    return result;
+}
+
 std::string_view hpack::encode(const http::header_map& fields, hpack_encoding& cached)
 {
     if (cached.revision != revision_)
@@ -613,7 +643,6 @@ std::string_view hpack::encode(const http::header_map& fields, hpack_encoding& c
         // Promote a generated Date only after this exact head repeats in the same second.
         // A new Date costs 65 table bytes. Avoid churning small tables and retain the first
         // literal only long enough to tell a repeat from a one-off response.
-        constexpr std::size_t minimum_date_table = 512;
         const bool promote = cached.generated_date && capacity_ >= minimum_date_table;
         const bool first = promote && cached.bytes.empty();
         cached.bytes = encode_fields(fields, promote && !first);

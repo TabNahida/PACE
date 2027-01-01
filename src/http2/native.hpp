@@ -1483,13 +1483,7 @@ struct engine_state
         submit_response(id, streams.at(id), fields, body, cached);
     }
 
-    void submit_response(
-        std::int32_t id,
-        stream& item,
-        const http::header_map& fields,
-        body_source body,
-        hpack_encoding* cached
-    )
+    void submit_response(std::int32_t id, stream& item, const http::header_map& fields, body_source body, auto* cached)
     {
         const bool has_body = body.has_body();
         const auto flags = has_body ? flag_none : flag_end_stream;

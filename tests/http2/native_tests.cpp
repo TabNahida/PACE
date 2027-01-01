@@ -458,6 +458,53 @@ TEST_CASE("prepared HPACK fields track insertions and required table size update
     round_trip();
 }
 
+TEST_CASE("HTTP/2 independent field blocks retain only live HPACK positions")
+{
+    hpack encoder;
+    hpack decoder;
+    hpack_indices hints;
+    hints.generated_date = true;
+    pace::http::header_map fields{
+        {":status", "200"},
+        {"content-length", "71"},
+        {"date", "Sun, 06 Nov 1994 08:49:37 GMT"},
+        {"content-type", "text/plain"}
+    };
+    const auto round_trip = [&]
+    {
+        const auto block = encoder.encode(fields, hints);
+        const auto decoded = decoder.decode(block, 1024, 1024, 4);
+        REQUIRE(decoded.error == hpack_error::none);
+        REQUIRE(decoded.fields.size() == fields.size());
+        for (std::size_t i = 0; i < fields.size(); ++i)
+        {
+            CHECK(decoded.fields[i].name == fields[i].name);
+            CHECK(decoded.fields[i].value == fields[i].value);
+            CHECK(decoded.fields[i].never_index == fields[i].never_index);
+        }
+    };
+    round_trip();
+    round_trip();
+    CHECK(hints.count == 0);
+    round_trip();
+    CHECK(hints.count == 4);
+    round_trip();
+    REQUIRE(decoder.decode(encoder.encode({{"x", "new"}}), 1024, 1024, 4).error == hpack_error::none);
+    round_trip();
+    encoder.encoder_limit(0);
+    round_trip();
+    CHECK(hints.count == 0);
+    encoder.encoder_limit(4096);
+    round_trip();
+    round_trip();
+    CHECK(hints.count == 4);
+    fields[1].never_index = true;
+    hints = {};
+    round_trip();
+    round_trip();
+    CHECK(hints.count == 0);
+}
+
 TEST_CASE("HTTP/2 HPACK promotes only a repeated generated Date and follows table changes")
 {
     hpack encoder;

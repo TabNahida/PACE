@@ -858,7 +858,7 @@ struct session
 
     ready_streams ready;
     response_head last_head;
-    hpack_encoding last_encoding;
+    std::conditional_t<http::detail::cache_request_fields, hpack_encoding, hpack_indices> last_encoding;
     http::detail::shared_head_cache<shared_head> shared_heads;
 
     std::vector<http::response> responses;
@@ -1718,17 +1718,28 @@ struct session
         // forwarded heads can also repeat until the upstream date changes.
         const bool shared = !streaming && !no_body && result.body.empty() && result.shared_body;
         bool cacheable = type.size() <= 128 && !tunnel && !type_overridden && result.headers.size() <= (shared ? 8 : 4);
+        // Independent mode only keeps encoded blocks for shared file metadata.
+        // Other user fields take the general encoder on every request.
+        bool share = shared;
+        if constexpr (!http::detail::cache_request_fields)
+        {
+            share = shared && !result.headers.empty();
+            cacheable = cacheable && (share || result.headers.empty());
+        }
         const auto compatible = [length](const shared_head& prior)
         { return !prior.head || prior.head->length == length; };
-        auto* slot = cacheable && shared && length ? &shared_heads.candidate(*length, compatible) : nullptr;
-        auto& encoding = slot ? slot->encoding : last_encoding;
+        auto* slot = cacheable && share && length ? &shared_heads.candidate(*length, compatible) : nullptr;
         const auto date = dated ? std::string_view{} : http::date_field::value();
         const auto matches = [&](const response_head* head)
         { return head && head->matches(result.status, length, type, date, result.headers); };
         const auto* cached = slot ? slot->head.get() : &last_head;
         bool hit = cacheable && matches(cached);
         shared_head::owner* metadata = nullptr;
-        if (!hit && slot && length && shared_head::metadata_only(result.headers))
+        if (!hit && slot && length && !shared_head::metadata_only(result.headers))
+        {
+            cacheable = http::detail::cache_request_fields;
+        }
+        else if (!hit && slot && length)
         {
             metadata = &shared_head::candidate(*length);
             if (matches(metadata->get()))
@@ -1737,8 +1748,8 @@ struct session
                 check_combined_headers((*metadata)->headers, {}, bounds);
                 slot->head = *metadata;
                 cached = slot->head.get();
-                encoding = {};
-                encoding.generated_date = !date.empty();
+                slot->encoding = {};
+                slot->encoding.generated_date = !date.empty();
                 hit = true;
             }
         }
@@ -1785,10 +1796,22 @@ struct session
                     {
                         *metadata = slot->head;
                     }
+                    slot->encoding = {};
+                    slot->encoding.generated_date = !date.empty();
                 }
-                encoding = {};
-                encoding.generated_date = !date.empty();
+                else
+                {
+                    last_encoding = {};
+                    last_encoding.generated_date = !date.empty();
+                }
             }
+        }
+        else if (!http::detail::cache_request_fields && !slot && length)
+        {
+            // The match above checks the current representation length against
+            // the HPACK hint. Regenerate its field in our reusable storage.
+            auto& digits = last_head.headers[1].value;
+            std::to_chars(digits.data(), digits.data() + digits.size(), *length);
         }
         const auto& headers = cacheable ? cached->headers : temporary;
         if (!no_body)
@@ -1838,7 +1861,14 @@ struct session
                 observation->tunnel = true;
             }
         }
-        engine.submit_response(id, state, headers, body, cacheable ? &encoding : nullptr);
+        if (slot)
+        {
+            engine.submit_response(id, state, headers, body, cacheable ? &slot->encoding : nullptr);
+        }
+        else
+        {
+            engine.submit_response(id, state, headers, body, cacheable ? &last_encoding : nullptr);
+        }
         if (!streaming && payload.empty())
         {
             state.mark_data_finished();
