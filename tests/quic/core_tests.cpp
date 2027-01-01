@@ -3401,6 +3401,92 @@ TEST_CASE("QUIC coalesces adjacent immutable runs without skipping another strea
     }
 }
 
+TEST_CASE("QUIC rotates a shared STREAM into the space left by short ready frames")
+{
+    pair test(68);
+    REQUIRE(test.handshake());
+    test.net.run_for(200ms);
+    auto out = open_stream(test.client);
+    auto other = open_stream(test.client);
+    REQUIRE(out);
+    REQUIRE(other);
+    auto& c = *test.client;
+    auto& space = c.space(kind::application);
+    REQUIRE(space.pending.empty());
+    c.pmtu.current = core::ethernet_payload;
+    const auto before = c.buffered_send;
+    const auto room = c.largest_send_mtu() - core::short_header_budget;
+    const auto data = pattern(64000, 19);
+    auto body = std::make_shared<const std::string>(reinterpret_cast<const char*>(data.data()), data.size());
+    REQUIRE(core::write_stream(*out, {}, pace::as_bytes(*body), true, &body) == data.size());
+    body.reset();
+    auto& stream = *out->data;
+    REQUIRE(stream.backlog);
+    REQUIRE(stream.backlog->size() > core::pacing_batch_packets / 2);
+    REQUIRE(stream.backlog->size() <= core::pacing_batch_packets);
+    const auto append = [&](std::size_t length)
+    {
+        c.send_stream(other->data, pattern(length, 4), false);
+        return space.pending.back()->encoded_size();
+    };
+    std::size_t used = 0;
+    SUBCASE("two short frames")
+    {
+        used = append(600);
+        used += append(250);
+    }
+    SUBCASE("the third frame starts another packet")
+    {
+        append(800);
+        append(500);
+        used = append(200);
+    }
+    SUBCASE("all three fit")
+    {
+        used = append(350);
+        used += append(320);
+        used += append(310);
+    }
+    SUBCASE("a longer chain keeps its original slices")
+    {
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            append(175);
+        }
+    }
+    SUBCASE("a retransmission is not a fresh prefix")
+    {
+        append(500);
+        space.pending.back()->latest_packet = 0;
+        append(250);
+    }
+    const auto charged = c.buffered_send;
+    auto held = space.pop_pending(room);
+    CHECK(space.pending.back()->encoded_size() == room - used);
+    CHECK(stream.ready_frames == core::stream_buffer::ready_limit);
+    CHECK(c.buffered_send == charged);
+    buffer received;
+    held->append_stream_data(received);
+    while (!space.pending.empty())
+    {
+        auto frame = space.pop_pending(room);
+        if (frame->stream.get() == &stream)
+        {
+            CHECK(frame->offset == received.size());
+            frame->append_stream_data(received);
+            CHECK(frame->fin == (received.size() == data.size()));
+        }
+        c.settle(frame);
+    }
+    CHECK(received == data);
+    CHECK(stream.acknowledged == 0);
+    c.settle(held);
+    CHECK(stream.fin_acked);
+    CHECK(stream.acknowledged == data.size());
+    CHECK(stream.unsettled == 0);
+    CHECK(c.buffered_send == before);
+}
+
 TEST_CASE("QUIC settles a shifted private run after a reliable reset and a smaller MTU")
 {
     pair test(61);

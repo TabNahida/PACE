@@ -411,6 +411,43 @@ void connection_state::release_datagram(const transmission& frame)
     queued_datagram_bytes -= frame.data.size() - 1;
 }
 
+namespace
+{
+constexpr std::size_t minimum_gap = 128;
+
+// A rotation can follow several short frames in the same packet. Two
+// consecutive frames that cannot share a packet mark a boundary. Replay
+// packing from that boundary in wire order, leaving longer chains to bundle().
+std::size_t rotation_room(const std::deque<item>& pending, std::size_t room, std::size_t tail)
+{
+    constexpr std::size_t lookback = 3;
+    static_assert(lookback <= stream_buffer::ready_limit);
+    auto start = pending.size() - 1;
+    auto size = tail;
+    for (;;)
+    {
+        const auto& previous = *pending[start - 1];
+        const auto length = previous.encoded_size();
+        if (length > room - size)
+        {
+            break;
+        }
+        if (pending.size() - start == lookback || !previous.scheduled || previous.done || previous.transmitted())
+        {
+            return room;
+        }
+        --start;
+        size = length;
+    }
+    for (++start; start < pending.size(); ++start)
+    {
+        const auto length = pending[start]->encoded_size();
+        size = length > room - size ? length : size + length;
+    }
+    return size + minimum_gap <= room ? room - size : room;
+}
+} // namespace
+
 // Rotate a fresh STREAM frame to the tail only when one of this stream's
 // slots leaves the ready queue. Retransmissions and control keep their priority.
 item packet_space::pop_pending(std::size_t frame_budget)
@@ -426,15 +463,14 @@ item packet_space::pop_pending(std::size_t frame_budget)
                 auto& backlog = *stream->backlog;
                 // A lone stream and the interior of a long write already
                 // produce full packets. Only look for gaps when rotating
-                // across streams near the last half-batch of a write.
-                if (frame_budget && backlog.size() <= pacing_batch_packets / 2
+                // across streams near the last batch of a write.
+                if (frame_budget && backlog.size() <= pacing_batch_packets
                     && pending.size() > stream_buffer::ready_limit && !stream->send_reset
                     && backlog.front()->encoded_size() <= frame_budget)
                 {
                     auto room = frame_budget;
                     const auto& last = *pending.back();
                     const auto tail = last.encoded_size();
-                    // Skip tiny gaps and tails already paired with another frame.
                     // An unsent MAX_STREAMS can share the next rotated slice, too.
                     // Only borrow from a run with a successor so the old tail
                     // can rejoin that write through take_aligned().
@@ -443,10 +479,9 @@ item packet_space::pop_pending(std::size_t frame_budget)
                         && backlog.runs.size() > 1
                         && (last.data.front() == static_cast<std::byte>(wire::max_streams_frame::first)
                             || last.data.front() == static_cast<std::byte>(wire::max_streams_frame::last));
-                    if (tail + 128 <= room && (last.scheduled || credit) && !last.done && !last.transmitted()
-                        && pending[pending.size() - 2]->encoded_size() + tail > room)
+                    if (tail + minimum_gap <= room && (last.scheduled || credit) && !last.done && !last.transmitted())
                     {
-                        room -= tail;
+                        room = rotation_room(pending, room, tail);
                     }
                     pending.push_back(backlog.take_aligned(room));
                 }
