@@ -1564,6 +1564,10 @@ struct local_port : std::enable_shared_from_this<local_port>
     // Pin the selected block before appending any bytes.
     const std::shared_ptr<send_slab>& select_slab(std::size_t size) const;
 
+    // An overflow block is owned by the queued flight, outside the idle pool.
+    std::uint64_t last_flight_block{};
+    std::shared_ptr<send_slab> flight_block(std::size_t size);
+
     send_slice acquire_slice(std::size_t size)
     {
         const auto& block = select_slab(size);

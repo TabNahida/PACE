@@ -460,7 +460,12 @@ bool connection_state::assemble_packet(
     {
         // Pin the slab and the current header context before sealing. Contiguous
         // packets on this route only need a single ownership transfer per slot.
-        target = route(socket->select_slab(size), tx->header_key());
+        const auto& block = socket->select_slab(size);
+        // Only sustained full-sized runs need extra contiguous storage.
+        // Subsequent packets find this block at the back of the queue.
+        target = scheduled && !block && s.pending.size() >= pacing_batch_packets / 4
+                     ? route(socket->flight_block(size), tx->header_key())
+                     : route(block, tx->header_key());
         if (target->slab)
         {
             region = target->slab->append(size);

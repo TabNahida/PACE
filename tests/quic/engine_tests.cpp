@@ -1723,6 +1723,26 @@ TEST_CASE("a deep native QUIC queue can borrow contiguous worker storage and rel
     CHECK(pinned.expired());
 }
 
+TEST_CASE("native QUIC bounds transient storage by queue progress and preserves the low memory limit")
+{
+    using namespace quic::detail;
+    constexpr auto per_block = sizeof(send_slab::data) / ethernet_payload;
+    for (const auto limit : {8U, 32U})
+    {
+        local_port port(limit);
+        port.queued = per_block * 2;
+        CHECK_FALSE(port.flight_block(ethernet_payload));
+        fill_packets(port.packets, port.queued);
+        CHECK_FALSE(port.flight_block(base_mtu - 1));
+        CHECK_FALSE(port.flight_block(ethernet_payload + 1));
+        CHECK(static_cast<bool>(port.flight_block(ethernet_payload)) == (limit == 32));
+        port.queued += per_block - 1;
+        CHECK_FALSE(port.flight_block(ethernet_payload));
+        ++port.queued;
+        CHECK(static_cast<bool>(port.flight_block(ethernet_payload)) == (limit == 32));
+    }
+}
+
 TEST_CASE("native QUIC leaves the burst reserve idle for small queues and low memory ports")
 {
     using namespace quic::detail;
@@ -2156,6 +2176,75 @@ TEST_CASE("QUIC recovery accounts for injected packets wider than a UDP length f
     CHECK(c.flight == 0);
     CHECK(c.delivered == before + large + small);
     CHECK(space.sent.empty());
+}
+
+TEST_CASE("native QUIC shares transient blocks across deep STREAM runs only until the queued packets leave")
+{
+    using namespace quic::detail;
+    pace::io_context io(pace::io_backend::automatic, pace::resource_profile::balanced);
+    auto exercise = [&io]() -> pace::task<void>
+    {
+        paced_test_connection test(io);
+        auto& c = *test.state;
+        auto& port = *test.owner->port;
+        auto& packets = port.packets;
+        port.batched = port.writing = true;
+        c.confirmed = c.queued = true;
+        c.pmtu.state = mtu_discovery::phase::complete;
+        c.delivered = test.controller().window = stream_window;
+        c.remote.max_bidi = 4;
+        c.remote.max_data = c.remote.bidi_remote = stream_window;
+
+        // Occupy the two ordinary blocks and the eight pooled burst blocks.
+        constexpr auto per_block = sizeof(send_slab::data) / ethernet_payload;
+        constexpr auto prefix = 10 * per_block;
+        for (std::size_t i = 0; i < prefix; ++i)
+        {
+            auto slice = port.acquire_slice(ethernet_payload);
+            REQUIRE(slice.slab);
+            attach_slice(packets.emplace_back(), std::move(slice));
+            ++port.queued;
+        }
+        REQUIRE_FALSE(port.acquire_slice(ethernet_payload).slab);
+        const auto body = std::make_shared<const std::string>(32768, 's');
+        std::array<stream_state, 4> states;
+        for (auto& state : states)
+        {
+            state.owner = test.state;
+            state.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(state.data);
+            REQUIRE(write_stream(state, {}, pace::as_bytes(*body), true, &body) == body->size());
+        }
+        c.flush<false>();
+        REQUIRE(packets.size() >= prefix + 4);
+        const std::weak_ptr<send_slab> first = packets[prefix].route->slab;
+        REQUIRE_FALSE(first.expired());
+        CHECK(packets[prefix].region.size() >= base_mtu);
+        CHECK(packets[prefix].region.data() + packets[prefix].region.size() == packets[prefix + 1].region.data());
+        for (std::size_t i = 0; i < prefix; ++i)
+        {
+            packets.pop_front();
+            ++port.finished;
+        }
+
+        port.protect_front();
+        auto reader = wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+        for (std::size_t i = 0; i < packets.size(); ++i)
+        {
+            REQUIRE_FALSE(packets[i].number_offset);
+            REQUIRE(reader.open(packets[i].payload(), 1 + c.destination.size(), i));
+        }
+        REQUIRE(port.complete_application_prefix(2) == 2);
+        CHECK_FALSE(first.expired());
+        const auto rest = packets.size();
+        REQUIRE(port.complete_application_prefix(rest) == rest);
+        CHECK(first.expired());
+        CHECK(c.queued_bytes == 0);
+        io.stop();
+        co_return;
+    };
+    io.spawn(exercise());
+    io.run();
 }
 
 TEST_CASE("a paced QUIC run pins exactly its slab and header context across partial submissions")

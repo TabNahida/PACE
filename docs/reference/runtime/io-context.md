@@ -108,8 +108,11 @@ Only storage from destroyed nodes is reused. The pools grow on demand.
 HTTP/3 stream nodes and QUIC send nodes shrink according to the minimum spare
 count observed over the interval. Native QUIC sends draw from four 64 KiB blocks per worker, up to
 two per port. Deep queues of full-sized packets can draw on the shared burst reserve above. Blocks
-are allocated on demand and remain live while any packet references them. When all slots are busy,
-the writer can still send individual buffers with the same queue limits and pacing.
+are allocated on demand and remain live while any packet references them. In profiles with a burst
+reserve, a sustained run of full-sized STREAM packets can share a temporary 64 KiB block when the
+reserve is busy. At most one such block starts per 44 queued datagrams. These blocks are released
+after the flight, outside the idle cache. Other packets can still use individual buffers. Queue
+limits and pacing remain unchanged.
 
 QUIC single-packet and multishot receive paths keep their own buffers. Idle pool budgets do not cap active
 streams, queued packets or flow-control windows. Other allocations also contribute to process memory.

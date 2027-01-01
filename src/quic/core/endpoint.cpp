@@ -831,6 +831,23 @@ const std::shared_ptr<send_slab>& local_port::select_slab(std::size_t size) cons
     return spare->slab;
 }
 
+std::shared_ptr<send_slab> local_port::flight_block(std::size_t size)
+{
+    // Backlog can exceed the reusable slots when several connections flush
+    // together. Bound transient storage even if short sends or route changes
+    // interrupt a run. Charge a block to a whole block's worth of queue entries.
+    constexpr auto per_block = sizeof(send_slab::data) / ethernet_payload;
+    if (cached_limit < 32 || packets.size() < 2 * per_block || size < base_mtu || size > ethernet_payload
+        || queued - last_flight_block < per_block)
+    {
+        return {};
+    }
+    auto block = std::make_shared_for_overwrite<send_slab>();
+    block->writer = this;
+    last_flight_block = queued;
+    return block;
+}
+
 bool endpoint::send(
     udp::endpoint to,
     buffer data,

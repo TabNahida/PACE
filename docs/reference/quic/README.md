@@ -95,7 +95,10 @@ admission and advances the PTO backoff only when a probe enters the send queue. 
 
 CUBIC and NewReno use the measured smoothed RTT, down to one microsecond, to calculate the pacing rate.
 On a native socket, backlogged 1-RTT sends with the identity transform and tracing disabled can encrypt
-directly into a bounded pool of worker-owned buffers. A socket can occupy two 64 KiB blocks out of four per worker. Each packet has its own nonce and authentication tag.
+directly into a bounded pool of worker-owned buffers. A socket can occupy two of four regular 64 KiB blocks per worker.
+[Resource profiles](../runtime/io-context.md) also govern the shared burst reserve. When that reserve fills,
+sustained STREAM runs can use temporary blocks that last only as long as the in-flight writes.
+Each packet has its own nonce and authentication tag.
 The worker also reuses send queue storage and scrubs settled STREAM buffers before caching them for another send.
 The sender can compute AES header masks for several packets together and submit adjacent segments with Linux UDP GSO.
 A due ACK can share a packet with eligible reliable frames. If pacing or the congestion window holds back the
