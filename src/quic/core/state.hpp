@@ -6,6 +6,7 @@
 #include "quic/core/sent_history.hpp"
 #include "quic/core/stream_chunk.hpp"
 #include "quic/core/stream_index.hpp"
+#include "quic/core/stream_reference.hpp"
 #include "quic/core/stream_signals.hpp"
 #include "quic/native/frames.hpp"
 
@@ -403,12 +404,41 @@ struct stream_buffer : stream_end_flags
     bool finish{}, reset{}, read_stopped{}, early{}, released{}, announced{};
     // Released without ending it (driver::park): no RESET_STREAM or STOP_SENDING, later input is discarded.
     bool parked{};
+
+    stream_buffer() = default;
+    stream_buffer(const stream_buffer&) = delete;
+    stream_buffer& operator=(const stream_buffer&) = delete;
+    stream_buffer(stream_buffer&&) = delete;
+    stream_buffer& operator=(stream_buffer&&) = delete;
+
+    ~stream_buffer()
+    {
+        // Invalidate all copies before releasing the backlog. A later stream
+        // can reuse this address or ID without adopting any of these frames.
+        if (sender_.slot_)
+        {
+            sender_.slot_->stream = nullptr;
+        }
+    }
+
+    const stream_reference& observe()
+    {
+        if (!sender_.slot_)
+        {
+            using record = stream_reference::record;
+            sender_.slot_ = std::construct_at(send_allocator<record>{}.allocate(1), record{this, 1});
+        }
+        return sender_;
+    }
+
+private:
+    stream_reference sender_;
 };
 
 struct transmission
 {
     buffer data{};
-    std::weak_ptr<stream_buffer> stream{};
+    stream_reference stream{};
     std::size_t bytes{};
     std::uint64_t offset{};
     bool fin{}, done{}, queued = true, unreliable{}, scheduled{}, datagram{};
@@ -430,7 +460,7 @@ struct transmission
 
     // With an immutable STREAM tail, data stores a copy of the caller's temporary prefix.
     // The header covers both spans and is encoded at packetization.
-    // Recovery can still build the exact frame after its stream weak pointer expires.
+    // Recovery can still build the exact frame after its stream expires.
     std::uint64_t shared_stream_id{};
     std::shared_ptr<const std::byte> shared_payload{};
 
@@ -503,13 +533,12 @@ struct transmission
         {
             return false;
         }
-        if (const auto owner = stream.lock())
+        if (const auto* owner = stream.get())
         {
             return owner->send_reset && offset >= owner->reliable_size;
         }
         // Expired rather than never bound: a frame built without a stream (a test's) has no owner to lose.
-        const std::weak_ptr<stream_buffer> unbound;
-        return stream.owner_before(unbound) || unbound.owner_before(stream);
+        return stream.expired();
     }
 };
 

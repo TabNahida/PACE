@@ -489,7 +489,7 @@ void connection_state::abandon_beyond(stream_buffer& s, std::uint64_t reliable)
         {
             return;
         }
-        if ((content->bytes || content->fin) && content->offset >= reliable && content->stream.lock().get() == &s)
+        if ((content->bytes || content->fin) && content->offset >= reliable && content->stream.get() == &s)
         {
             content->done = true;
             buffered_send -= content->bytes;
@@ -733,7 +733,7 @@ bool finish_stream_tail(
     auto& last = *slot;
     if (!last.shared_payload || last.shared_stream_id != stream.id || !last.scheduled || last.done || last.transmitted()
         || last.fin || last.order + 1 != connection.frames_queued || last.offset + last.bytes != stream.total
-        || slot.use_count() != 1 || last.stream.lock().get() != &stream)
+        || slot.use_count() != 1 || last.stream.get() != &stream)
     {
         return false;
     }
@@ -827,7 +827,7 @@ void connection_state::settle(const item& content)
     {
         settle(part);
     }
-    auto stream = content->stream.lock();
+    auto* stream = content->stream.get();
     // A reset stream gave its share of the send buffer back when it was reset (abandon_output, abandon_beyond).
     if (stream && (!stream->send_reset || content->offset < stream->reliable_size))
     {
@@ -840,6 +840,7 @@ void connection_state::settle(const item& content)
         stream->fin_acked |= content->fin;
         if (stream->released)
         {
+            // This can retire the last owner. Do not use the borrowed pointer below.
             consumed(*stream, 0);
         }
     }
@@ -1126,7 +1127,7 @@ void connection_state::send_stream(
         // must never acknowledge a FIN the peer has not received.
         auto& last = *(s.backlog ? s.backlog->runs.back().first : pending.back());
         const auto copies = s.backlog ? s.backlog->runs.back().count : 1;
-        if (!last.transmitted() && !last.done && last.bytes && last.stream.lock().get() == &s
+        if (!last.transmitted() && !last.done && last.bytes && last.stream.get() == &s
             && last.offset + last.bytes * copies == s.total)
         {
             if (!last.shared_payload)
@@ -1140,7 +1141,7 @@ void connection_state::send_stream(
     // STREAM frames need no owner outside the queue. Publish the complete
     // frame, including its backing, before a deferred flush can see it.
     auto frame = std::allocate_shared<transmission>(send_allocator<transmission>{});
-    frame->stream = stream;
+    frame->stream = stream->observe();
     frame->bytes = stride ? stride : size;
     frame->offset = s.total;
     frame->fin = fin;
@@ -1228,9 +1229,8 @@ bool connection_state::fit_application_frame(packet_space& s, const item& origin
     // Once split, a suffix starting at or beyond Reliable Size would never
     // settle. Retire that charge with the original and requeue only the
     // retained prefix. The final stream size still belongs to RESET_STREAM_AT.
-    if (const auto sender = original->stream.lock(); sender && sender->send_reset
-                                                     && frame.offset < sender->reliable_size
-                                                     && sender->reliable_size - frame.offset < end)
+    if (auto* sender = original->stream.get(); sender && sender->send_reset && frame.offset < sender->reliable_size
+                                               && sender->reliable_size - frame.offset < end)
     {
         const auto keep = static_cast<std::size_t>(sender->reliable_size - frame.offset);
         buffered_send -= end - keep;

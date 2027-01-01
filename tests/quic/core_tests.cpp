@@ -3212,7 +3212,7 @@ TEST_CASE("QUIC rotates released streams and retires each only after its last AC
         {
             REQUIRE_FALSE(space.pending.empty());
             auto frame = space.pending.front();
-            CHECK(frame->stream.lock() == stream);
+            CHECK(frame->stream.get() == stream.get());
             CHECK(frame->offset == i * data.size());
             space.pop_pending();
             if (stream == a && i == 0)
@@ -3383,7 +3383,7 @@ TEST_CASE("QUIC coalesces adjacent immutable runs without skipping another strea
         while (!space.pending.empty())
         {
             auto current = space.pending.front();
-            if (current->stream.lock() == out->data)
+            if (current->stream.get() == out->data.get())
             {
                 REQUIRE(current->offset == received.size());
                 if (current->offset == cut)
@@ -3449,7 +3449,7 @@ TEST_CASE("QUIC settles a shifted private run after a reliable reset and a small
         {
             continue;
         }
-        if (!frame->done && frame->stream.lock() == out->data)
+        if (!frame->done && frame->stream.get() == out->data.get())
         {
             CHECK(frame->offset == bytes.size());
             frame->append_stream_data(bytes);
@@ -3500,7 +3500,7 @@ TEST_CASE("QUIC shifts a pinned run twice across an offset width change before a
     const auto rotate = [&]
     {
         const auto& frame = sent.emplace_front(space.pending.front());
-        if (frame->stream.lock() == out->data)
+        if (frame->stream.get() == out->data.get())
         {
             CHECK(frame->offset == bytes.size());
             frame->append_stream_data(bytes);

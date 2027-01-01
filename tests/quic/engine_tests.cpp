@@ -4591,6 +4591,71 @@ TEST_CASE("failed PTO admissions do not retire a multipath QUIC route")
     CHECK_FALSE(c.usable(1));
 }
 
+TEST_CASE("QUIC outstanding frames lose their stream when a backlog is discarded")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = c.queued = true;
+    auto& packets = c.space(kind::application);
+
+    auto old = std::make_shared<stream_buffer>();
+    for (unsigned i = 0; i <= stream_buffer::ready_limit; ++i)
+    {
+        c.send_stream(old, pace::as_bytes("x"), false);
+    }
+    REQUIRE(old->backlog);
+    const auto queued = packets.pending.front();
+    const auto deferred = old->backlog->front();
+    CHECK_FALSE(queued->abandoned());
+    CHECK_FALSE(deferred->abandoned());
+    const std::weak_ptr<stream_buffer> lifetime = old;
+    old.reset();
+    REQUIRE(lifetime.expired());
+    CHECK(queued->abandoned());
+    CHECK(deferred->abandoned());
+
+    // A replacement can have the same ID following a rejected early flight.
+    // Copies of the old frames must not attach to it or consume its ready slots.
+    const auto replacement = std::make_shared<stream_buffer>();
+    c.send_stream(replacement, pace::as_bytes("next"), true);
+    auto copy = deferred->stream;
+    CHECK(copy.expired());
+    CHECK(copy.get() == nullptr);
+    const auto buffered = c.buffered_send;
+    c.settle(packets.pop_pending());
+    CHECK(c.buffered_send == buffered);
+    CHECK(replacement->acknowledged == 0);
+    CHECK(replacement->ready_frames == 1);
+    CHECK_FALSE(packets.pending.back()->abandoned());
+}
+
+TEST_CASE("QUIC final acknowledgment can retire the last stream owner")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    c.confirmed = c.queued = true;
+    c.remote.max_bidi = 1;
+    auto stream = c.new_stream(quic::stream_type::bidirectional);
+    REQUIRE(stream);
+    stream->final_size = 0;
+    c.send_stream(stream, pace::as_bytes("one"), true);
+    const auto frame = c.space(kind::application).pop_pending();
+    c.release(*stream);
+    const std::weak_ptr<stream_buffer> lifetime = stream;
+    stream.reset();
+    REQUIRE_FALSE(lifetime.expired());
+    c.settle(frame);
+    CHECK(lifetime.expired());
+    CHECK(frame->abandoned());
+    CHECK(c.buffered_send == 0);
+    c.settle(frame);
+    CHECK(c.buffered_send == 0);
+}
+
 TEST_CASE("QUIC packet bundles count skipped queue slots but only own live reliable frames")
 {
     using namespace quic::detail;
@@ -4603,7 +4668,7 @@ TEST_CASE("QUIC packet bundles count skipped queue slots but only own live relia
     auto reset = std::make_shared<stream_buffer>();
     reset->send_reset = true;
     const auto abandoned = test.pending(kind::application, 5);
-    abandoned->stream = reset;
+    abandoned->stream = reset->observe();
     abandoned->bytes = 1;
     c.abandon_floor = 1;
     const auto second = test.pending(kind::application, 10);
@@ -4683,7 +4748,7 @@ TEST_CASE("QUIC aligns a rotated bulk run after the last packet of another strea
                 CHECK(c.flight == test.controller().window);
                 CHECK(port.packets[slots].payload().size() == last);
                 REQUIRE_FALSE(space.pending.empty());
-                CHECK(space.pending.front()->stream.lock() == bulk.data);
+                CHECK(space.pending.front()->stream.get() == bulk.data.get());
                 co_return;
             }
 
@@ -11083,7 +11148,7 @@ TEST_CASE("QUIC completes a newly rotated immutable STREAM tail without crossing
                 c.send_stream(other, pace::as_bytes("next"), true);
                 REQUIRE(write(slice, true) == slice);
                 CHECK(tail->bytes == bytes_before);
-                CHECK(space.pending.back()->stream.lock() == other);
+                CHECK(space.pending.back()->stream.get() == other.get());
             }
             SUBCASE("a retained copy for packet zero cannot change")
             {

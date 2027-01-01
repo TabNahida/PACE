@@ -432,7 +432,7 @@ item packet_space::pop_pending(std::size_t frame_budget)
     frame.queued = false;
     if (std::exchange(frame.scheduled, false))
     {
-        if (const auto stream = frame.stream.lock())
+        if (auto* stream = frame.stream.get())
         {
             if (stream->backlog)
             {
@@ -1804,7 +1804,7 @@ void connection_state::flush()
                 && s.pending.back()->shared_payload)
             {
                 const auto& head = *s.pending.front();
-                const auto stream = s.pending.back()->stream.lock();
+                const auto* stream = s.pending.back()->stream.get();
                 if (stream && stream->ready_frames == slots && stream->backlog && !stream->send_reset && head.scheduled
                     && !head.transmitted()
                     && (s.pending.size() == slots || head.encoded_size() < send_mtu(0) - short_header_budget))
