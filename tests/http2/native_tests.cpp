@@ -43,6 +43,7 @@ std::string frame(std::uint8_t type, std::uint8_t flags, std::int32_t id, std::s
 template <bool replay>
 struct basic_events
 {
+    static constexpr bool stable_buffered_close = true;
     using engine_type = wire::engine<basic_events>;
     engine_type* engine = nullptr;
     // Called when a request's field section ends.
@@ -3438,6 +3439,79 @@ TEST_CASE("HTTP/2 revisits a blocked DATA prefix after resets, stream credit and
     CHECK_FALSE(h2.engine.credit_starved());
     CHECK(h2.engine.connection_send_window() == wire::initial_window - 14);
     CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 adjacent priority winners retain turns, credit and fairness boundaries")
+{
+    server h2;
+    h2.receive(frame(wire::window_update, 0, 0, hex("00040000")));
+    const auto open = [&](std::int32_t id, std::string_view priority)
+    {
+        std::string update;
+        wire::append_uint(update, static_cast<std::uint32_t>(id), 4);
+        update += priority;
+        h2.receive(frame(wire::headers, 5, id, get_block) + frame(wire::priority_update, 0, 0, update));
+    };
+    const auto submit = [&](std::int32_t id, std::size_t length)
+    {
+        auto& item = h2.engine.open_streams().at(id);
+        item.split_body = std::make_shared<const std::string>(length, 'x');
+        h2.engine.submit_response(id, {{":status", "200"}}, {.buffered = *item.split_body});
+    };
+    const auto data_ids = [&]
+    {
+        std::vector<std::uint32_t> ids;
+        for (const auto& parts : frames_of(h2.send()))
+        {
+            if (parts[0] == wire::data)
+            {
+                ids.push_back(parts[2]);
+            }
+        }
+        return ids;
+    };
+    SUBCASE("a nonincremental peer drains before equal-urgency streams rotate")
+    {
+        open(1, "u=2, i");
+        open(3, "u=2, i");
+        open(5, "u=2, i");
+        open(7, "u=2");
+        submit(1, wire::default_frame_size + 1);
+        submit(3, 256);
+        submit(5, 256);
+        submit(7, wire::default_frame_size + 1);
+        CHECK(data_ids() == (std::vector<std::uint32_t>{7, 7, 1, 3, 5, 1}));
+    }
+    SUBCASE("a lower urgency stream gets its fair turn between adjacent replies")
+    {
+        open(1, "u=7");
+        open(3, "u=1");
+        submit(3, wire::initial_window);
+        (void)h2.send();
+        REQUIRE(h2.engine.sent_data_bytes() == wire::initial_window);
+        open(5, "u=1");
+        open(7, "u=1");
+        submit(1, 256);
+        submit(5, 256);
+        submit(7, 256);
+        CHECK(data_ids() == (std::vector<std::uint32_t>{5, 1, 7}));
+    }
+    SUBCASE("an exhausted window interrupts an otherwise contiguous run")
+    {
+        h2.receive(frame(wire::settings, 0, 0, hex("000400000100")));
+        open(1, "u=1");
+        open(3, "u=1");
+        open(5, "u=1");
+        submit(1, 128);
+        submit(3, 257);
+        submit(5, 256);
+        CHECK(data_ids() == (std::vector<std::uint32_t>{1, 3, 5}));
+        CHECK(h2.engine.credit_starved());
+        h2.receive(frame(wire::window_update, 0, 3, hex("00000001")));
+        CHECK(data_ids() == (std::vector<std::uint32_t>{3}));
+    }
+    CHECK(h2.engine.open_streams().empty());
+    CHECK_FALSE(h2.engine.credit_starved());
 }
 
 TEST_CASE("HTTP/2 a delayed response cannot displace an older waiting body on a fair turn")

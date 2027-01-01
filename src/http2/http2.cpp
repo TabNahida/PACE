@@ -903,6 +903,9 @@ private:
 // The HTTP/2 engine's handler: the application side of one connection.
 struct session
 {
+    // A successful buffered close only retires that stream. Another
+    // request cannot change the DATA order within the same pump turn.
+    static constexpr bool stable_buffered_close = true;
     limits bounds;
     bool server;
     http::http_dispatch* dispatch = nullptr;

@@ -2685,6 +2685,31 @@ private:
         }
     }
 
+    // After a complete short DATA, the next sibling at the same exact
+    // priority wins the ordinary turn. For incremental streams its ID is
+    // just beyond the new cursor. Recheck credit and stop at the next
+    // fairness boundary. Never carry a choice through a provider call.
+    stream_table::iterator next_short_reply(stream_table::iterator it, std::size_t limit)
+    {
+        const auto& item = it->second;
+        const auto length = item.buffered_body.size();
+        constexpr auto threshold = default_frame_size / 8;
+        if (!length || length >= threshold || length > limit || item.flow || !item.remote_closed || item.delivery.get()
+            || item.has_trailers() || std::cmp_less_equal(send_window, length)
+            || std::cmp_less(item.send_window, length) || data_bytes - last_fair_service + length >= service_interval)
+        {
+            return streams.end();
+        }
+        const auto next = std::next(it);
+        if (next != streams.end() && next->second.priority.urgency == item.priority.urgency
+            && next->second.priority.incremental == item.priority.incremental
+            && next->second.buffered_body.size() < threshold && writable(next->second))
+        {
+            return next;
+        }
+        return streams.end();
+    }
+
     void produce(output_batch* batch)
     {
         starved = false;
@@ -2735,9 +2760,12 @@ private:
                 starved = true;
             }
         }
+        auto next = streams.end();
         while (!failed && queued.size() + gathered_bytes < budget)
         {
-            const auto it = choose_data(blocked == streams.end() ? streams.begin() : std::next(blocked));
+            const auto it = next != streams.end()
+                                ? next
+                                : choose_data(blocked == streams.end() ? streams.begin() : std::next(blocked));
             if (it == streams.end())
             {
                 break;
@@ -2774,6 +2802,13 @@ private:
             const bool shared = can_extend && budget == batch_size && !prioritized && length >= default_frame_size / 8
                                 && length < threshold && it->second.split_body
                                 && length == it->second.split_body->size();
+            if constexpr (requires { requires Handler::stable_buffered_close; })
+            {
+                if (server && prioritized)
+                {
+                    next = next_short_reply(it, limit);
+                }
+            }
             produce_data(it, batch, limit);
             if (can_extend && budget == batch_size)
             {
