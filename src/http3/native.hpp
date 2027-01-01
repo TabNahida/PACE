@@ -1223,10 +1223,11 @@ public:
     // Consecutive slices of the same immutable DATA frame can share one
     // transport write. Only join slices that the scheduler would serve next.
     // Leave the cursor untouched until QUIC reports how much it accepted.
-    std::size_t extend_body(output& offer, std::uint64_t room, std::size_t slots) const
+    std::size_t extend_body(output& offer, std::uint64_t room, std::size_t slots, bool credit_limited = false) const
     {
         constexpr auto slice = detail::data_chunk_size;
-        if (!offer.backing || offer.fin || offer.chunks[1].size() != slice || sendable.empty())
+        const auto first = offer.chunks[1].size();
+        if (!offer.backing || offer.fin || !first || first > slice || sendable.empty())
         {
             return 0;
         }
@@ -1238,21 +1239,27 @@ public:
         const auto& item = stream->output;
         const auto served = sent_body_bytes - fair_at;
         const auto turn = detail::fair_interval - (served < detail::fair_interval ? served : 0);
-        slots = std::min({slots, turn / slice, std::size_t{1} + item.continuations});
-        if (slots < 2 || room <= offer.chunks[0].size() + slice)
+        if (slots < 2 || !item.continuations || turn <= first || room <= offer.chunks[0].size() + first)
         {
             return 0;
         }
+        const auto extra = std::min({slots - 1, (turn - first) / slice, std::size_t{item.continuations}});
         room -= offer.chunks[0].size();
-        auto count = std::min(slots * slice, item.body.size());
+        auto count = std::min(first + extra * slice, item.body.size());
         if (room < count)
         {
-            // Keep the original retry boundary when credit is short.
-            count = static_cast<std::size_t>(room) / slice * slice;
+            // A hard credit limit clips the last slice in either case. Offer
+            // that prefix now and resume at its exact offset. For the shared
+            // queue, preserve the recheck before starting another slice.
+            count = static_cast<std::size_t>(room);
+            if (!credit_limited)
+            {
+                count -= (count - first) % slice;
+            }
         }
         offer.chunks[1] = item.body.substr(0, count);
         offer.fin = count == item.body.size();
-        return (count - 1) / slice;
+        return (count - first + slice - 1) / slice;
     }
 
     void advance(stream_id id, std::size_t count)

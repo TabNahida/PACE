@@ -2135,10 +2135,12 @@ struct session
                 transport.waiting_for_queue = true;
                 continue;
             }
-            if (output.backing && !output.fin && body.size() == wire::detail::data_chunk_size)
+            bool at_limit = false;
+            if (output.backing && !output.fin && body.size() <= wire::detail::data_chunk_size)
             {
-                const auto room = driver::bulk_write_capacity(transport.stream);
-                batch += engine.extend_body(output, room, max_batch - batch);
+                const auto [room, limited] = driver::bulk_write_capacity(transport.stream);
+                batch += engine.extend_body(output, room, max_batch - batch, limited);
+                at_limit = limited && framing.size() + body.size() == room;
             }
             const auto written = driver::try_write(
                 transport.stream,
@@ -2148,7 +2150,7 @@ struct session
                 output.backing
             );
             const bool all = written == framing.size() + body.size();
-            const bool partial_body = !all && output.backing;
+            const bool partial_body = (!all || at_limit) && output.backing;
             if (output.id == control_id && written)
             {
                 note_settings_output(framing.substr(0, written), transport.written);

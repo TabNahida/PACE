@@ -1077,7 +1077,8 @@ TEST_CASE("HTTP/3 combines immutable DATA writes only within credit, service and
         CHECK(write.chunks[0].empty());
         CHECK(write.chunks[1].data() == calls.file->data() + slice + 17);
         CHECK(write.chunks[1].size() == slice - 17);
-        CHECK(conn.extend_body(write, room, 4) == 0);
+        CHECK(conn.extend_body(write, room, 4) == 2);
+        CHECK(write.chunks[1].size() == turn - slice - 17);
         conn.advance(0, slice - 17);
         write = conn.write();
         CHECK(conn.extend_body(write, room, 4) == 1);
@@ -1097,6 +1098,39 @@ TEST_CASE("HTTP/3 combines immutable DATA writes only within credit, service and
         CHECK(write.chunks[0].empty());
         CHECK(write.chunks[1].data() == calls.file->data() + turn + slice + 11);
         CHECK(write.chunks[1].size() == 22);
+        CHECK(write.fin);
+    }
+
+    SUBCASE("a hard limit can join part of a continuation and resume within the same fairness turn")
+    {
+        REQUIRE(conn.extend_body(write, head + slice + 17, 4, true) == 1);
+        REQUIRE(write.chunks[1].size() == slice + 17);
+        CHECK_FALSE(write.fin);
+        conn.advance(0, head + slice + 17);
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        REQUIRE(write.chunks[1].data() == calls.file->data() + slice + 17);
+        REQUIRE(write.chunks[1].size() == slice - 17);
+        CHECK(conn.extend_body(write, slice - 16, 1, true) == 0);
+        CHECK(conn.extend_body(write, slice - 16, 2) == 0);
+        CHECK(conn.extend_body(write, slice - 16, 2, true) == 1);
+        REQUIRE(write.chunks[1].size() == slice - 16);
+        conn.advance(0, slice - 16);
+        write = conn.write();
+        CHECK(conn.extend_body(write, room, 4, true) == 1);
+        REQUIRE(write.chunks[1].size() == 2 * slice - 1);
+        conn.advance(0, 2 * slice - 1);
+        CHECK(conn.write().id == 4);
+        conn.block(4, true);
+        write = conn.write();
+        REQUIRE(write.id == 0);
+        const auto end = write.chunks[0].size() + slice + 32;
+        CHECK(conn.extend_body(write, end, 2, true) == 1);
+        CHECK_FALSE(write.fin);
+        conn.advance(0, end);
+        write = conn.write();
+        CHECK(write.chunks[1].size() == 1);
+        CHECK(write.chunks[1].data() == calls.file->data() + calls.file->size() - 1);
         CHECK(write.fin);
     }
 

@@ -6336,16 +6336,20 @@ TEST_CASE("QUIC bulk deferral distinguishes a shared backlog from an exhausted s
             // Do not yield between writes. All queued frames are still local.
             REQUIRE(driver::try_write(first, pace::as_bytes(data)) == data.size());
             CHECK_FALSE(driver::defer_bulk_write(first));
-            CHECK(driver::bulk_write_capacity(first) == tail.size());
+            const auto available = driver::bulk_write_capacity(first);
+            CHECK(available.bytes == tail.size());
+            CHECK(available.credit_limited);
             REQUIRE(driver::try_write(second, pace::as_bytes(data)) == data.size());
             CHECK(driver::defer_bulk_write(first));
             CHECK(driver::defer_bulk_write(second));
-            CHECK(driver::bulk_write_capacity(second) == 0);
+            const auto shared = driver::bulk_write_capacity(second);
+            CHECK(shared.bytes == 0);
+            CHECK_FALSE(shared.credit_limited);
             // A direct stream writer retains its full credit. Once exhausted,
             // the protocol driver must see the real flow-control refusal.
             REQUIRE(driver::try_write(first, pace::as_bytes(tail)) == tail.size());
             CHECK_FALSE(driver::defer_bulk_write(first));
-            CHECK(driver::bulk_write_capacity(first) == 0);
+            CHECK(driver::bulk_write_capacity(first).bytes == 0);
             CHECK(driver::try_write(first, pace::as_bytes("x")) == 0);
             CHECK(driver::defer_bulk_write(second));
             first.finish_write();

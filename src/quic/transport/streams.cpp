@@ -76,7 +76,7 @@ bool driver::defer_bulk_write(const stream& handle)
            && state.write_capacity() != 0;
 }
 
-std::uint64_t driver::bulk_write_capacity(const stream& handle) noexcept
+driver::write_budget driver::bulk_write_capacity(const stream& handle) noexcept
 {
     const auto& state = *handle.state_;
     const auto& c = *state.owner;
@@ -84,7 +84,12 @@ std::uint64_t driver::bulk_write_capacity(const stream& handle) noexcept
     // connection-wide deferral threshold even if the first slice is ready.
     const auto window = c.owner->config->stream_window;
     const auto queued = c.buffered_send - std::min(c.buffered_send, c.in_flight());
-    return queued >= window ? 0 : std::min(window - queued, state.write_capacity());
+    if (queued >= window)
+    {
+        return {0, false};
+    }
+    const auto credit = state.write_capacity();
+    return {std::min(window - queued, credit), credit <= window - queued};
 }
 
 driver::write_retry driver::retry_status(const stream& handle)

@@ -128,7 +128,14 @@ struct driver
 
     // Bytes that can be offered together without crossing either a credit
     // boundary or the point where a bulk producer must recheck the queue.
-    static std::uint64_t bulk_write_capacity(const stream&) noexcept;
+    struct write_budget
+    {
+        std::uint64_t bytes;
+        // The next slice would stop partway even without local queue pressure.
+        bool credit_limited;
+    };
+
+    static write_budget bulk_write_capacity(const stream&) noexcept;
 
     // Recheck a nonempty write that was refused, without rescheduling it in
     // the HTTP/3 priority queue until QUIC can make progress.
