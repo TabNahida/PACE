@@ -75,7 +75,7 @@ inline bool valid_token(std::string_view value)
            && std::all_of(value.begin(), value.end(), [](unsigned char c) { return token_characters[c]; });
 }
 
-inline bool valid_uri_chars(
+inline std::size_t uri_prefix_length(
     std::string_view value,
     const std::array<bool, 256>& allowed = uri_characters,
     bool percent = true
@@ -90,14 +90,24 @@ inline bool valid_uri_chars(
         }
         if (!percent || c != '%' || value.size() - i < 3 || !hexadecimal(value[i + 1]) || !hexadecimal(value[i + 2]))
         {
-            return false;
+            return i;
         }
         i += 2;
     }
-    return true;
+    return value.size();
 }
 
-inline bool valid_authority(std::string_view value)
+inline bool valid_uri_chars(
+    std::string_view value,
+    const std::array<bool, 256>& allowed = uri_characters,
+    bool percent = true
+)
+{
+    return uri_prefix_length(value, allowed, percent) == value.size();
+}
+
+template <bool host_field>
+inline bool check_authority(std::string_view value)
 {
     if (value.empty())
     {
@@ -105,6 +115,13 @@ inline bool valid_authority(std::string_view value)
     }
     if (value.front() == '[')
     {
+        if constexpr (host_field)
+        {
+            if (value.find(',') != std::string_view::npos)
+            {
+                return false;
+            }
+        }
         const auto close = value.find(']');
         if (close == std::string_view::npos)
         {
@@ -135,14 +152,34 @@ inline bool valid_authority(std::string_view value)
         value.remove_prefix(close + 1);
         return value.empty() || (value.front() == ':' && std::all_of(value.begin() + 1, value.end(), digit));
     }
-    const auto colon = value.find(':');
-    if (colon == 0 || !valid_uri_chars(value.substr(0, colon)))
+    // The first byte outside the reg-name must be a port delimiter.
+    // The URI scanner already checks escapes, so don't search the name
+    // a second time for ':' or for a combined Host field's comma.
+    static constexpr auto allowed = []
+    {
+        auto bytes = uri_characters;
+        if constexpr (host_field)
+        {
+            bytes[','] = false;
+        }
+        return bytes;
+    }();
+    const auto colon = uri_prefix_length(value, allowed);
+    if (colon == value.size())
+    {
+        return true;
+    }
+    if (colon == 0 || value[colon] != ':')
     {
         return false;
     }
-    // Iterate one view: MSVC debug iterators reject ranges that mix views of the same characters.
-    const auto port = colon == std::string_view::npos ? std::string_view{} : value.substr(colon + 1);
+    const auto port = value.substr(colon + 1);
     return std::all_of(port.begin(), port.end(), digit);
+}
+
+inline bool valid_authority(std::string_view value)
+{
+    return check_authority<false>(value);
 }
 
 // An HTTP/1 Host field value: uri-host [":" port] (RFC 9112 section 3.2, RFC 9110 section 7.2). An empty value is
@@ -150,7 +187,7 @@ inline bool valid_authority(std::string_view value)
 // so is a comma: it is a valid sub-delim, but in practice it means two Host lines were combined.
 inline bool valid_host_field(std::string_view value)
 {
-    return valid_authority(value) && value.find(',') == std::string_view::npos;
+    return check_authority<true>(value);
 }
 
 inline bool valid_regular_field(std::string_view name, std::string_view value)

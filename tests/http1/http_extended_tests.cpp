@@ -3468,7 +3468,37 @@ TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector bound
         const bool path = uri || std::string_view(":@/?").find(name.front()) != std::string_view::npos;
         CHECK(pace::http::multiplex_fields::valid_path("/" + name, "GET") == path);
         CHECK(pace::http::multiplex_fields::valid_authority("a" + name + "b") == uri);
+        CHECK(pace::http::multiplex_fields::valid_authority("a" + name + "b:42") == uri);
+        CHECK(pace::http::multiplex_fields::valid_authority("host:" + name) == (byte >= '0' && byte <= '9'));
+        CHECK(pace::http::multiplex_fields::valid_host_field("a" + name + "b:42") == (uri && byte != ','));
+        CHECK(pace::http::multiplex_fields::valid_host_field("host:" + name) == (byte >= '0' && byte <= '9'));
         CHECK(pace::http::multiplex_fields::valid_authority("[v1." + name + "]") == (uri || byte == ':'));
+    }
+}
+
+TEST_CASE("HTTP Host fields retain authority syntax and reject combined names")
+{
+    using namespace pace::http::multiplex_fields;
+    for (const auto* value :
+         {"site:",
+          "site:8443",
+          "one,two",
+          "host%2Cname",
+          "site%20:80",
+          "site%3a:443",
+          "[::1]:443",
+          "[v1.x]:7",
+          "[v1.x,y]:7"})
+    {
+        const std::string_view host = value;
+        CHECK(valid_authority(host));
+        CHECK(valid_host_field(host) == (host.find(',') == std::string_view::npos));
+    }
+    for (const auto* value :
+         {"", ":", ":80", "site:1:2", "site:xx", "site%2", "%:a", "site:%31", "site%2:80", "site%20@:80", "[::1]bad"})
+    {
+        CHECK_FALSE(valid_authority(value));
+        CHECK_FALSE(valid_host_field(value));
     }
 }
 
