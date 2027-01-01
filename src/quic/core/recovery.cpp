@@ -426,7 +426,7 @@ void connection_state::release_datagram(const transmission& frame)
 
 // Rotate a fresh STREAM frame to the tail only when one of this stream's
 // slots leaves the ready queue. Retransmissions and control keep their priority.
-void packet_space::pop_pending(std::size_t frame_budget)
+item packet_space::pop_pending(std::size_t frame_budget)
 {
     auto& frame = *pending.front();
     frame.queued = false;
@@ -470,7 +470,9 @@ void packet_space::pop_pending(std::size_t frame_budget)
             }
         }
     }
+    auto owner = std::move(pending.front());
     pending.pop_front();
+    return owner;
 }
 
 void connection_state::discard(kind level)
@@ -1803,14 +1805,24 @@ void connection_state::flush()
                 }
             }
         }
+        const auto fixed_room = !tracing && pacing && confirmed && connected && !closing && !multipath() && !candidate
+                                        && !zero_abandoned && !has_validated_extra() && output.batched
+                                        && !output.transformed && send_mtu(0) <= ethernet_payload
+                                    ? send_mtu(0) - short_header_budget
+                                    : 0;
         while (!s.pending.empty())
         {
-            auto content = s.pending.front();
-            if (content->done || drop_abandoned(*content))
+            auto& first = *s.pending.front();
+            if (first.done || drop_abandoned(first))
             {
                 s.pop_pending();
                 continue;
             }
+            // A scheduled full STREAM on the primary path will neither
+            // split nor bundle. Keep its reference in the ready queue until
+            // sent history takes it. No transfer occurs on a blocked send.
+            const bool handoff = fixed_room && first.scheduled && first.encoded_size() == fixed_room;
+            auto content = handoff ? item{} : s.pending.front();
             if (tx_level == kind::initial && !token.empty())
             {
                 fit_initial_frame(s, content);
@@ -1820,7 +1832,17 @@ void connection_state::flush()
             const bool paced = connected || sent_bytes >= 10 * base_mtu;
             bool single_stream = false;
             std::size_t frame_budget = 0;
-            if (tx_level == kind::application && has_validated_extra())
+            if (handoff)
+            {
+                if (next_send > now
+                    || !send_packet<
+                        tracing>(tx_level, first.data, {}, nullptr, {}, packet_probe::none, pacing, {}, {}, fixed_room))
+                {
+                    break;
+                }
+                single_stream = true;
+            }
+            else if (tx_level == kind::application && has_validated_extra())
             {
                 const auto budget = std::max(base_mtu, content->encoded_size() + short_header_budget);
                 if (content->unreliable && !fit_application_frame(s, content, largest_send_mtu()))
@@ -1918,7 +1940,10 @@ void connection_state::flush()
                     content->queued = false;
                 }
             }
-            s.pop_pending(frame_budget);
+            if (!handoff)
+            {
+                s.pop_pending(frame_budget);
+            }
             // A full last STREAM packet may leave no room for the ACK. A peer
             // waiting for both directions to finish then sits idle for the
             // entire delayed ACK interval. Use the ordinary ACK writer here.

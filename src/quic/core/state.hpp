@@ -652,7 +652,7 @@ struct packet_space
     std::map<std::uint64_t, std::uint64_t> received;
     sent_history<sent_packet> sent;
     std::deque<item> pending;
-    void pop_pending(std::size_t frame_budget = 0);
+    item pop_pending(std::size_t frame_budget = 0);
     // Enqueue-time recovery accounts for these numbers before the writer can submit them.
     std::vector<std::uint64_t> awaiting_send;
     static constexpr std::size_t max_skipped_ranges = 256;
@@ -2165,7 +2165,10 @@ struct connection_state
     void update_ack_frequency(stamp now);
     // A PTO probe that asks the peer to acknowledge at once, once it was asked to acknowledge less often.
     item immediate_probe(const item& probe) const;
+
     // `ack_delay` marks an ACK-only 1-RTT payload (see ack_delay_slot and ack_stamp).
+    // With a nonzero ready budget, take the full STREAM at the front only
+    // once admitted, returning the slot to the scheduler on the same turn.
     template <bool tracing>
     bool send_packet(
         kind,
@@ -2176,7 +2179,8 @@ struct connection_state
         packet_probe purpose = packet_probe::none,
         pacing_turn* turn = nullptr,
         std::optional<std::uint32_t> ack_path = {},
-        std::optional<ack_delay_slot> ack_delay = {}
+        std::optional<ack_delay_slot> ack_delay = {},
+        std::size_t ready_budget = 0
     );
     item enqueue(kind, buffer);
     template <bool tracing>

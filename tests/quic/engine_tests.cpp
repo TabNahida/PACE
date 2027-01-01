@@ -2627,8 +2627,35 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
             REQUIRE(space.pending.size() >= stream_buffer::ready_limit);
             const auto full = c.pending_packet_size(kind::application, space.pending.back());
             const auto expected = constrained ? 12U : (ordinary ? pacing_batch_packets * c.pmtu.current : limit) / full;
+            item transferred;
             if (constrained)
             {
+                // A full STREAM stays in its original slot until admission.
+                // Let a single packet through, then refill from the backlog.
+                const auto first = space.pending.front();
+                const auto second = space.pending[1];
+                REQUIRE(first->scheduled);
+                REQUIRE(first->encoded_size() == c.send_mtu(0) - short_header_budget);
+                test.controller().window = full - 1;
+                c.flush<false>();
+                CHECK(port.packets.empty());
+                CHECK(space.sent.empty());
+                REQUIRE(space.pending.front() == first);
+                CHECK(first->queued);
+                CHECK_FALSE(first->transmitted());
+                CHECK(c.queued_bytes == 0);
+
+                test.controller().window = full;
+                c.flush<false>();
+                REQUIRE(port.packets.size() == 1);
+                REQUIRE(space.sent.at(0).content == first);
+                CHECK_FALSE(first->queued);
+                CHECK_FALSE(first->scheduled);
+                CHECK(first->transmitted());
+                REQUIRE(space.pending.size() == stream_buffer::ready_limit);
+                REQUIRE(space.pending.front() == second);
+                CHECK(second->queued);
+                transferred = second;
                 test.controller().window = expected * full;
             }
             if (timeout)
@@ -2642,6 +2669,11 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
             REQUIRE(port.packets.size() == expected);
             CHECK(c.queued_bytes == expected * full);
             CHECK(c.flight == c.queued_bytes);
+            if (transferred)
+            {
+                CHECK(space.sent.at(1).content == transferred);
+                CHECK_FALSE(transferred->queued);
+            }
             if (expected == limit / full)
             {
                 REQUIRE(c.batch_blocked);

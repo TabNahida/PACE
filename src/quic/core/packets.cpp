@@ -131,13 +131,14 @@ template <bool tracing>
 bool connection_state::send_packet(
     kind level,
     bytes payload,
-    item content,
+    item standalone,
     const path_view* probe,
     bytes probe_cid,
     packet_probe purpose,
     pacing_turn* turn,
     std::optional<std::uint32_t> ack_path,
-    std::optional<ack_delay_slot> ack_delay
+    std::optional<ack_delay_slot> ack_delay,
+    std::size_t ready_budget
 )
 {
     std::optional<path_view> surviving;
@@ -153,6 +154,7 @@ bool connection_state::send_packet(
     }
     const auto path_id = probe ? probe->path_id : 0;
     auto& s = path_id ? paths.at(path_id).packets : space(level);
+    const auto& content = ready_budget ? s.pending.front() : standalone;
     auto& tx = key(level).tx;
     if (!tx)
     {
@@ -664,16 +666,16 @@ bool connection_state::send_packet(
         {
             r.last_delivery = r.last_delivery_sent = now;
         }
-        // flush removes the frames only after send_packet returns. A whole bundle
-        // can drain the queue in one packet, even with many streams ready.
+        // Determine whether the packet drains the queue before consuming
+        // the head or refilling its ready slot from the backlog.
         const bool limited = space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
         const auto order = on_candidate || r.minimum == micros::max() ? 0 : r.history.sent();
         auto& inserted = s.sent.emplace_or_assign(
             pn,
-            [&, frame = std::move(content)]() mutable
+            [&]
             {
                 return sent_packet{
-                    .content = std::move(frame),
+                    .content = ready_budget ? s.pop_pending(ready_budget) : std::move(standalone),
                     .time = now,
                     .size = static_cast<std::uint32_t>(size),
                     .limited = limited,
@@ -1221,7 +1223,8 @@ template bool connection_state::send_packet<false>(
     packet_probe,
     pacing_turn*,
     std::optional<std::uint32_t>,
-    std::optional<ack_delay_slot>
+    std::optional<ack_delay_slot>,
+    std::size_t
 );
 template bool connection_state::send_packet<true>(
     kind,
@@ -1232,7 +1235,8 @@ template bool connection_state::send_packet<true>(
     packet_probe,
     pacing_turn*,
     std::optional<std::uint32_t>,
-    std::optional<ack_delay_slot>
+    std::optional<ack_delay_slot>,
+    std::size_t
 );
 template void connection_state::receive<false>(const wire::header&, bytes, path_view);
 template void connection_state::receive<true>(const wire::header&, bytes, path_view);
