@@ -227,18 +227,22 @@ field_view parse_field(std::string_view line)
 
 field_view take_field(std::string_view& text, std::size_t& remaining)
 {
-    const auto end = header_scan::find_crlf(text);
-    if (end == std::string_view::npos || end == 0)
+    if (remaining == 0)
+    {
+        // Preserve the syntax error for an empty or unterminated line.
+        const auto end = header_scan::find_crlf(text);
+        throw parse_failure{end == 0 || end == std::string_view::npos ? 400U : 431U};
+    }
+    const auto colon = token_end(text, ':');
+    const auto tail = text.substr(colon + 1);
+    const auto length = http::field_scan::valid_prefix<false>(tail);
+    if (!tail.substr(length).starts_with("\r\n"))
     {
         throw parse_failure{400};
     }
-    if (remaining == 0)
-    {
-        throw parse_failure{431};
-    }
+    const field_view field{text.substr(0, colon), trim(tail.substr(0, length))};
     --remaining;
-    const auto field = parse_field(text.substr(0, end));
-    text.remove_prefix(end + 2);
+    text = tail.substr(length + 2);
     return field;
 }
 
@@ -1674,27 +1678,25 @@ void parse_request_head(
         pending.consume(received);
         return;
     }
-    const auto line_end = header_scan::find_crlf(head);
-    const auto first = head.substr(0, line_end);
-    const auto space1 = token_end(first, ' ');
-    // The version suffix locates the last separator without rescanning the
-    // target. Its mandatory byte validation below also rejects any extra SP.
-    constexpr std::string_view suffix = " HTTP/1.1";
-    const bool current = first.ends_with(suffix);
-    const auto space2 = current ? first.size() - suffix.size() : first.rfind(' ');
-    if (space1 == space2)
+    // A well-formed target stops at SP. Validate the version and its
+    // CRLF there, without scanning the target again for a line break.
+    const auto space = token_end(head, ' ');
+    const auto method = head.substr(0, space);
+    const auto tail = head.substr(space + 1);
+    const auto length = http::field_scan::valid_prefix<true>(tail);
+    if (length == 0 || length == tail.size() || tail[length] != ' ')
     {
         throw parse_failure{400};
     }
-    const auto method = first.substr(0, space1);
-    const auto target = first.substr(space1 + 1, space2 - space1 - 1);
-    if (!header_scan::valid_target(target))
+    const auto target = tail.substr(0, length);
+    const auto version = tail.substr(length + 1);
+    constexpr std::string_view suffix = "HTTP/1.1\r\n";
+    const bool current = version.starts_with(suffix);
+    if (!current && !version.starts_with("HTTP/1.0\r\n"))
     {
-        throw parse_failure{400};
-    }
-    if (!current && first.substr(space2 + 1) != "HTTP/1.0")
-    {
-        throw parse_failure{505};
+        // Extra SP inside the request line is a malformed target.
+        const auto raw = version.substr(0, header_scan::find_crlf(version));
+        throw parse_failure{raw.find(' ') == std::string_view::npos ? 505U : 400U};
     }
     auto& result = incoming.message;
     result.method = method;
@@ -1717,7 +1719,7 @@ void parse_request_head(
         }
         result.form = http::target_form::asterisk;
     }
-    auto fields = head.substr(line_end + 2);
+    auto fields = version.substr(suffix.size());
     auto& frame = incoming.frame;
     if (previous && (result.version != "HTTP/1.1" || fields.empty() || fields.size() > previous->storage.size()))
     {

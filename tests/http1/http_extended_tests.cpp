@@ -3436,7 +3436,13 @@ TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector bound
             CHECK(valid_value(value) == valid_value_scalar(value));
             CHECK(pace::http::multiplex_fields::valid_field_value(value) == valid_multiplexed(value));
             CHECK(valid_target(value) == (byte > 0x20 && byte != 0x7f));
+            const bool target_byte = byte > 0x20 && byte != 0x7f;
+            const bool field_byte = byte == '\t' || (byte >= 0x20 && byte != 0x7f);
+            CHECK(pace::http::field_scan::valid_prefix<true>(value) == (target_byte ? value.size() : offset));
+            CHECK(pace::http::field_scan::valid_prefix<false>(value) == (field_byte ? value.size() : offset));
             value.resize(offset + 1);
+            CHECK(pace::http::field_scan::valid_prefix<true>(value) == (target_byte ? value.size() : offset));
+            CHECK(pace::http::field_scan::valid_prefix<false>(value) == (field_byte ? value.size() : offset));
             CHECK(valid_value(value) == valid_value_scalar(value));
             CHECK(pace::http::multiplex_fields::valid_field_value(value) == valid_multiplexed(value));
             CHECK(valid_target(value) == (byte > 0x20 && byte != 0x7f));
@@ -3665,6 +3671,25 @@ TEST_CASE("HTTP/1 receives isolated keep-alive heads and resumes a fragmented up
     );
 }
 
+TEST_CASE("HTTP/1 field scans stop at the first delimiter and keep only complete field values")
+{
+    using pace::http1::header_scan::parse_fields;
+    for (const auto length : {0U, 1U, 14U, 15U, 16U, 17U, 31U, 32U, 33U})
+    {
+        const std::string value(length, 'x');
+        pace::http::header_map headers;
+        parse_fields(headers, "X: \t" + value + "a\tb \t\r\nY:\r\n", 2);
+        REQUIRE(headers.size() == 2);
+        CHECK(headers[0].value == value + "a\tb");
+        CHECK(headers[1].value.empty());
+        for (const auto* suffix : {"\nY: z\r\n", "\rX: z\r\n", "\r", "\x7f\r\n"})
+        {
+            pace::http::header_map invalid;
+            CHECK_THROWS_AS(parse_fields(invalid, "X: " + value + suffix, 2), pace::http::protocol_error);
+        }
+    }
+}
+
 TEST_CASE("HTTP/1 validates request-line separators and applies Early-Data per method on reused fields")
 {
     run_test(
@@ -3688,7 +3713,14 @@ TEST_CASE("HTTP/1 validates request-line separators and applies Early-Data per m
                 co_await pace::http1::serve_connection(std::move(server), handle, options, pace::as_bytes(pending));
                 co_return co_await read_to_end(client);
             };
-            for (const auto* line : {"GET", "GET HTTP/1.1", "GET  HTTP/1.1", "GET /a b HTTP/1.1", "GET /  HTTP/1.0"})
+            for (const auto* line :
+                 {"GET",
+                  "GET HTTP/1.1",
+                  "GET  HTTP/1.1",
+                  "GET /a b HTTP/1.1",
+                  "GET /  HTTP/1.0",
+                  "GET /abcdefghijklmno\t HTTP/1.1",
+                  "GET /1234567890123456\x7f HTTP/1.1"})
             {
                 const auto wire = co_await exchange(std::string(line) + "\r\nHost: test\r\n\r\n");
                 CHECK(wire.starts_with("HTTP/1.1 400 "));
