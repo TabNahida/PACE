@@ -4567,6 +4567,59 @@ TEST_CASE("HTTP/1 identical pipeline heads keep copied and moved uploads indepen
     );
 }
 
+TEST_CASE("HTTP/1 buffered routing checks each method and path and resets derived request state")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> saved;
+            std::string calls;
+            const auto record = [&](char route)
+            {
+                return [&, route](const request& req)
+                {
+                    calls += route;
+                    saved.push_back(req);
+                    return pace::http::text("answer-" + std::to_string(saved.size()));
+                };
+            };
+            pace::http::router routes;
+            routes.get("/items", record('g'));
+            routes.post("/items", record('p'));
+            routes.get("/items/:id", record('i'));
+            routes.get("/end", record('e'));
+            const auto handle = pace::http::make_handler(std::move(routes));
+            constexpr std::string_view input = "GET /items?a HTTP/1.1\r\nHost: one\r\n\r\n"
+                                               "GET /items?b HTTP/1.1\r\nhOsT:\ttwo \t\r\n\r\n"
+                                               "GET /items?c HTTP/1.1\r\nHost: three\r\n\r\n"
+                                               "POST /items HTTP/1.1\r\nHost: four\r\nContent-Length: 2\r\n\r\nxy"
+                                               "GET /items/42 HTTP/1.1\r\nHost: five\r\n\r\n"
+                                               "HEAD /items HTTP/1.1\r\nHost: six\r\n\r\n"
+                                               "GET http://seven/items HTTP/1.1\r\nHost: proxy\r\n\r\n"
+                                               "GET /items HTTP/1.1\r\nHost: eight\r\n\r\n"
+                                               "GET /end HTTP/1.0\r\n\r\n";
+            co_await pace::http1::serve_connection(std::move(server), handle, {}, pace::as_bytes(input));
+            const auto wire = co_await read_to_end(client);
+            require(calls == "gggpiggge" && saved.size() == 9, "a route hint selected the wrong handler");
+            require(occurrences(wire, " 200 ") == 9 && wire.find("answer-6") == std::string::npos, "HEAD body");
+            require(saved[1].query() == "b" && saved[1].header("Host") == "two", "lost query or trimmed field");
+            require(saved[2].query() == "c" && saved[2].header("Host") == "three", "retained request fields");
+            require(saved[3].body == "xy" && saved[4].body.empty() && saved[4].path_param("id") == "42", "payload");
+            require(saved[5].method == "HEAD" && !saved[5].matched_path, "stale capture after parameter route");
+            require(saved[6].target_authority == "seven" && saved[6].header("Host") == "seven", "absolute target");
+            require(
+                saved[7].form == pace::http::target_form::origin && saved[7].target_authority.empty()
+                    && saved[7].target_scheme.empty() && saved[7].header("Host") == "eight",
+                "an absolute target leaked into the next request"
+            );
+            require(saved[8].headers.empty() && saved[8].version == "HTTP/1.0", "stale final fields");
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 alternating validated heads restore every field and keep saved requests independent")
 {
     run_test(

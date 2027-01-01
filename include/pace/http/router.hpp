@@ -46,8 +46,8 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
-    // HTTP/1 supplies an identical head. Multiplexed requests instead
-    // compare the decoded method and path against the immutable table.
+    // Only HTTP/1 replaying an identical validated head can omit the key.
+    // Otherwise compare the freshly parsed method and path to the table.
     struct route_key
     {
         std::string_view method, path;

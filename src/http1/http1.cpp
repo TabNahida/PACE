@@ -13,6 +13,7 @@
 #include "http/hop_fields.hpp"
 #include "http/multiplex_fields.hpp"
 #include "http/proxy_route.hpp"
+#include "http/request_cache.hpp"
 #include "http/request_transport.hpp"
 #include "http/response_body_buffer.hpp"
 #include "http/serve_group.hpp"
@@ -310,6 +311,11 @@ framing parse_framing(
                 throw parse_failure{400};
             }
             has_transfer = true;
+            if (iequals(value, "chunked"))
+            {
+                result.chunked = true;
+                continue;
+            }
             std::size_t codings = 0;
             bool chunked = false;
             visit_tokens(
@@ -344,6 +350,16 @@ framing parse_framing(
         }
         else if (name.size() == 10 && iequals(name, "connection"))
         {
+            if (iequals(value, "keep-alive"))
+            {
+                result.keep_alive_named = true;
+                continue;
+            }
+            if (iequals(value, "close"))
+            {
+                result.close_named = true;
+                continue;
+            }
             visit_tokens(
                 value,
                 [&](std::string_view token)
@@ -1178,6 +1194,20 @@ request_head_storage& head_storage()
     return storage;
 }
 
+void recycle_request_fields(header_map& headers, std::vector<header_field>& spare)
+{
+    if constexpr (!http::detail::cache_request_fields)
+    {
+        // Preserve capacity, never any usable parsed values.
+        for (auto& field : headers)
+        {
+            field.name.clear();
+            field.value.clear();
+        }
+    }
+    http::detail::header_storage::recycle(headers, spare);
+}
+
 void recycle_request_head(request& message)
 {
     if (message.headers.size() <= 1 && message.target.capacity() <= std::string{}.capacity())
@@ -1188,8 +1218,15 @@ void recycle_request_head(request& message)
     if (message.target.capacity() > spare.target.capacity() && message.target.capacity() <= 4096)
     {
         spare.target.swap(message.target);
+        if constexpr (!http::detail::cache_request_fields)
+        {
+            spare.target.clear();
+        }
     }
-    http::detail::header_storage::recycle(message.headers, spare.fields);
+    if (message.headers.size() > 1)
+    {
+        recycle_request_fields(message.headers, spare.fields);
+    }
 }
 
 // Keep offsets into a private copy of validated wire bytes. The read window
@@ -1237,6 +1274,21 @@ struct batch_fields
         }
         used = written = end = 0;
         repeated = 0;
+    }
+
+    batch_fields* cache() noexcept
+    {
+        return this;
+    }
+
+    http::detail::handler_base::route_hint* route(unsigned image) noexcept
+    {
+        return image ? &images[image - 1].route : nullptr;
+    }
+
+    bool prepare_next(unsigned image, request&) const noexcept
+    {
+        return image && repeated;
     }
 
     // On the next loop iteration the cursor still points at this exact
@@ -1359,6 +1411,58 @@ struct batch_fields
     }
 };
 
+// Without a wire cache the only hint belongs to the immutable routing
+// table. Match its method and path against every freshly parsed request.
+struct direct_routes
+{
+    direct_routes() = default;
+    ~direct_routes() = default;
+    direct_routes(const direct_routes&) = delete;
+    direct_routes& operator=(const direct_routes&) = delete;
+    direct_routes(direct_routes&&) = delete;
+    direct_routes& operator=(direct_routes&&) = delete;
+
+    http::detail::handler_base::route_key key;
+    http::detail::handler_base::route_hint hint{.exact = &key};
+
+    void clear() noexcept
+    {
+        key = {};
+        hint = {.exact = &key};
+    }
+
+    batch_fields* cache() noexcept
+    {
+        return nullptr;
+    }
+
+    bool prepare_next(unsigned, request& message) const
+    {
+        // A non-origin form can leave a derived authority or scheme.
+        if (message.form != http::target_form::origin)
+        {
+            return false;
+        }
+        // Keep only the storage and the session's connection reference.
+        // All fields and framing flags will be parsed again from the wire.
+        message.method.clear();
+        message.version.clear();
+        message.target.clear();
+        message.body.clear();
+        if (message.headers.size() > 1)
+        {
+            recycle_request_fields(message.headers, head_storage().fields);
+        }
+        message.headers.clear();
+        return true;
+    }
+
+    http::detail::handler_base::route_hint* route(unsigned) noexcept
+    {
+        return &hint;
+    }
+};
+
 void assign_field(header_field& slot, field_view field)
 {
     slot.name.assign(field.name);
@@ -1405,8 +1509,9 @@ void restore_fields(header_map& headers, const batch_fields& previous, const bat
     http::detail::header_storage::take(headers, fields);
 }
 
-void parse_request_fields(
+framing parse_request_fields(
     header_map& headers,
+    std::string_view version,
     std::string_view text,
     std::size_t maximum,
     std::span<batch_fields::location> offsets
@@ -1414,7 +1519,7 @@ void parse_request_fields(
 {
     if (text.empty())
     {
-        return;
+        return parse_framing(headers, version, true);
     }
     const auto remember = [base = text.data(), offsets](std::size_t index, field_view field)
     {
@@ -1432,8 +1537,18 @@ void parse_request_fields(
     if (text.empty())
     {
         remember(0, first);
-        headers.push_back(first.own());
-        return;
+        http::detail::header_storage::append(headers, first.name, first.value);
+        // With just a Host there are no framing fields. The normal field
+        // scanner has already checked syntax, whitespace and count limits.
+        if (iequals(first.name, "host"))
+        {
+            if (!http::multiplex_fields::valid_host_field(first.value))
+            {
+                throw parse_failure{400};
+            }
+            return framing{.keep_alive = version == "HTTP/1.1"};
+        }
+        return parse_framing(headers, version, true);
     }
     auto fields = std::move(head_storage().fields);
     if (fields.empty())
@@ -1450,6 +1565,7 @@ void parse_request_fields(
     visit_fields(text, maximum, append);
     fields.resize(count);
     http::detail::header_storage::take(headers, fields);
+    return parse_framing(headers, version, true);
 }
 
 struct parsed_request
@@ -1478,6 +1594,10 @@ void parse_request_head(
 )
 {
     const auto head = received.fields();
+    if constexpr (!http::detail::cache_request_fields)
+    {
+        previous = nullptr;
+    }
     // Only a validated origin-form HTTP/1.1 head can repeat in full. The
     // original wire bytes live in this batch, independent of the handler.
     const auto repeated = previous ? std::exchange(previous->repeated, 0U) : 0U;
@@ -1559,7 +1679,8 @@ void parse_request_head(
     // The version, field limits and complete wire image have to match.
     // A field-only match never grants a match of the request line.
     auto* sections = previous;
-    if ((!sections || !sections->used) && result.version == "HTTP/1.1" && !fields.empty() && fields.size() <= 128)
+    if (http::detail::cache_request_fields && (!sections || !sections->used) && result.version == "HTTP/1.1"
+        && !fields.empty() && fields.size() <= 128)
     {
         static thread_local batch_fields validated;
         sections = &validated;
@@ -1601,8 +1722,7 @@ void parse_request_head(
         {
             offsets = captured;
         }
-        parse_request_fields(result.headers, fields, bounds.max_header_fields, offsets);
-        frame = parse_framing(result.headers, result.version, true);
+        frame = parse_request_fields(result.headers, result.version, fields, bounds.max_header_fields, offsets);
         if (previous && !offsets.empty())
         {
             previous->commit(frame, result.headers.size());
@@ -4160,13 +4280,13 @@ struct response_batch
     std::size_t capacity{request_window::burst};
     std::size_t size{};
     std::size_t count{};
-    batch_fields previous;
+    std::conditional_t<http::detail::cache_request_fields, batch_fields, direct_routes> previous;
 
     static std::unique_ptr<response_batch> acquire();
     static void recycle(std::unique_ptr<response_batch> sent) noexcept;
 
     // After input.compact() the receive no longer has any readers. Exchange
-    // the two buffers so another connection can reuse the parser snapshots
+    // the two buffers so another connection can reuse the batch storage
     // immediately, while the session owns the entire wire through short writes.
     static std::string_view prepare_send(std::unique_ptr<response_batch>& batch, request_window& window) noexcept
     {
@@ -4199,7 +4319,8 @@ struct response_batch
         // Only the writes are coalesced. Parse, validate and run each handler
         // in wire order, flushing before a body read or an asynchronous call.
         const auto bounded = input.substr(0, limit);
-        if (const auto size = batch ? batch->previous.match_next(bounded) : 0)
+        auto* previous = batch ? batch->previous.cache() : nullptr;
+        if (const auto size = previous ? previous->match_next(bounded) : 0)
         {
             return received_head{input, size, true};
         }
@@ -4435,7 +4556,8 @@ struct server_session
         {
             const auto& bounds = options.bounds;
             auto& incoming = current.has_value() ? *current : current.emplace();
-            const auto repeated = batch ? batch->previous.repeated : 0U;
+            auto* previous = batch ? batch->previous.cache() : nullptr;
+            const auto repeated = previous ? previous->repeated : 0U;
             bool read_only = false;
             const handler* site = nullptr;
             bool complete = false;
@@ -4451,7 +4573,7 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                parse_request_head(received, incoming, input, bounds, batch ? &batch->previous : nullptr, retained);
+                parse_request_head(received, incoming, input, bounds, previous, retained);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
                     window.consumed(
@@ -4473,7 +4595,12 @@ struct server_session
                 {
                     connection = describe_connection(stream);
                 }
-                message.connection = connection;
+                // A retained origin-form request already holds the session
+                // connection. Avoid taking and dropping the same reference.
+                if (!message.connection)
+                {
+                    message.connection = connection;
+                }
                 if (incoming.authority_default_port
                     && incoming.authority_default_port != (connection->secure ? 443 : 80))
                 {
@@ -4714,9 +4841,9 @@ struct server_session
                     {
                         auto& message = incoming.message;
                         const auto& target = routed ? *routed : site ? *site : handle;
-                        // A body read can flush the batch. Only the still-live
-                        // image of this exact request head may supply a hint.
-                        auto* hint = repeated && batch ? &batch->previous.images[repeated - 1].route : nullptr;
+                        // A body read can flush the batch. Do not borrow its
+                        // route hint until all request bytes are accounted for.
+                        auto* hint = batch ? batch->previous.route(repeated) : nullptr;
                         const auto* chosen = http::detail::handler_access::resolve(target, message, outgoing, hint);
                         if (chosen && chosen->call_sync && !message.route_snapshot)
                         {
@@ -4794,10 +4921,10 @@ struct server_session
                         // Trailers and incomplete uploads flush the batch. Avoid
                         // retaining large body buffers for later small requests.
                         retained = repeated;
-                        if (flush || !read_only || !repeated || !batch->previous.repeated
-                            || incoming.message.matched_path || incoming.message.route_snapshot
+                        if (flush || !read_only || incoming.message.matched_path || incoming.message.route_snapshot
                             || !incoming.message.trailers.empty()
-                            || incoming.message.body.capacity() > response_batch::max_bytes)
+                            || incoming.message.body.capacity() > response_batch::max_bytes
+                            || !batch->previous.prepare_next(repeated, incoming.message))
                         {
                             retained = 0;
                             recycle_request_head(incoming.message);
