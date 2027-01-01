@@ -52,8 +52,7 @@ public:
     socket_deadline(io_context&, const cancellation_token&&, socket_cancellations* = nullptr) = delete;
 
     socket_deadline(io_context& io, const cancellation_token& parent, socket_cancellations* shared = nullptr)
-        : io_(io)
-        , parent_(parent)
+        : parent_(parent)
     {
         if (shared)
         {
@@ -63,7 +62,7 @@ public:
         else if (parent_.can_be_cancelled())
         {
             registration_.emplace<io_context::cancellation_handle>(
-                io_.on_cancel(parent_, [this](std::error_code) { interrupt{*this}(); })
+                io.on_cancel(parent_, [this](std::error_code) { interrupt{*this}(); })
             );
         }
     }
@@ -177,11 +176,20 @@ public:
         {
             check();
         }
-        end_ = earlier(parent_.expires(), expires);
-        check();
-        if (end_.time() < armed_at_)
+        const auto end = earlier(parent_.expires(), expires);
+        if (!timer_ && end.time() != deadline::clock::time_point::max())
         {
-            arm();
+            timer_ = std::make_unique<socket_timer>();
+        }
+        parent_.throw_if_cancelled();
+        if (timer_)
+        {
+            timer_->end = end;
+            check_timeout();
+            if (end.time() < timer_->armed_at)
+            {
+                arm(socket.context());
+            }
         }
         active_ = &socket;
     }
@@ -190,41 +198,55 @@ private:
     void check() const
     {
         parent_.throw_if_cancelled();
-        if (end_.expired())
+        if (timer_)
+        {
+            check_timeout();
+        }
+    }
+
+    void check_timeout() const
+    {
+        if (timer_->end.expired())
         {
             throw std::system_error(std::make_error_code(std::errc::timed_out), "HTTP socket deadline expired");
         }
     }
 
-    void arm()
+    void arm(io_context& io)
     {
-        armed_at_ = end_.time();
-        timer_ = io_.call_at(
-            armed_at_,
+        timer_->armed_at = timer_->end.time();
+        timer_->handle = io.call_at(
+            timer_->armed_at,
             [this]
             {
-                armed_at_ = deadline::clock::time_point::max();
-                if (active_ && end_.time() < armed_at_)
+                timer_->armed_at = deadline::clock::time_point::max();
+                if (active_ && timer_->end.time() < timer_->armed_at)
                 {
-                    if (end_.expired())
+                    if (timer_->end.expired())
                     {
                         active_->close();
                     }
                     else
                     {
-                        arm();
+                        arm(active_->context());
                     }
                 }
             }
         );
     }
 
-    io_context& io_;
+    // Normal server phases already own a deadline. Only operations
+    // with a second, finite budget (such as a proxy lease) need this timer.
+    struct socket_timer
+    {
+        deadline end;
+        deadline::clock::time_point armed_at = deadline::clock::time_point::max();
+        io_context::timer_handle handle;
+    };
+
     const cancellation_token& parent_;
     tcp::stream* active_ = nullptr;
-    deadline end_;
-    deadline::clock::time_point armed_at_ = deadline::clock::time_point::max();
-    io_context::timer_handle timer_;
+    std::unique_ptr<socket_timer> timer_;
     std::variant<io_context::cancellation_handle, group_watch> registration_;
 };
 } // namespace pace::http1

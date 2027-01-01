@@ -5,6 +5,7 @@
 #include "gateway/listener.hpp"
 #include "gateway/worker_balance.hpp"
 #include "http/url.hpp"
+#include "http1/socket_deadline.hpp"
 #include "support/pace_test.hpp"
 
 #include <array>
@@ -384,6 +385,47 @@ TEST_CASE("listener cancellation joins idle HTTP/1 readers and probes without af
                     group.cancel();
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("HTTP socket watch releases an earlier phase budget and re-arms when a later phase is bounded")
+{
+    pace::run(
+        [](io_context& io) -> task<void>
+        {
+            tcp::listener listener(io, {"127.0.0.1", 0});
+            auto client = co_await tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::array<std::byte, 1> byte{};
+            const auto parent = co_await this_task::cancellation();
+            h1::socket_deadline watch(io, parent);
+            co_await pace::write(client, "a");
+            require(co_await watch.run(server, server.read_some(byte), deadline::after(200ms)) == 1, "first phase");
+            co_await with_task_group(
+                {.deadline = deadline::after(5s)},
+                [&](task_group& group) -> task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> task<void>
+                        {
+                            co_await io.sleep_for(230ms);
+                            co_await pace::write(client, "b");
+                        }
+                    );
+                    require(co_await watch.run(server, server.read_some(byte)) == 1, "unbounded phase");
+                }
+            );
+            std::error_code result;
+            try
+            {
+                (void)co_await watch.run(server, server.read_some(byte), deadline::after(20ms));
+            }
+            catch (const std::system_error& error)
+            {
+                result = error.code();
+            }
+            require(result == std::errc::timed_out, "re-armed phase deadline");
         }
     );
 }

@@ -551,14 +551,15 @@ struct request_window
 {
     static inline thread_local std::unique_ptr<std::byte[]> spare;
     std::unique_ptr<std::byte[]> bytes;
-    std::size_t capacity = 0;
+    std::uint32_t capacity = 0;
     // A protocol probe can supply the first 240 bytes. Leave enough room
     // for the rest of a typical request before choosing a steady window.
     static constexpr unsigned initial = 1024 - 16;
     static constexpr unsigned burst = 2048 - 16;
-    unsigned preferred = initial;
+    std::uint16_t preferred = initial;
     // An isolated large head must not leave a 16 KiB receive on an idle socket.
     static constexpr unsigned wide = 2 * head_window;
+    static_assert(wide <= std::numeric_limits<std::uint16_t>::max());
     std::uint8_t short_heads = 0;
     bool previous_large = false;
 
@@ -619,7 +620,7 @@ struct request_window
         if (capacity < size)
         {
             bytes = std::make_unique_for_overwrite<std::byte[]>(size);
-            capacity = size;
+            capacity = static_cast<std::uint32_t>(size);
         }
         return {bytes.get(), size};
     }
@@ -651,7 +652,7 @@ struct request_window
             const auto needed = repeated ? wide : compact ? idle_head_window : bucket(head.size + pending.size());
             if (first || preferred == wide || needed >= preferred || ++short_heads == 8)
             {
-                preferred = needed;
+                preferred = static_cast<std::uint16_t>(needed);
                 short_heads = 0;
             }
         }
@@ -4361,7 +4362,7 @@ struct response_batch
     static constexpr std::size_t max_count = 16;
     static constexpr std::size_t max_bytes = 4096;
     std::unique_ptr<std::byte[]> bytes = std::make_unique_for_overwrite<std::byte[]>(request_window::burst);
-    std::size_t capacity{request_window::burst};
+    std::uint32_t capacity{request_window::burst};
     std::size_t size{};
     std::size_t count{};
     std::conditional_t<http::detail::cache_request_fields, batch_fields, direct_routes> previous;
@@ -4544,7 +4545,7 @@ struct server_session
     std::string& pending;
     drain_signal* drain = nullptr;
     std::conditional_t<std::is_same_v<Transport, tcp::stream>, request_window, std::string> window{};
-    std::string forwarded_fields{};
+    std::unique_ptr<std::string> forwarded_fields{};
     // The reader and its directly awaited response tasks share one cancellation
     // scope. Keep the token alive through socket_wait teardown and every batch.
     cancellation_token cancellation{};
@@ -4801,6 +4802,10 @@ struct server_session
                                     if (const auto* proxy = route->template target<http::proxy_route>())
                                     {
                                         deadline.pause();
+                                        if (!forwarded_fields)
+                                        {
+                                            forwarded_fields = std::make_unique<std::string>();
+                                        }
                                         if (!co_await forward_bodyless(
                                                 stream,
                                                 *proxy,
@@ -4811,7 +4816,7 @@ struct server_session
                                                 drain,
                                                 committed,
                                                 *socket_wait,
-                                                forwarded_fields,
+                                                *forwarded_fields,
                                                 delivery.get()
                                             ))
                                         {
