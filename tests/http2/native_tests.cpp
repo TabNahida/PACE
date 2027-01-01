@@ -379,6 +379,27 @@ TEST_CASE("HPACK Appendix C requests preserve the dynamic table with and without
     }
 }
 
+TEST_CASE("Huffman decoding keeps padding, EOS and output limits consistent across scratch and spill")
+{
+    using namespace pace::http::compression;
+    std::array<char, 64> local{};
+    std::string spill;
+    for (const auto capacity : {std::size_t{0}, local.size()})
+    {
+        auto space = std::span{local}.first(capacity);
+        std::string_view decoded;
+        const auto valid = hex("f1e3c2e5f23a6ba0ab90f4ff");
+        CHECK(decode_huffman_view(valid, space, spill, decoded, 15) == string_error::none);
+        CHECK(decoded == "www.example.com");
+        CHECK(decode_huffman_view(valid, space, spill, decoded, 14) == string_error::header_limit);
+        CHECK(decoded == "www.example.co");
+        for (const auto* invalid : {"ff", "ffff", "ffffffff", "f1e3c2e5f23a6ba0ab90f4fe"})
+        {
+            CHECK(decode_huffman_view(hex(invalid), space, spill, decoded, 64) == string_error::invalid_encoding);
+        }
+    }
+}
+
 TEST_CASE("HPACK sizes Huffman-decoded strings to what they hold")
 {
     // Header limits count decoded bytes; a string that kept its growth slack would hold up to twice as much.

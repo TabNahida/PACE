@@ -126,7 +126,15 @@ struct huffman_step
 {
     std::array<char, 2> symbols{};
     std::uint8_t count{};
-    std::uint8_t next{};
+};
+
+struct transition_row
+{
+    // The next byte only depends on this state. Load it directly without
+    // waiting to extract it from the symbols and their count.
+    std::array<std::uint8_t, state_nodes.size()> next{};
+    // The spare entry keeps hot columns off a power-of-two row stride.
+    std::array<huffman_step, state_nodes.size() + 1> steps{};
 };
 
 // The next input byte selects a row independently of the previous step.
@@ -134,13 +142,11 @@ struct huffman_step
 template <std::size_t byte>
 constexpr auto huffman_row = []
 {
-    // One spare entry per row avoids mapping hot columns to the same cache
-    // sets at a power-of-two stride. The extra storage totals 1 KiB.
-    std::array<huffman_step, state_nodes.size() + 1> row{};
+    transition_row row{};
     for (std::size_t state = 0; state < state_nodes.size(); ++state)
     {
         auto node = state_nodes[state];
-        auto& step = row[state];
+        auto& step = row.steps[state];
         for (unsigned bit = 8; bit > 0; --bit)
         {
             node = huffman_tree[node].next[(byte >> (bit - 1)) & 1];
@@ -157,7 +163,7 @@ constexpr auto huffman_row = []
                 node = 0;
             }
         }
-        step.next = state_ids[node];
+        row.next[state] = state_ids[node];
     }
     return row;
 }();
@@ -192,8 +198,9 @@ string_error decode_part(
 {
     for (unsigned char byte : part)
     {
-        const auto step = transitions[byte][state];
-        state = step.next;
+        const auto& row = transitions[byte];
+        const auto& step = row.steps[state];
+        state = row.next[state];
         if (step.count > step.symbols.size()) [[unlikely]]
         {
             return string_error::invalid_encoding;
