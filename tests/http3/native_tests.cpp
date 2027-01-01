@@ -1813,6 +1813,41 @@ TEST_CASE("HTTP/3 reuses only empty worker storage for regular request fields")
     CHECK(saved.back().value == "old.example");
 }
 
+TEST_CASE("HTTP/3 distinguishes FIN on the initial fields from further frames and QPACK waits")
+{
+    struct receiver : events
+    {
+        std::vector<stream_id> finished;
+
+        void on_request(stream_id id, decoded_request& head)
+        {
+            heads.push_back(id);
+            if (head.ends_stream)
+            {
+                finished.push_back(id);
+            }
+        }
+    } calls;
+
+    engine<receiver> conn(true, {}, calls);
+    conn.bind({3, 7, 11});
+    const auto head = frame(1, hex("0000 d1 d7 c1 50 01 61"));
+    (void)conn.read(0, head, true);
+    (void)conn.read(4, head, false);
+    (void)conn.read(8, std::string_view(head).substr(0, 3), false);
+    (void)conn.read(8, std::string_view(head).substr(3), true);
+    (void)conn.read(12, head + frame(0, ""), true);
+    const auto blocked = frame(1, hex("0200 d1 d7 c1 80"));
+    (void)conn.read(16, blocked, true);
+    (void)conn.read(20, blocked + frame(0, ""), true);
+    REQUIRE(calls.heads == std::vector<stream_id>{0, 4, 8, 12});
+    (void)conn.read(2, hex("02 3f61 c0 01 61"), false);
+    CHECK(calls.heads == std::vector<stream_id>{0, 4, 8, 12, 16, 20});
+    CHECK(calls.finished == std::vector<stream_id>{0, 8, 16});
+    CHECK(calls.ends == std::vector<stream_id>{0, 8, 12, 16, 20});
+    CHECK(calls.resets.empty());
+}
+
 TEST_CASE("HTTP/3 delivers decoded request fields only after validating the complete QPACK section")
 {
     struct receiver : events

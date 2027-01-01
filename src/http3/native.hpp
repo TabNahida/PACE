@@ -100,6 +100,8 @@ struct decoded_request
     std::size_t bytes = 0, count = 0;
     unsigned seen = 0;
     bool invalid = false, never_index_host = false;
+    // Set on delivery, even when the field section came from a cache.
+    bool ends_stream = false;
 
     void add(std::string_view name, std::string_view value, bool never_index);
 };
@@ -1524,7 +1526,13 @@ private:
         }
     }
 
-    void decode_fields(stream_id id, detail::input_stream& stream, std::string_view block, qpack::prefix prefix)
+    void decode_fields(
+        stream_id id,
+        detail::input_stream& stream,
+        std::string_view block,
+        qpack::prefix prefix,
+        bool ends_stream
+    )
     {
         try
         {
@@ -1546,6 +1554,7 @@ private:
                             }
                         }
                     }
+                    head.ends_stream = ends_stream;
                     events_.on_request(id, head);
                     stream.got_head = true;
                     return;
@@ -1614,7 +1623,7 @@ private:
             stream.after_blocked.clear();
             try
             {
-                decode_fields(id, stream, payload, prefix);
+                decode_fields(id, stream, payload, prefix, stream.fin_while_blocked && rest.empty());
                 events_.on_credit(id, read_frames(id, stream, rest, stream.fin_while_blocked));
             }
             catch (const stream_error& error)
@@ -1750,7 +1759,7 @@ private:
                         withheld += block_field(stream, prefix, block, bytes, fin);
                         return size - withheld;
                     }
-                    decode_fields(id, stream, block, prefix);
+                    decode_fields(id, stream, block, prefix, fin && bytes.empty());
                 }
                 stream.payload.clear();
             }

@@ -148,7 +148,7 @@ struct stream_state
     std::size_t informational = 0;
     std::uint64_t received = 0;
     std::size_t buffered = 0;
-    std::chrono::steady_clock::time_point opened = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point opened{};
     bool head_request = false, connect_request = false;
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false, datagram_semantics = false;
@@ -298,6 +298,7 @@ struct session
     bool switch_delivered = false;
     // Server timeouts (server_options).
     std::optional<std::chrono::milliseconds> idle_timeout, request_timeout, send_timeout;
+    bool request_timer_pending = false;
     std::shared_ptr<const http::connection_info> connection_info;
     transport_connection* datagram_transport = nullptr;
     wire::stream_id control_id = -1;
@@ -1008,6 +1009,13 @@ struct session
             throw wire::stream_error{wire::request_rejected};
         }
         auto& stream = streams.try_emplace(id, true).first->second;
+        // A FIN exactly after these HEADERS finishes the request in
+        // this engine call. A trailer or a blocked field section may not.
+        if (request_timeout && !head.ends_stream)
+        {
+            stream.opened = std::chrono::steady_clock::now();
+            request_timer_pending = true;
+        }
         transport_at(id)->second.request = request_phase::admitted;
         ++request_slots;
         decode_request(stream, head);
@@ -2721,7 +2729,6 @@ task<bool> run_server(
     io_context::timer_handle timeout_timer;
     bool timeouts_due = true;
     bool was_idle = false;
-    auto scanned = state.accepted;
     // The send timeout: a timer ticking a quarter of it apart compares what was written. It is armed only while
     // a stream waits for flow-control credit, so neither a response that leaves at once nor an idle open stream
     // arms it.
@@ -2862,9 +2869,9 @@ task<bool> run_server(
                 progress = true;
             }
             const bool idle = state.idle_timeout && !state.draining && state.requests_empty() && !dispatch->active;
-            // Rescan only when the timer fired, the connection became busy or idle, or a stream opened while
-            // nothing was armed: a later stream's deadline never precedes an armed one.
-            const bool opened = std::exchange(scanned, state.accepted) != state.accepted;
+            // A later request deadline cannot precede an armed one.
+            // Finished headers alone need no new timeout scan.
+            const bool opened = std::exchange(state.request_timer_pending, false);
             if ((state.request_timeout || state.idle_timeout)
                 && (std::exchange(timeouts_due, false) || idle != was_idle
                     || (opened && armed == std::chrono::steady_clock::time_point::max())))
