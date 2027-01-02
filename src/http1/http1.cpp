@@ -231,7 +231,7 @@ field_view parse_field(std::string_view line)
     return {name, value};
 }
 
-field_view read_field(std::string_view& text, std::size_t& remaining, std::size_t colon)
+PACE_ALWAYS_INLINE field_view read_field(std::string_view& text, std::size_t& remaining, std::size_t colon)
 {
     const auto tail = text.substr(colon + 1);
     const auto length = http::field_scan::valid_prefix<false>(tail);
@@ -1638,7 +1638,7 @@ void restore_fields(header_map& headers, const batch_fields& previous, const bat
 // decisions until after the whole head passes HTTP validation.
 bool check_host(std::string_view value, bool site)
 {
-    if (site && http_url::is_dns_site(value))
+    if (site && http_url::is_origin_site(value))
     {
         return true;
     }
@@ -1690,11 +1690,11 @@ struct request_framing_scan
         return take_field(text, remaining);
     }
 
-    void finish(framing& result, const header_map& fields, std::string_view version, bool site) const
+    void finish(framing& result, const header_map& fields, bool current, bool site) const
     {
-        if (fallback || version != "HTTP/1.1" || host.empty())
+        if (fallback || !current || host.empty())
         {
-            result = parse_framing(fields, version, true);
+            result = parse_framing(fields, current ? "HTTP/1.1" : "HTTP/1.0", true);
             return;
         }
         result = framing{.chunked = chunked, .keep_alive = true, .site_host = check_host(host, site)};
@@ -1708,7 +1708,7 @@ struct request_framing_scan
 void parse_request_fields(
     framing& result,
     header_map& headers,
-    std::string_view version,
+    bool current,
     std::string_view text,
     std::size_t following,
     std::size_t maximum,
@@ -1719,7 +1719,7 @@ void parse_request_fields(
     if (text.size() == following)
     {
         headers.clear();
-        result = parse_framing(headers, version, true);
+        result = parse_framing(headers, current ? "HTTP/1.1" : "HTTP/1.0", true);
         return;
     }
     const auto remember = [base = text.data(), offsets](std::size_t index, field_view field)
@@ -1763,10 +1763,10 @@ void parse_request_fields(
         // scanner has already checked syntax, whitespace and count limits.
         if (!section.host.empty() || iequals(first.name, "host"))
         {
-            result = framing{.keep_alive = version == "HTTP/1.1", .site_host = check_host(first.value, site)};
+            result = framing{.keep_alive = current, .site_host = check_host(first.value, site)};
             return;
         }
-        result = parse_framing(headers, version, true);
+        result = parse_framing(headers, current ? "HTTP/1.1" : "HTTP/1.0", true);
         return;
     }
     // A failing parse must leave no partially filled fields in the
@@ -1800,7 +1800,7 @@ void parse_request_fields(
     text.remove_suffix(following);
     visit_fields(text, maximum, append);
     fields.resize(count);
-    section.finish(result, headers, version, site);
+    section.finish(result, headers, current, site);
 }
 
 struct parsed_request
@@ -1819,7 +1819,7 @@ void assign_target(request& result, std::string_view target)
     result.target = target;
 }
 
-void parse_request_head(
+bool parse_request_head(
     const received_head& received,
     parsed_request& incoming,
     request_input& pending,
@@ -1861,7 +1861,7 @@ void parse_request_head(
             }
         }
         pending.consume(received);
-        return;
+        return true;
     }
     // Including the SP verifies the whole token before a fixed-size copy.
     // Extension methods still accept the full token grammar.
@@ -1901,7 +1901,7 @@ void parse_request_head(
         throw parse_failure{raw.find(' ') == std::string_view::npos ? 505U : 400U};
     }
     assign_target(result, target);
-    result.version = current ? "HTTP/1.1" : "HTTP/1.0";
+    result.version = version.substr(0, suffix.size() - 2);
     const bool connect = result.method == "CONNECT";
     if (connect)
     {
@@ -1922,15 +1922,15 @@ void parse_request_head(
     }
     auto fields = version.substr(suffix.size());
     auto& frame = incoming.frame;
-    if (previous && (result.version != "HTTP/1.1" || fields.empty() || fields.size() > previous->storage.size()))
+    if (previous && (!current || fields.empty() || fields.size() > previous->storage.size()))
     {
         previous = nullptr;
     }
     // The version, field limits and complete wire image have to match.
     // A field-only match never grants a match of the request line.
     auto* sections = previous;
-    if (http::detail::cache_request_fields && (!sections || !sections->used) && result.version == "HTTP/1.1"
-        && !fields.empty() && fields.size() <= 128)
+    if (http::detail::cache_request_fields && (!sections || !sections->used) && current && !fields.empty()
+        && fields.size() <= 128)
     {
         static thread_local batch_fields validated;
         sections = &validated;
@@ -1978,7 +1978,7 @@ void parse_request_head(
         parse_request_fields(
             frame,
             result.headers,
-            result.version,
+            current,
             wire,
             wire.size() - fields.size(),
             bounds.max_header_fields,
@@ -2029,6 +2029,7 @@ void parse_request_head(
     }
     result.keep_alive = frame.keep_alive;
     result.chunked = frame.chunked;
+    return current;
 }
 
 // GCC can lose the task handle when both arms of a conditional expression use co_await.
@@ -5071,7 +5072,15 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                parse_request_head(received, incoming, input, bounds, previous, retained, settings.origin != nullptr);
+                const bool current_version = parse_request_head(
+                    received,
+                    incoming,
+                    input,
+                    bounds,
+                    previous,
+                    retained,
+                    settings.origin != nullptr
+                );
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
                     window.consumed(received, count == 0, incoming.frame.chunked || incoming.frame.length.value_or(0));
@@ -5105,8 +5114,8 @@ struct server_session
                     absolute->authority_default_port = incoming.authority_default_port;
                     message.connection = std::move(absolute);
                 }
-                head_request = message.method == "HEAD";
-                http10 = message.version == "HTTP/1.0";
+                // The head reader already classified HEAD, including parse failures.
+                http10 = !current_version;
                 message.early_data = early;
                 if ((early || incoming.frame.early_data) && !early_method(message.method))
                 {

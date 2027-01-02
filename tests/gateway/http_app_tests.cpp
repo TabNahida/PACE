@@ -456,6 +456,20 @@ TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without
         CHECK(url.port == 8443);
         CHECK(url.target == "/a?q=1");
     }
+    const auto label63 = std::string(63, 'x') + ".";
+    const auto maximum = label63 + label63 + label63 + std::string(60, 'y') + ".";
+    REQUIRE(maximum.size() == 253);
+    const auto prefix = maximum + ":" + std::string(256, '0');
+    CHECK(h::http_url::is_origin_site(prefix + "65535"));
+    CHECK(h::parse_authority(prefix + "65535").port == 65535);
+    CHECK_FALSE(h::http_url::is_origin_site(maximum + "z:80"));
+    CHECK_FALSE(h::http_url::valid_hostname("a.example:80"));
+    for (const auto* tail : {"", "65536", "4294967376", "1:2", "+80", "8 0"})
+    {
+        CAPTURE(tail);
+        CHECK_FALSE(h::http_url::is_origin_site(prefix + tail));
+        CHECK_THROWS_AS((void)h::parse_authority(prefix + tail), std::invalid_argument);
+    }
     const auto dns = h::parse_authority("123.Example.:80");
     CHECK(dns.name == "123.example");
     CHECK(dns.port == 80);
@@ -1048,6 +1062,14 @@ TEST_CASE("HTTP/1 validates the authority of each single-site request before dis
                 rest.remove_prefix(body.size());
             }
             require(rest.starts_with("HTTP/1.1 400"), "bad DNS name reached the handler");
+            const auto mixed = co_await raw_exchange(
+                bound.front(),
+                "HEAD / HTTP/1.1\r\nHost: x.example.:80\r\n\r\n"
+                "GET / HTTP/1.0\r\nHost: 127.0.0.1:000000000000000000080\r\n\r\n"
+            );
+            require(mixed.starts_with("HTTP/1.1 200"), "HEAD rejected");
+            require(mixed.find("\r\n\r\nHTTP/1.1 200") != std::string::npos, "unexpected HEAD body");
+            require(mixed.ends_with("127.0.0.1:000000000000000000080"), "numeric authority changed");
             for (const char* host : {"end-.test", "a%41.test", "a_test", "a:", "a:0", "a:65536", "a:80:80"})
             {
                 const auto wire = std::string("GET / HTTP/1.1\r\nHost: ") + host + "\r\n\r\n";

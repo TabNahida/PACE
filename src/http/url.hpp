@@ -9,7 +9,7 @@
 #include <pace/dns/resolver.hpp>
 #endif
 #include <array>
-#include <charconv>
+#include <cstdint>
 
 namespace pace::http::http_url
 {
@@ -21,45 +21,63 @@ struct destination
     std::uint16_t port = 80;
 };
 
+// Validate a DNS name up to the end of the authority or a port separator.
+// A final root dot counts towards the 253-byte limit.
+inline std::size_t hostname_length(std::string_view text) noexcept
+{
+    static constexpr auto allowed = multiplex_fields::character_table("-");
+    std::size_t length = 0;
+    while (!text.empty() && text.front() != ':')
+    {
+        const auto label = multiplex_fields::uri_prefix_length(text.substr(0, 64), allowed, false);
+        if (!label || label > 63 || text.front() == '-' || text[label - 1] == '-')
+        {
+            return 0;
+        }
+        length += label;
+        text.remove_prefix(label);
+        if (!text.empty() && text.front() != ':')
+        {
+            if (text.front() != '.')
+            {
+                return 0;
+            }
+            ++length;
+            text.remove_prefix(1);
+        }
+        if (length > 253)
+        {
+            return 0;
+        }
+    }
+    return length;
+}
+
 // The URL host may have a final root dot. Cookie domains use the same label rules without that dot.
 inline bool valid_hostname(std::string_view host) noexcept
 {
-    if (host.empty() || host.size() > 253)
-    {
-        return false;
-    }
-    static constexpr auto allowed = multiplex_fields::character_table("-");
-    while (!host.empty())
-    {
-        const auto dot = multiplex_fields::uri_prefix_length(host, allowed, false);
-        if (dot == 0 || dot > 63 || host.front() == '-' || host[dot - 1] == '-')
-        {
-            return false;
-        }
-        if (dot == host.size())
-        {
-            break;
-        }
-        if (host[dot] != '.')
-        {
-            return false;
-        }
-        host.remove_prefix(dot + 1);
-    }
-    return true;
+    return !host.empty() && host.size() <= 253 && hostname_length(host) == host.size();
 }
 
-// URL ports must be nonzero. Leading zeros are allowed.
+// The accumulator is at most 65535 before each digit. Even arbitrarily
+// many leading zeros keep their usual decimal meaning.
 inline std::uint16_t parse_port(std::string_view port) noexcept
 {
-    if (port.empty())
+    std::uint32_t number = 0;
+    for (const auto c : port)
     {
-        return 0;
+        const auto digit = static_cast<unsigned>(c) - '0';
+        if (digit > 9)
+        {
+            return 0;
+        }
+        number = 10 * number + digit;
+        if (number > 65535)
+        {
+            return 0;
+        }
     }
-    unsigned number = 0;
-    const auto* last = port.data() + port.size();
-    const auto [end, ec] = std::from_chars(port.data(), port.data() + port.size(), number);
-    return ec == std::errc{} && end == last && number <= 65535 ? static_cast<std::uint16_t>(number) : 0;
+    return static_cast<std::uint16_t>(number);
 }
 
 // An alphabetic first character rules out numeric literals. A validated
@@ -71,9 +89,8 @@ inline bool is_dns_site(std::string_view value) noexcept
     {
         return false;
     }
-    const auto colon = value.find(':');
-    return valid_hostname(value.substr(0, colon))
-           && (colon == std::string_view::npos || parse_port(value.substr(colon + 1)) != 0);
+    const auto length = hostname_length(value);
+    return length && (length == value.size() || parse_port(value.substr(length + 1)) != 0);
 }
 
 // A strict subset of site authorities also accepted as Host and :authority.
