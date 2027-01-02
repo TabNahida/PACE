@@ -4921,6 +4921,96 @@ TEST_CASE("HTTP/1 short replies grow and shrink Content-Length without shifting 
     );
 }
 
+TEST_CASE("HTTP/1 pipelines preserve per-response field overrides and flush before an invalid field")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            auto handle = pace::http::handler(
+                [](const request& req)
+                {
+                    response out{.body = req.target, .content_type = "text/plain"};
+                    if (req.target == "/plain")
+                    {
+                        return out;
+                    }
+                    out.headers.push_back({"X-Path", req.target});
+                    if (req.target == "/wide")
+                    {
+                        out.headers.push_back({"X-Wide", std::string(4096, 'w')});
+                    }
+                    else if (req.target == "/bad")
+                    {
+                        out.headers.push_back({"Content-Length", "13"});
+                    }
+                    else
+                    {
+                        out.headers.push_back({"Content-Type", "text/html"});
+                        out.headers.push_back({"Date", "Sun, 06 Nov 1994 08:49:37 GMT"});
+                        out.headers.push_back({"Set-Cookie", "a=1"});
+                        out.headers.push_back({"Set-Cookie", "b=2"});
+                    }
+                    return out;
+                }
+            );
+            constexpr std::array paths{"/plain", "/one", "/two", "/wide", "/three", "/plain", "/bad"};
+            std::string input;
+            for (const std::string_view path : paths)
+            {
+                input.append(path == "/two" ? "HEAD " : "GET ").append(path).append(" HTTP/1.1\r\nHost: test\r\n\r\n");
+            }
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        pace::http1::serve_connection(std::move(server), handle, {}, pace::as_bytes(input))
+                    );
+                    const auto wire = co_await read_to_end(client);
+                    constexpr auto missing = std::string_view::npos;
+                    auto rest = std::string_view(wire);
+                    for (const std::string_view path : paths)
+                    {
+                        if (path == "/bad")
+                        {
+                            require(rest.starts_with("HTTP/1.1 500 ") && rest.find("/bad") == missing, "bad field");
+                            break;
+                        }
+                        const auto end = rest.find("\r\n\r\n");
+                        require(rest.starts_with("HTTP/1.1 200 ") && end != missing, "missing head");
+                        const auto head = rest.substr(0, end + 2);
+                        const bool custom = path != "/plain" && path != "/wide";
+                        require(
+                            occurrences(head, "Date: ") == 1 && occurrences(head, "Content-Type: ") == 1,
+                            "override"
+                        );
+                        require((head.find("Date: Sun, 06 Nov 1994") != missing) == custom, "wrong date");
+                        require((head.find("Content-Type: text/html") != missing) == custom, "wrong type");
+                        require((head.find("Set-Cookie: a=1\r\nSet-Cookie: b=2\r\n") != missing) == custom, "cookies");
+                        require(
+                            (head.find("X-Path: " + std::string(path) + "\r\n") != missing) == (path != "/plain"),
+                            "field"
+                        );
+                        require(
+                            (head.find("X-Wide: " + std::string(4096, 'w')) != missing) == (path == "/wide"),
+                            "large field"
+                        );
+                        rest.remove_prefix(end + 4);
+                        if (path != "/two")
+                        {
+                            require(rest.starts_with(path), "body order");
+                            rest.remove_prefix(path.size());
+                        }
+                    }
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 interleaved pipelines retain their own output across window reuse and growth")
 {
     run_test(

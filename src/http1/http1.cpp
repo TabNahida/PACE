@@ -4919,7 +4919,7 @@ struct response_batch
     static bool append(std::unique_ptr<response_batch>& batch, response& reply, bool head_request)
     {
         if (reply.shared_body || reply.body.size() > 192 || reply.content_type.size() > 128 || reply.chunked
-            || !reply.headers.empty() || !reply.trailers.empty())
+            || !reply.trailers.empty())
         {
             return false;
         }
@@ -4949,12 +4949,28 @@ struct response_batch
             return true;
         };
 
-        // The normal encoder validated the prefix. Always supply this
-        // reply's length, Date and body before committing the bytes.
-        auto& last = response_prefix::local();
-        if (!head_request && last.prepare(reply, true, reply.body.size()))
+        if (reply.headers.empty())
         {
-            return store(reply.body, http::date_field::refresh_http1(last.wire, last.second));
+            // Only responses without custom fields may use the validated prefix.
+            auto& last = response_prefix::local();
+            if (!head_request && last.prepare(reply, true, reply.body.size()))
+            {
+                return store(reply.body, http::date_field::refresh_http1(last.wire, last.second));
+            }
+        }
+        else
+        {
+            // Bound speculative encoding. The normal encoder below validates and
+            // applies overrides, then store checks the exact complete wire size.
+            auto room = max_bytes - (batch ? batch->size : 0);
+            for (const auto& field : reply.headers)
+            {
+                if (room < 4 || field.name.size() > room - 4 || field.value.size() > room - 4 - field.name.size())
+                {
+                    return false;
+                }
+                room -= field.name.size() + field.value.size() + 4;
+            }
         }
         response_buffer encoded;
         std::string_view body;
