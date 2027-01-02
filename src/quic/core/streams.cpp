@@ -156,7 +156,7 @@ void stream_buffer::clear_receive()
     ready = buffer{};
     extra.emplace<std::monostate>();
     position = 0;
-    fragments.clear();
+    gaps.reset();
 }
 
 namespace
@@ -285,7 +285,6 @@ std::shared_ptr<stream_buffer> connection_state::stream_for(std::uint64_t id, bo
     }
     auto stream = std::allocate_shared<stream_buffer>(send_allocator<stream_buffer>{});
     stream->id = id;
-    stream->fragments.limit = max_stream_fragments;
     stream->send_limit = uni ? remote.uni : ours ? remote.bidi_remote : remote.bidi_local;
     const auto receive_window = owner->config->stream_window;
     // All peer opens in a packet share its receive instant. Local opens
@@ -412,14 +411,24 @@ bool connection_state::receive_stream(
     // replies aggregate their ACKs with the rest of a busy receive batch.
     const bool complete = fin && awaiting_bidi_credit && ours && id / 4 + 1 == remote.max_bidi && s->finish
                           && !s->send_reset && !s->reset_at;
-    auto& fragments = s->fragments;
-    if (offset == fragments.next && fragments.parts.empty() && !data.empty() && *stream_fragments < fragments.limit)
+    if (data.empty() || end <= s->received_prefix)
     {
-        // The fragment can be delivered immediately, without allocating an interval in the reassembly map.
+        return complete && s->received_prefix == end;
+    }
+    auto& gaps = s->gaps;
+    if (offset <= s->received_prefix && (!gaps || gaps->parts.empty() || end <= gaps->parts.begin()->first))
+    {
+        // A new prefix would occupy one interval before the first gap.
+        // Keep that admission check even when delivering it directly.
+        if (*stream_fragments >= max_stream_fragments)
+        {
+            throw wire::error(1, "too many noncontiguous QUIC fragments");
+        }
+        data = data.subspan(static_cast<std::size_t>(s->received_prefix - offset));
         // A complete short stream needs no second receive chunk. For a larger final
         // frame, keep the packet allocation when it adds little header overhead.
         constexpr std::size_t max_overhead = 64;
-        if (fin && !offset && data.size() <= sizeof(stream_buffer::small_input::data))
+        if (fin && !s->received_prefix && data.size() <= sizeof(stream_buffer::small_input::data))
         {
             auto& input = s->extra.emplace<stream_buffer::small_input>();
             std::ranges::copy(data, input.data.begin());
@@ -437,21 +446,34 @@ bool connection_state::receive_stream(
         {
             s->push_ready(data);
         }
-        fragments.next = end;
-        return complete;
+        s->received_prefix = end;
+        if (!gaps)
+        {
+            return complete;
+        }
+        gaps->next = end;
     }
-    // Keep a shared reference only once the assembler may hold a gap.
-    // Contiguous streams still check the same connection-wide limit above.
-    if (!fragments.shared && !data.empty() && end > fragments.next)
+    else
     {
-        fragments.shared = stream_fragments;
+        if (!gaps)
+        {
+            gaps = std::make_unique<assembler>();
+            gaps->next = s->received_prefix;
+            gaps->limit = max_stream_fragments;
+            gaps->shared = stream_fragments;
+        }
+        gaps->insert(offset, data);
     }
-    fragments.insert(offset, data);
-    for (auto part = s->fragments.pop(); !part.empty(); part = s->fragments.pop())
+    for (auto part = gaps->pop(); !part.empty(); part = gaps->pop())
     {
         s->push_ready(std::move(part));
     }
-    return complete && fragments.next == end;
+    s->received_prefix = gaps->next;
+    if (gaps->parts.empty())
+    {
+        gaps.reset();
+    }
+    return complete && s->received_prefix == end;
 }
 
 void connection_state::consumed(stream_buffer& s, std::uint64_t n)

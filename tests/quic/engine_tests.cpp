@@ -6845,11 +6845,12 @@ TEST_CASE("native QUIC receive queue holds one chunk inline and preserves fragme
     stream.push_ready(pace::test::bytes_of(6));
     stream.push_ready(pace::test::bytes_of(7));
     stream.position = 1;
-    stream.fragments.insert(9, pace::test::bytes_of(8));
+    stream.gaps = std::make_unique<quic::detail::assembler>();
+    stream.gaps->insert(9, pace::test::bytes_of(8));
     stream.clear_receive();
     CHECK(stream.ready.empty());
     CHECK_FALSE(stream.later());
-    CHECK(stream.fragments.parts.empty());
+    CHECK_FALSE(stream.gaps);
     CHECK(stream.position == 0);
 }
 
@@ -7080,7 +7081,7 @@ TEST_CASE("QUIC keeps a compact trailing STREAM payload and copies nonterminal o
         c.frames<false>(kind::application, std::move(packet), size, {c.primary_port(), c.peer});
         const auto& stream = *c.streams.at(id);
         CHECK(stream.final_size == data.size());
-        CHECK(stream.fragments.next == data.size());
+        CHECK(stream.received_prefix == data.size());
         CHECK(std::ranges::equal(quic::wire::bytes(stream.ready).subspan(stream.position), data));
         if (i == 0 || i == 3)
         {
@@ -7128,7 +7129,7 @@ TEST_CASE("native QUIC bounds queued storage for one-byte STREAM fragments")
     auto& stream = *connection.streams.at(1);
     CHECK(stream.final_size == payload.size());
     CHECK(stream.delivered == 0);
-    CHECK(stream.fragments.parts.empty());
+    CHECK_FALSE(stream.gaps);
     REQUIRE(stream.later());
     const auto chunks = 1 + stream.later()->size();
     std::size_t capacity = 0;
@@ -11011,12 +11012,13 @@ TEST_CASE("native endpoint coalesces STREAM data that continues a waiting fragme
         c.receive_stream(0, i * chunk.size(), chunk, false, std::nullopt, false);
     }
     const auto& stream = *c.streams.at(0);
-    CHECK(stream.fragments.parts.size() == 1);
+    REQUIRE(stream.gaps);
+    CHECK(stream.gaps->parts.size() == 1);
     CHECK(*c.stream_fragments == 1);
     c.receive_stream(0, 0, chunk, false, std::nullopt, false);
-    CHECK(stream.fragments.parts.empty());
+    CHECK_FALSE(stream.gaps);
     CHECK(*c.stream_fragments == 0);
-    CHECK(stream.fragments.next == 201 * chunk.size());
+    CHECK(stream.received_prefix == 201 * chunk.size());
     // A reset stream returns its fragments to the connection's count.
     c.receive_stream(4, 10, chunk, false, std::nullopt, false);
     CHECK(*c.stream_fragments == 1);
@@ -11231,16 +11233,18 @@ TEST_CASE("QUIC acquires a fragment counter only when a stream needs reassembly"
     c.receive_stream(0, 0, pace::as_bytes("ab"), true, std::nullopt, false);
     c.receive_stream(0, 0, pace::as_bytes("ab"), true, std::nullopt, false);
     c.receive_stream(0, 2, {}, true, std::nullopt, false);
-    CHECK_FALSE(c.streams.at(0)->fragments.shared);
+    CHECK_FALSE(c.streams.at(0)->gaps);
     c.receive_stream(4, 0, pace::as_bytes("ab"), false, std::nullopt, false);
     const auto& stream = *c.streams.at(4);
-    CHECK_FALSE(stream.fragments.shared);
+    CHECK_FALSE(stream.gaps);
     c.receive_stream(4, 4, pace::as_bytes("ef"), true, std::nullopt, false);
-    CHECK(stream.fragments.shared == c.stream_fragments);
+    REQUIRE(stream.gaps);
+    CHECK(stream.gaps->shared == c.stream_fragments);
     CHECK(*c.stream_fragments == 1);
     c.receive_stream(4, 2, pace::as_bytes("cd"), false, std::nullopt, false);
     CHECK(*c.stream_fragments == 0);
-    CHECK(stream.fragments.next == 6);
+    CHECK_FALSE(stream.gaps);
+    CHECK(stream.received_prefix == 6);
     CHECK(pace::as_string_view(stream.ready) == "abcdef");
 }
 
@@ -11252,23 +11256,65 @@ TEST_CASE("QUIC contiguous STREAM delivery respects the shared fragment limit an
     auto& c = *test.state;
     c.local.max_uni = 4;
     auto stream = c.stream_for(2);
-    stream->fragments.limit = 1;
-    // Another stream occupies the entire fragment budget for this one.
-    c.receive_stream(6, 2, pace::as_bytes("cd"), false, std::nullopt, false);
-    CHECK(*c.stream_fragments == 1);
-    CHECK_FALSE(stream->fragments.shared);
+    // Fill the actual connection-wide budget with disjoint single bytes.
+    constexpr auto limit = connection_state::max_stream_fragments;
+    for (std::uint64_t i = 0; i < limit; ++i)
+    {
+        c.receive_stream(6, 2 * i + 1, pace::as_bytes("b"), false, std::nullopt, false);
+    }
+    REQUIRE(*c.stream_fragments == limit);
+    CHECK_FALSE(stream->gaps);
     const auto receive = [&](std::string_view data)
     { c.receive_stream(2, 0, pace::as_bytes(data), false, std::nullopt, false); };
     CHECK_THROWS_AS(receive("ab"), quic::wire::error);
-    CHECK(stream->fragments.next == 0);
-    CHECK(*c.stream_fragments == 1);
-    c.receive_stream(6, 0, pace::as_bytes("ab"), false, std::nullopt, false);
+    CHECK(stream->received_prefix == 0);
+    CHECK(*c.stream_fragments == limit);
+    c.receive_stream(6, 2 * limit, {}, false, 42, false);
+    CHECK_FALSE(c.streams.at(6)->gaps);
     CHECK(*c.stream_fragments == 0);
     receive("ab");
     receive("abcd");
     CHECK(pace::as_string_view(stream->ready) == "abcd");
-    CHECK(stream->fragments.next == 4);
+    CHECK_FALSE(stream->gaps);
+    CHECK(stream->received_prefix == 4);
     CHECK(*c.stream_fragments == 0);
+}
+
+TEST_CASE("QUIC trims retransmitted prefixes and releases the last waiting range")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io, role::server);
+    auto& c = *test.state;
+    c.local.max_bidi = 1;
+    const auto receive = [&](std::uint64_t offset, std::string_view data, bool fin = false)
+    { c.receive_stream(0, offset, pace::as_bytes(data), fin, std::nullopt, false); };
+    receive(0, "ab");
+    const auto& stream = *c.streams.at(0);
+    receive(1, "bc");
+    CHECK_FALSE(stream.gaps);
+    CHECK(stream.received_prefix == 3);
+    receive(5, "fg");
+    receive(9, "jk");
+    receive(13, {}, true);
+    REQUIRE(*c.stream_fragments == 2);
+    // A retransmission ends exactly where the next waiting range begins.
+    receive(2, "cde");
+    CHECK(stream.received_prefix == 7);
+    CHECK(*c.stream_fragments == 1);
+    CHECK(pace::as_string_view(stream.ready) == "abcdefg");
+    // Cross the remaining range, then reopen a gap after its tree was freed.
+    receive(6, "ghijk");
+    CHECK_FALSE(stream.gaps);
+    CHECK(*c.stream_fragments == 0);
+    receive(12, "m", true);
+    CHECK(*c.stream_fragments == 1);
+    receive(11, "l");
+    receive(0, "abcdefghijklm", true);
+    CHECK_FALSE(stream.gaps);
+    CHECK(*c.stream_fragments == 0);
+    CHECK(stream.received_prefix == 13);
+    CHECK(pace::as_string_view(stream.ready) == "abcdefghijklm");
 }
 
 TEST_CASE("QUIC workers reuse a drained stream window without pinning live streams")

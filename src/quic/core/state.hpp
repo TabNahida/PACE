@@ -374,7 +374,10 @@ struct stream_buffer : stream_end_flags
     bool parked{};
     std::optional<std::uint64_t> peer_reset, peer_stop, final_size;
     std::uint64_t id{}, total{}, acknowledged{}, send_limit{}, highest{}, delivered{};
-    assembler fragments;
+    // Ordered bytes need only a cursor. Only a stream currently missing
+    // data keeps an interval tree and a pin on the shared fragment count.
+    std::uint64_t received_prefix{};
+    std::unique_ptr<assembler> gaps;
 
     // In order, and with a single gap, stream ACKs need no tree. Only
     // disjoint later intervals spill, keeping worst-case lookup logarithmic.
@@ -2111,9 +2114,8 @@ struct connection_state
     bool awaiting_bidi_credit{};
     std::optional<wire::protection> original_rx;
     stream_index<stream_buffer> streams;
-    // Out-of-order STREAM fragments held across all streams. 8192 fragments cost under 1 MB of overhead per
-    // connection. With adjacent data coalesced a fragment marks a gap, and only a peer sending tiny frames at
-    // scattered offsets, or a loss pattern no real path shows, leaves thousands of gaps open in one window.
+    // The fragment bound is shared across streams. Each live reassembly
+    // tree contains at least one charged range until its last gap closes.
     std::shared_ptr<std::size_t> stream_fragments = std::make_shared<std::size_t>();
     static constexpr std::size_t max_stream_fragments = 8192;
     std::deque<std::shared_ptr<stream_buffer>> incoming;
