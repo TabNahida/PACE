@@ -88,7 +88,7 @@ public:
         }
         const auto capacity = std::min(max_gso_segments, max_gso_payload / size);
         const auto stop = std::min(limit, group.start + capacity);
-        auto* end = tail_;
+        const auto* end = tail_;
         auto count = count_;
         while (count < stop && next(count, end, size))
         {
