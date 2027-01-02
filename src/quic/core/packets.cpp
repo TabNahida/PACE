@@ -211,9 +211,15 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
     // type or any return to flush. Pacing and admission stay per packet.
     constexpr unsigned clock_group = 8;
     unsigned consecutive = 0;
+    std::size_t before_tail = 0;
     item standalone;
     const auto can_attach_ack = [&]
     {
+        if (before_tail)
+        {
+            --before_tail;
+            return false;
+        }
         if (!packets.may_piggyback(std::max(micros(1000), srtt / 4), &turn))
         {
             return false;
@@ -223,7 +229,44 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
         // its deadline. Recheck the current ranges and MTU on every send.
         const auto minimum = packets.minimum_ack_size(0, multipath());
         const auto length = layout(kind::application, destination.size(), 0, 0, budget, false).size();
-        return length + minimum <= send_mtu(0);
+        if (length + minimum > send_mtu(0))
+        {
+            return false;
+        }
+        // A longer first segment followed by a full STREAM closes a GSO
+        // message after just two packets. Prefer a short, already queued FIN
+        // for feedback that is not due. Never move a STREAM or change the
+        // ACK timer. A blocked run forgets the hint and retries normally.
+        if (packets.ack_at > turn.time && primary_port()->segment_payload_limit && packets.pending.size() > 2
+            && path.builtin_window())
+        {
+            const auto& pending = packets.pending;
+            const auto end = std::min<std::size_t>(pending.size(), stream_buffer::ready_limit);
+            for (std::size_t i = 1; i < end; ++i)
+            {
+                const auto& next = *pending[i];
+                if (!next.scheduled || next.done || next.unreliable || !next.shared_payload || next.transmitted())
+                {
+                    break;
+                }
+                const auto size = next.encoded_size();
+                if (size == budget)
+                {
+                    continue;
+                }
+                // Leave room for a larger ACK Delay and exclude tails
+                // which could be bundled with the following frame.
+                if (i >= 2 && next.fin && size + minimum + 7 <= budget
+                    && (i + 1 == pending.size() || pending[i + 1]->encoded_size() > budget - size)
+                    && in_flight() + (i + 1) * length <= path.window(path.controller))
+                {
+                    before_tail = i - 1;
+                    return false;
+                }
+                break;
+            }
+        }
+        return true;
     };
     for (;;)
     {

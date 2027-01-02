@@ -3073,6 +3073,82 @@ TEST_CASE("QUIC marks only the last full shared STREAM packet application limite
     );
 }
 
+TEST_CASE("QUIC schedules optional ACKs on a ready short tail without reordering STREAMs")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            port.writing = port.batched = true;
+            port.segment_payload_limit = 65507;
+            c.path = engine_access::factory<quic::default_policies>().path();
+            c.queued = c.confirmed = true;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = c.remote.bidi_remote = stream_window;
+            stream_state state;
+            state.owner = test.state;
+            state.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(state.data);
+            const auto body = std::make_shared<const std::string>(4000, 'a');
+            REQUIRE(write_stream(state, {}, pace::as_bytes(*body), true, &body) == body->size());
+            auto& space = c.space(kind::application);
+            const auto count = space.pending.size();
+            REQUIRE(count >= 3);
+            REQUIRE(space.pending.back()->fin);
+            const auto full = c.pending_packet_size(kind::application, space.pending.front());
+            auto index = count - 1;
+            const auto now = c.now();
+            REQUIRE(space.remember(7, now, 0));
+            space.ack_at = now + 25ms;
+            SUBCASE("an ACK at its deadline still takes the first packet")
+            {
+                space.ack_at = now;
+                index = 0;
+            }
+            SUBCASE("a non-segmented socket has no reason to wait")
+            {
+                port.segment_payload_limit = 0;
+                index = 0;
+            }
+            SUBCASE("a tight congestion window keeps the ACK on the first packet")
+            {
+                c.flight = c.path.window(c.path.controller) - c.send_mtu(0);
+                c.flush<false>();
+                REQUIRE(port.packets.size() == 1);
+                CHECK(space.sent.at(0).ack_through == 8);
+                CHECK(space.pending.size() == count - 1);
+                CHECK(space.ack_at == never);
+                co_return;
+            }
+            SUBCASE("the final short packet carries the ACK in the same flush")
+            {
+            }
+            c.flush<false>();
+            REQUIRE(port.packets.size() == count);
+            REQUIRE(space.pending.empty());
+            CHECK(space.ack_at == never);
+            std::size_t offset = 0;
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto& packet = space.sent.at(i);
+                CHECK(packet.ack_through == (i == index ? 8 : 0));
+                CHECK(packet.content->offset == offset);
+                offset += packet.content->bytes;
+                if (index && i + 1 < count)
+                {
+                    CHECK(packet.size == full);
+                }
+            }
+            CHECK(offset == body->size());
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for accepted bytes")
 {
     using namespace quic::detail;
