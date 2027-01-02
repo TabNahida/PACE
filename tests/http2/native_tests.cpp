@@ -1508,6 +1508,45 @@ TEST_CASE("borrowed HPACK names follow eviction and new literal values retain th
     CHECK(h2.engine.connection_error() == wire::no_error);
 }
 
+TEST_CASE("HTTP/2 only trusts a complete indexed site authority")
+{
+    replaying_server h2;
+    std::int32_t id = 1;
+    const auto send = [&](std::string_view bytes, bool eligible)
+    {
+        CAPTURE(bytes);
+        h2.receive(frame(wire::headers, 5, id, hex(bytes)));
+        REQUIRE(h2.send().empty());
+        CHECK(h2.engine.open_streams().at(id).site_host == eligible);
+        id += 2;
+    };
+    const auto reject = [&](std::string_view bytes)
+    {
+        CAPTURE(bytes);
+        h2.receive(frame(wire::headers, 5, id, hex(bytes)));
+        CHECK(h2.send() == frame(wire::rst_stream, 0, id, hex("00000001")));
+        id += 2;
+    };
+    send("8287844103613a31", false); // Insert a:1.
+    send("828784be", true);
+    send("828784be", true);                     // Replayed block.
+    send("828784be0f1703613a31", false);        // Matching Host still needs full checks.
+    reject("828784be0f1703623a31");             // Host disagrees with :authority.
+    reject("828784be0f1703613a310f1703613a31"); // Duplicate Host.
+    reject("828784bebe");                       // Duplicate :authority.
+    send("8287840f2f03613a30", false);          // Reuse its name only, a:0.
+    reject("8287840f2f03613a78");               // Reuse the name with an invalid value.
+    send("8287844103613a30", false);            // Insert a:0.
+    send("828784be", false);                    // Valid URI authority, invalid site.
+    send("828784bf", true);                     // a:1 shifted to 63.
+    send("82878441093132372e302e302e31", false);
+    send("828784be", true);
+    send("8287844103785f79", false); // x_y.
+    send("828784be", false);
+    send("82878441085b3a3a315d3a3830", false); // [::1]:80 uses the ordinary parser.
+    send("828784be", false);
+}
+
 TEST_CASE("HTTP/2 validates complete indexed pseudo-fields in any order and rechecks every literal")
 {
     replaying_server h2;

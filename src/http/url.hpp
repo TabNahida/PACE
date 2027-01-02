@@ -76,6 +76,19 @@ inline bool is_dns_site(std::string_view value) noexcept
            && (colon == std::string_view::npos || parse_port(value.substr(colon + 1)) != 0);
 }
 
+// A strict subset of site authorities also accepted as Host and :authority.
+// Keep ambiguous spellings, numeric hostnames and IPv6 on the full path.
+inline bool is_origin_site(std::string_view value) noexcept
+{
+    if (value.empty() || !multiplex_fields::digit(value.front()))
+    {
+        return is_dns_site(value);
+    }
+    std::array<std::uint8_t, 4> octets{};
+    const auto end = net::dotted_decimal_prefix(value, octets);
+    return end && (end == value.size() || (value[end] == ':' && parse_port(value.substr(end + 1))));
+}
+
 struct host_port_view
 {
     std::string_view name;

@@ -137,6 +137,7 @@ public:
     bool counted = false;
     bool incoming_complete = false, trailer_block = false, replied = false, resetting = false;
     bool final_status : 1 = false;
+    bool site_host : 1 = false;
     // Only after taking ownership of the retired request's trailer slot.
     bool reply_trailers : 1 = false;
 };
@@ -832,6 +833,7 @@ struct engine_state
         std::optional<std::uint64_t> content_length;
         http::priority_parameters priority;
         bool end_stream = false, head_request = false, connect_request = false, merge_cookies = false;
+        bool site_host = false;
     } previous;
 
     std::string queued, input;
@@ -1016,7 +1018,7 @@ struct engine_state
             // The method, scheme, protocol, status and path each have
             // stricter grammars below, including the asterisk exception.
             const auto kind = kinds.empty() ? hpack_name::classify(name) : kinds[position++];
-            const auto index = static_cast<std::uint8_t>(kind & ~hpack_name::checked);
+            const auto index = static_cast<std::uint8_t>(kind & ~hpack_name::value_flags);
             if (index < values.size())
             {
                 if (regular || state.received_head || (pseudo & (1U << index)) != 0)
@@ -1025,7 +1027,7 @@ struct engine_state
                 }
                 pseudo |= 1U << index;
                 values[index] = value;
-                checked_authority |= kind == (hpack_name::checked | hpack_name::authority);
+                checked_authority |= index == hpack_name::authority && (kind & hpack_name::checked);
                 continue;
             }
             regular = true;
@@ -1932,7 +1934,7 @@ private:
     // In an initial request, four distinct pseudo-fields in any order
     // plus checked ordinary fields require no other stream state. Only
     // the static table marks methods (GET and POST) and schemes checked.
-    static bool basic_request(const hpack_field_block& views)
+    static bool basic_request(const hpack_field_block& views, stream& state)
     {
         if (views.count < 4)
         {
@@ -1948,10 +1950,11 @@ private:
             flags[names::path | names::checked] = 4;
             flags[names::path] = 4;
             flags[names::authority | names::checked] = 8;
+            flags[names::authority | names::checked | names::site] = 8 | 16;
             return flags;
         }();
         const auto mask = static_cast<unsigned>(roles[kinds[0]]) | roles[kinds[1]] | roles[kinds[2]] | roles[kinds[3]];
-        if (mask != 15U)
+        if ((mask & 15U) != 15U)
         {
             return false;
         }
@@ -1964,11 +1967,14 @@ private:
         }
         for (std::size_t i = 0; i < 4; ++i)
         {
-            if (kinds[i] == names::path)
+            if (kinds[i] == names::path && !http::multiplex_fields::valid_path(views.entries[i].value, {}))
             {
-                return http::multiplex_fields::valid_path(views.entries[i].value, {});
+                return false;
             }
         }
+        // Exactly one :authority and no Host. Only complete indexed
+        // entries can attest to a site name, never references to a name.
+        state.site_host = (mask & 16U) != 0;
         return true;
     }
 
@@ -1983,6 +1989,7 @@ private:
             state.received_head = true;
             state.merge_cookies = previous.merge_cookies;
             state.head_request = previous.head_request;
+            state.site_host = previous.site_host;
             state.connect_request = previous.connect_request;
             state.content_length = previous.content_length;
             if (!state.priority_overridden)
@@ -2005,7 +2012,7 @@ private:
             return false;
         }
         auto fields = std::span(views.entries).first(views.count);
-        if (pending.kind == block_kind::request && basic_request(views))
+        if (pending.kind == block_kind::request && basic_request(views, state))
         {
             state.received_head = true;
         }
@@ -2020,6 +2027,7 @@ private:
             previous.end_stream = ended;
             previous.merge_cookies = state.merge_cookies;
             previous.head_request = state.head_request;
+            previous.site_host = state.site_host;
             previous.connect_request = state.connect_request;
             previous.content_length = state.content_length;
             previous.priority = state.priority;

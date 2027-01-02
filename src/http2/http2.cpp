@@ -2801,6 +2801,8 @@ task<void> drive_server(
     // Match at dispatch, even if other heads arrived while the stream waited.
     http::detail::handler_base::route_key key;
     http::detail::handler_base::route_hint hint{.exact = &key};
+    const auto* root = http::detail::handler_access::get(dispatch.handle);
+    const auto* origin = root ? root->origin_site() : nullptr;
     bool wake = false;
     bool waiting = false;
     // A graceful stop sends GOAWAY once and lets the open streams finish.
@@ -3095,7 +3097,8 @@ task<void> drive_server(
             }
             const auto* routed = dispatch.reports
                                      ? item.delivery.begin(*dispatch.reports, item.request(), item.received_bytes)
-                                     : nullptr;
+                                 : item.site_host && !item.flow && !item.request().route_snapshot ? origin
+                                                                                                  : nullptr;
             dispatch.start(
                 id,
                 std::move(item.request()),

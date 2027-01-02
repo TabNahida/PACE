@@ -48,6 +48,9 @@ struct hpack_name
     static constexpr std::uint8_t path = 2;
     static constexpr std::uint8_t authority = 3;
     static constexpr std::uint8_t checked = 0x80;
+    // A site name and port are a strict subset of URI authorities.
+    static constexpr std::uint8_t site = 0x40;
+    static constexpr std::uint8_t value_flags = checked | site;
     static_assert(
         pseudo[method] == ":method" && pseudo[scheme] == ":scheme" && pseudo[path] == ":path"
         && pseudo[authority] == ":authority"

@@ -321,7 +321,7 @@ public:
         return inner && alt_svc_ ? &decorated_ : inner;
     }
 
-    [[nodiscard]] const handler* http1_origin_site() const noexcept override
+    [[nodiscard]] const handler* origin_site() const noexcept override
     {
         return table_->handlers.size() == 1 && !table_->reports && !alt_svc_ ? &table_->handlers.front() : nullptr;
     }

@@ -384,6 +384,67 @@ TEST_CASE("app wildcard fixed-port conflict releases the other family")
     );
 }
 
+#ifdef PACE_HAS_HTTP2
+TEST_CASE("single-site HTTP/2 rechecks each authority and uses the current router")
+{
+    for (const bool dynamic : {false, true})
+    {
+        h::app app({.dynamic = dynamic});
+        unsigned calls = 0;
+        app.get(
+            "/",
+            [&](const h::request& incoming)
+            {
+                ++calls;
+                return h::text(std::string(incoming.header("Host")));
+            }
+        );
+        app.listen({"127.0.0.1", 0});
+        with_server(
+            app,
+            [&](io_context&, std::span<const tcp::endpoint> bound) -> task<void>
+            {
+                const auto check = [&](const char* name, bool valid) -> task<void>
+                {
+                    http2::connection client(co_await tcp::connect(bound.front()), name);
+                    for (unsigned i = 0; i < 3; ++i)
+                    {
+                        const auto before = calls;
+                        const auto reply = co_await client.request({.method = "GET", .target = "/"});
+                        require(reply.status == (valid ? 200U : 400U), "single-site authority status");
+                        require(calls == before + valid, "a rejected request reached the handler");
+                        require(!valid || reply.body == name, "the authority spelling changed");
+                    }
+                    co_await client.close_gracefully();
+                };
+                for (const auto* host : {"a.example:1", "127.0.0.1:65535", "[::1]:80", "1.2.3.4.x", "A.Example.:00080"})
+                {
+                    co_await check(host, true);
+                }
+                for (const auto* host : {"a.example:0", "a_b", "a:65536", "127.0.0.1:0", "a..b", "192.0.2.999"})
+                {
+                    co_await check(host, false);
+                }
+                if (!dynamic)
+                {
+                    co_return;
+                }
+                http2::connection client(co_await tcp::connect(bound.front()), "a.example");
+                for (unsigned i = 0; i < 2; ++i)
+                {
+                    require((co_await client.request({.method = "GET", .target = "/"})).body == "a.example", "initial");
+                }
+                h::router next;
+                next.get("/", [] { return h::text("replaced"); });
+                app.default_site().routes().publish(std::move(next));
+                require((co_await client.request({.method = "GET", .target = "/"})).body == "replaced", "published");
+                co_await client.close_gracefully();
+            }
+        );
+    }
+}
+#endif
+
 TEST_CASE("HTTP authorities distinguish DNS labels from numeric literals without DNS fallback")
 {
     for (const auto* name : {"localhost", "1api.example", "127.0.0.1.example", "1.2.a.", "xn--bcher-kva.example"})

@@ -3,6 +3,7 @@
 #include "http/field_compression.hpp"
 #include "http/header_storage.hpp"
 #include "http/multiplex_fields.hpp"
+#include "http/url.hpp"
 
 #include <algorithm>
 #include <array>
@@ -336,9 +337,15 @@ void hpack::insert(const http::header_field& field, bool encoding)
     {
         // This property belongs to the immutable table entry. An invalid
         // field still updates HPACK even when HTTP rejects the stream.
-        if ((entry.kind == hpack_name::regular && http::multiplex_fields::valid_field_value(entry.value))
+        if (entry.kind == hpack_name::authority && http::http_url::is_origin_site(entry.value))
+        {
+            entry.kind |= hpack_name::checked | hpack_name::site;
+        }
+        else if (
+            (entry.kind == hpack_name::regular && http::multiplex_fields::valid_field_value(entry.value))
             || (entry.kind == hpack_name::authority && !entry.value.starts_with('[')
-                && http::multiplex_fields::valid_authority_field(entry.value)))
+                && http::multiplex_fields::valid_authority_field(entry.value))
+        )
         {
             entry.kind |= hpack_name::checked;
         }
@@ -438,7 +445,7 @@ bool hpack::decode_views(
             if (!indexed)
             {
                 // A literal with an indexed name supplies its own value.
-                block.kinds[count] &= ~hpack_name::checked;
+                block.kinds[count] &= ~hpack_name::value_flags;
                 if (!read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
                 {
                     return false;

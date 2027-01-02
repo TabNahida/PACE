@@ -4919,7 +4919,7 @@ struct session_settings
             if constexpr (!http::detail::cache_request_fields)
             {
                 const auto* root = http::detail::handler_access::get(handle);
-                origin = root ? root->http1_origin_site() : nullptr;
+                origin = root ? root->origin_site() : nullptr;
             }
         }
     }
