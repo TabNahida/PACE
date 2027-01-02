@@ -757,9 +757,14 @@ struct field_section
 {
     frame_header head;
     block_kind kind = block_kind::headers;
-    std::string block;
-    std::size_t count = 0;
     std::uint32_t stream_error = no_error;
+};
+
+struct partial_section
+{
+    field_section start;
+    std::string block;
+    std::size_t count = 1;
 };
 
 inline bool has_flag(const frame_header& head, std::uint8_t flag)
@@ -807,13 +812,14 @@ struct engine_state
     bool output_overflow = false;
     std::uint32_t error = no_error;
     bool peer_goaway = false, local_goaway = false, failed = false, first_frame = true;
+    bool receiving = false;
     bool peer_connect = false, prioritized = false, received_data_since_probe = false;
     std::optional<bool> peer_no_priorities;
     rate reset_rate, settings_rate, ping_rate, all_pings, empty_rate;
     std::uint64_t ping_progress = 0;
     clock::time_point now = clock::now();
     std::optional<clock::time_point> settings_sent;
-    std::optional<field_section> section;
+    std::optional<partial_section> section;
     // The last exception a handler event threw.
     std::exception_ptr handler_error;
 
@@ -1216,7 +1222,7 @@ struct engine_state
             fail(protocol_error);
             return false;
         }
-        if (section ? (head.type != continuation || head.stream_id != section->head.stream_id)
+        if (section ? (head.type != continuation || head.stream_id != section->start.head.stream_id)
                     : head.type == continuation)
         {
             fail(protocol_error);
@@ -1727,6 +1733,35 @@ public:
         {
             return;
         }
+        // Handler callbacks may drive other connections, but the current decoder, stream
+        // table and input buffer remain borrowed until this delivery returns.
+        if (receiving)
+        {
+            fail(protocol_error);
+            return;
+        }
+
+        struct parsing_scope
+        {
+            bool& busy;
+
+            explicit parsing_scope(bool& flag) noexcept
+                : busy(flag)
+            {
+                busy = true;
+            }
+
+            parsing_scope(const parsing_scope&) = delete;
+            parsing_scope& operator=(const parsing_scope&) = delete;
+            parsing_scope(parsing_scope&&) = delete;
+            parsing_scope& operator=(parsing_scope&&) = delete;
+
+            ~parsing_scope()
+            {
+                busy = false;
+            }
+        } active{receiving};
+
         now = clock::now();
         if (preface_bytes < client_preface.size())
         {
@@ -2038,12 +2073,7 @@ private:
         deliver_validated(pending, state, decoded.fields, decoded.list_size);
     }
 
-    void append_headers(
-        detail::field_section& pending,
-        const frame_header& head,
-        std::string_view payload,
-        stream* current = nullptr
-    )
+    void append_headers(detail::partial_section& pending, const frame_header& head, std::string_view payload)
     {
         if (++pending.count > bounds.max_header_block_frames
             || payload.size() > bounds.max_header_block_bytes - pending.block.size())
@@ -2051,20 +2081,13 @@ private:
             fail(enhance_your_calm);
             return;
         }
-        // Use the lookup from read_headers only on this stack. A later
-        // CONTINUATION may arrive after the application has reset the stream.
-        if (pending.count == 1 && detail::has_flag(head, flag_end_headers))
-        {
-            finish_headers(pending, payload, current);
-            section.reset();
-            return;
-        }
         pending.block.append(payload);
         if (detail::has_flag(head, flag_end_headers))
         {
-            // A canceled stream still contributes to the connection-wide HPACK table.
+            // The stream may have been canceled between frames. Its field section
+            // still contributes to the connection-wide HPACK table.
             const auto it = streams.find(head.stream_id);
-            finish_headers(pending, pending.block, it == streams.end() ? nullptr : &it->second);
+            finish_headers(pending.start, pending.block, it == streams.end() ? nullptr : &it->second);
             section.reset();
         }
     }
@@ -2076,8 +2099,7 @@ private:
             return;
         }
         const auto id = head.stream_id;
-        auto& pending = section.emplace();
-        pending.head = head;
+        detail::field_section pending{head};
         if (detail::has_flag(head, flag_priority))
         {
             if (payload.size() < 5)
@@ -2143,7 +2165,22 @@ private:
                 }
             }
         }
-        append_headers(pending, head, payload, current);
+        // Keep state across reads only for a fragmented field section. A complete
+        // HEADERS frame uses the stream we just found and the current input bytes.
+        if (!bounds.max_header_block_frames || payload.size() > bounds.max_header_block_bytes)
+        {
+            fail(enhance_your_calm);
+        }
+        else if (detail::has_flag(head, flag_end_headers))
+        {
+            finish_headers(pending, payload, current);
+        }
+        else
+        {
+            auto& partial = section.emplace();
+            partial.start = pending;
+            partial.block.assign(payload);
+        }
     }
 
     void read_data(const frame_header& head, std::string_view payload)

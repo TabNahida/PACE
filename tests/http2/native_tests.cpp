@@ -1139,6 +1139,37 @@ TEST_CASE("HTTP/2 bounds control frames and fragmented header sections")
     h2.check_goaway(wire::enhance_your_calm);
 }
 
+TEST_CASE("HTTP/2 bounds complete and continued HEADERS by field block bytes")
+{
+    limits bounds;
+    bounds.max_header_block_frames = 2;
+    bounds.max_header_block_bytes = get_block.size();
+    replaying_server h2(bounds);
+    std::vector<std::int32_t> delivered;
+    h2.events.respond = [&](auto&, std::int32_t id) { delivered.push_back(id); };
+    const auto prefixed = hex("020000000010") + std::string(get_block) + hex("0000");
+    const auto flags = wire::flag_padded | wire::flag_priority | wire::flag_end_headers | wire::flag_end_stream;
+    h2.receive(
+        frame(wire::headers, flags, 1, prefixed) + frame(wire::headers, 1, 3, get_block.substr(0, 1))
+        + frame(wire::continuation, 4, 3, get_block.substr(1)) + frame(wire::headers, 5, 5, get_block)
+    );
+    REQUIRE(delivered == std::vector<std::int32_t>{1, 3, 5});
+    SUBCASE("oversize complete section")
+    {
+        h2.receive(frame(wire::headers, 5, 7, std::string(get_block) + hex("90")));
+    }
+    SUBCASE("oversize initial fragment")
+    {
+        h2.receive(frame(wire::headers, 1, 7, std::string(get_block) + hex("90")));
+    }
+    SUBCASE("oversize final fragment")
+    {
+        h2.receive(frame(wire::headers, 1, 7, get_block) + frame(wire::continuation, 4, 7, hex("90")));
+    }
+    CHECK(delivered.size() == 3);
+    h2.check_goaway(wire::enhance_your_calm);
+}
+
 TEST_CASE("HTTP/2 upload heads use the input delivery that completes the field section")
 {
     using clock = std::chrono::steady_clock;
@@ -2736,6 +2767,70 @@ TEST_CASE("HTTP/2 decodes identical field sections afresh when request caching i
     }
     CHECK(heads == 3);
     CHECK(h2.engine.connection_error() == wire::no_error);
+}
+
+TEST_CASE("HTTP/2 field views remain stable while handlers drive another connection")
+{
+    replaying_server outer;
+    replaying_server inner;
+    const auto first = hex("828704042f6f6e650103612e62");
+    const auto second = hex("828704042f74776f0103632e64");
+    bool nested = false;
+    inner.events.inspect_fields = [&](std::span<indexed_field> fields)
+    {
+        REQUIRE(fields.size() == 4);
+        CHECK(fields[2].value == "/two");
+        CHECK(fields[3].value == "c.d");
+        nested = true;
+        throw std::runtime_error("nested handler failed");
+    };
+    unsigned count = 0;
+    outer.events.inspect_fields = [&](std::span<indexed_field> fields)
+    {
+        REQUIRE(fields.size() == 4);
+        const auto path = fields[2].value;
+        const auto authority = fields[3].value;
+        if (++count == 1)
+        {
+            inner.receive(frame(wire::headers, 5, 1, second));
+        }
+        CHECK(fields[2].value == "/one");
+        CHECK(fields[3].value == "a.b");
+        CHECK(path == "/one");
+        CHECK(authority == "a.b");
+    };
+    outer.receive(frame(wire::headers, 5, 1, first) + frame(wire::headers, 5, 3, first));
+    CHECK(nested);
+    CHECK(count == 2);
+    CHECK(outer.engine.connection_error() == wire::no_error);
+    CHECK(inner.engine.handler_failure());
+    inner.check_goaway(wire::internal_error);
+}
+
+TEST_CASE("HTTP/2 does not replace borrowed request fields on recursive input")
+{
+    replaying_server h2;
+    unsigned count = 0;
+    h2.events.inspect_fields = [&](std::span<indexed_field> fields)
+    {
+        REQUIRE(fields.size() == 4);
+        if (++count == 1)
+        {
+            h2.receive(frame(wire::headers, 5, 3, hex("828684010179")));
+            CHECK(fields.back().value == "x");
+        }
+    };
+    SUBCASE("complete")
+    {
+        h2.receive(frame(wire::headers, 5, 1, get_block));
+    }
+    SUBCASE("continued")
+    {
+        h2.receive(frame(wire::headers, 1, 1, get_block.substr(0, 2)));
+        h2.receive(frame(wire::continuation, 4, 1, get_block.substr(2)));
+    }
+    CHECK(count == 1);
+    h2.check_goaway(wire::protocol_error);
 }
 
 TEST_CASE("HTTP/2 replays a request with several literals only while the block and framing agree")
