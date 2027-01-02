@@ -34,15 +34,10 @@ struct send_allocator
 
     T* allocate(std::size_t count)
     {
-        if (retired)
+        if (auto* pool = local.active; count == 1 && pool && pool->count)
         {
-            return std::allocator<T>{}.allocate(count);
-        }
-        auto& pool = cache();
-        if (count == 1 && pool.count)
-        {
-            auto* storage = pool.pop();
-            pool.cold = std::min(pool.cold, pool.count);
+            auto* storage = pool->pop();
+            pool->cold = std::min(pool->cold, pool->count);
             return storage;
         }
         return std::allocator<T>{}.allocate(count);
@@ -50,31 +45,42 @@ struct send_allocator
 
     void deallocate(T* storage, std::size_t count) noexcept
     {
-        if (retired)
+        if (count == 1)
         {
-            std::allocator<T>{}.deallocate(storage, count);
-            return;
-        }
-        auto& pool = cache();
-        if (count == 1 && pool.count < capacity)
-        {
-            pool.watch();
-            pool.push(storage);
-            return;
+            auto* pool = local.active;
+            if (!pool && !local.retired)
+            {
+                pool = &cache();
+            }
+            if (pool && pool->count < capacity)
+            {
+                pool->watch();
+                pool->push(storage);
+                return;
+            }
         }
         std::allocator<T>{}.deallocate(storage, count);
     }
 
     [[nodiscard]] static std::size_t retained() noexcept
     {
-        return retired ? 0 : cache().count;
+        return local.active ? local.active->count : 0;
     }
 
     bool operator==(const send_allocator&) const noexcept = default;
 
 private:
-    // A thread-local connection may outlive this worker's cache during thread teardown.
-    static inline thread_local bool retired{};
+    // Publish the pool on the first release. An empty worker need not
+    // initialize it, and a connection may outlive it during thread teardown.
+    struct free_list;
+
+    struct local_state
+    {
+        free_list* active{};
+        bool retired{};
+    };
+
+    static inline constinit thread_local local_state local;
 
     struct free_list : pace::detail::idle_cache
     {
@@ -91,6 +97,7 @@ private:
         free_list()
             : idle_cache(trim)
         {
+            local.active = this;
         }
 
         free_list(const free_list&) = delete;
@@ -98,7 +105,7 @@ private:
 
         ~free_list()
         {
-            retired = true;
+            local = {.retired = true};
             reduce(0);
         }
 

@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -2596,6 +2597,37 @@ TEST_CASE("QUIC bursts recycle send nodes above the inline stack and trim them w
     std::destroy_at(pinned);
     cache.deallocate(pinned, 1);
     CHECK(payload.use_count() == 1);
+}
+
+TEST_CASE("QUIC returns a late packet directly when its worker pool has retired")
+{
+    using packet = std::shared_ptr<int>;
+    using pool = core::flight_allocator<packet>;
+    const auto body = std::make_shared<int>(17);
+    std::size_t before{};
+    bool bypassed{};
+    std::thread worker(
+        [&]
+        {
+            // Initialize the last owner before its worker pool so it
+            // releases the frame only after that pool has been destroyed.
+            const auto release = [result = &bypassed](packet* frame)
+            {
+                std::destroy_at(frame);
+                pool{}.deallocate(frame, 1);
+                *result = pool::retained() == 0;
+            };
+            static thread_local std::unique_ptr<packet, decltype(release)> last(nullptr, release);
+            last.reset(std::construct_at(pool{}.allocate(1), body));
+            auto* spare = pool{}.allocate(1);
+            pool{}.deallocate(spare, 1);
+            before = pool::retained();
+        }
+    );
+    worker.join();
+    CHECK(before == 1);
+    CHECK(bypassed);
+    CHECK(body.use_count() == 1);
 }
 
 TEST_CASE("QUIC widens only dense recovery indexes and releases them with a small tail still in flight")
