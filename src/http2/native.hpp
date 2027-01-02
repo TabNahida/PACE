@@ -1685,6 +1685,27 @@ struct engine_state
 template <class Handler>
 class engine : detail::engine_state
 {
+    struct parsing_scope
+    {
+        bool& busy;
+
+        explicit parsing_scope(bool& flag) noexcept
+            : busy(flag)
+        {
+            busy = true;
+        }
+
+        parsing_scope(const parsing_scope&) = delete;
+        parsing_scope& operator=(const parsing_scope&) = delete;
+        parsing_scope(parsing_scope&&) = delete;
+        parsing_scope& operator=(parsing_scope&&) = delete;
+
+        ~parsing_scope()
+        {
+            busy = false;
+        }
+    };
+
 public:
     engine(bool server, const limits& bounds, Handler& handler)
         : engine_state(server, bounds)
@@ -1706,6 +1727,7 @@ public:
     using engine_state::credit_starved;
     using engine_state::extended_connect;
     using engine_state::handler_failure;
+    using engine_state::inline_body_limit;
     using engine_state::open_streams;
     using engine_state::output_blocked;
     using engine_state::parse_errors;
@@ -1720,6 +1742,122 @@ public:
     using engine_state::terminate;
     using engine_state::want_read;
     using engine_state::want_write;
+
+    // Speculate only on complete reads at an idle server. No table update,
+    // control frame, open upload or new priority may be skipped. On a miss
+    // the caller discards its private rows and parses the entire read normally.
+    template <class Rows, class Collect, class Admit>
+    bool collect_requests(std::string_view bytes, std::size_t slots, Rows& rows, Collect collect, Admit admit)
+    {
+        if (!server || failed || receiving || first_frame || !input.empty() || section || local_goaway || peer_goaway
+            || !streams.empty() || !idle_priorities.empty() || prioritized || !local_ends.empty()
+            || !local_resets.empty() || !queued.empty() || !bounds.max_header_block_frames
+            || accepted >= bounds.max_requests_per_connection)
+        {
+            return false;
+        }
+        parsing_scope active{receiving};
+        const auto limit =
+            std::min({slots, bounds.max_concurrent_streams, bounds.max_requests_per_connection - accepted});
+        previous.block.clear();
+        auto& views = previous.fields;
+        auto last = last_peer_stream;
+        const auto saved = last_processed_stream;
+        const auto arrived = clock::now();
+        while (!bytes.empty())
+        {
+            const auto head = read_frame_header(bytes);
+            if (!head || rows.size() == limit || head->type != headers
+                || head->flags != (flag_end_headers | flag_end_stream) || head->stream_id <= last
+                || !(head->stream_id & 1)
+                || head->length > std::min<std::size_t>(default_frame_size, bounds.max_header_block_bytes)
+                || frame_header_size + head->length > bytes.size())
+            {
+                return false;
+            }
+            const auto block = bytes.substr(frame_header_size, head->length);
+            bool site = false;
+            if (!decoder.decode_views(
+                    block,
+                    bounds.max_header_bytes,
+                    bounds.max_decoded_header_bytes,
+                    bounds.max_header_fields,
+                    views
+                )
+                || !basic_request(views, site))
+            {
+                return false;
+            }
+            last = head->stream_id;
+            bool complete = false;
+            // Keep the normal failure boundary for field delivery, including
+            // the ID carried in GOAWAY if copying an owned field throws.
+            last_processed_stream = last;
+            if (!deliver(
+                    [&]
+                    { complete = collect(last, std::span(views.entries).first(views.count), views.list_size, site); }
+                ))
+            {
+                return true;
+            }
+            last_processed_stream = saved;
+            if (!complete)
+            {
+                return false;
+            }
+            bytes.remove_prefix(frame_header_size + head->length);
+        }
+        if (rows.size() < 2)
+        {
+            return false;
+        }
+        now = arrived;
+        // Select streams and pin dynamic routes once, in arrival order,
+        // after the whole read has passed preflight. No replay beyond here.
+        for (auto& row : rows)
+        {
+            last_peer_stream = last_processed_stream = row.id;
+            ++accepted;
+            if (!deliver([&] { admit(row); }))
+            {
+                break;
+            }
+        }
+        return true;
+    }
+
+    // An admitted short request can outlive its turn. It has already
+    // consumed an ID and a request slot; promote it without charging either.
+    stream& expand_request(std::int32_t id)
+    {
+        auto& item = open_stream(id);
+        item.received_head = true;
+        item.remote_closed = true;
+        item.counted = true;
+        item.incoming_complete = true;
+        return item;
+    }
+
+    void submit_short_head(std::int32_t id, const http::header_map& fields, auto& cache)
+    {
+        send_header_block(id, encoder.encode(fields, cache), flag_none);
+    }
+
+    bool finish_short(const auto& rows, std::string& staging, bool pair)
+    {
+        const auto part = [&](const auto& row) { return short_body{row.id, row.body, peer_initial_window}; };
+        auto credit = send_window;
+        auto sent = data_bytes;
+        if (!(pair ? frame_short<false>(rows, staging, part, credit, sent)
+                   : frame_short<true>(rows, staging, part, credit, sent)))
+        {
+            return false;
+        }
+        send_window = credit;
+        data_bytes = sent;
+        last_incremental[http::priority_parameters{}.urgency] = rows.back().id;
+        return true;
+    }
 
     // Header blocks completed by the same input delivery share its arrival
     // time, including those completed by a CONTINUATION.
@@ -1743,26 +1881,7 @@ public:
             return;
         }
 
-        struct parsing_scope
-        {
-            bool& busy;
-
-            explicit parsing_scope(bool& flag) noexcept
-                : busy(flag)
-            {
-                busy = true;
-            }
-
-            parsing_scope(const parsing_scope&) = delete;
-            parsing_scope& operator=(const parsing_scope&) = delete;
-            parsing_scope(parsing_scope&&) = delete;
-            parsing_scope& operator=(parsing_scope&&) = delete;
-
-            ~parsing_scope()
-            {
-                busy = false;
-            }
-        } active{receiving};
+        parsing_scope active{receiving};
 
         now = clock::now();
         if (preface_bytes < client_preface.size())
@@ -1934,7 +2053,7 @@ private:
     // In an initial request, four distinct pseudo-fields in any order
     // plus checked ordinary fields require no other stream state. Only
     // the static table marks methods (GET and POST) and schemes checked.
-    static bool basic_request(const hpack_field_block& views, stream& state)
+    static bool basic_request(const hpack_field_block& views, bool& site)
     {
         if (views.count < 4)
         {
@@ -1974,7 +2093,7 @@ private:
         }
         // Exactly one :authority and no Host. Only complete indexed
         // entries can attest to a site name, never references to a name.
-        state.site_host = (mask & 16U) != 0;
+        site = (mask & 16U) != 0;
         return true;
     }
 
@@ -2012,8 +2131,10 @@ private:
             return false;
         }
         auto fields = std::span(views.entries).first(views.count);
-        if (pending.kind == block_kind::request && basic_request(views, state))
+        bool site = false;
+        if (pending.kind == block_kind::request && basic_request(views, site))
         {
+            state.site_host = site;
             state.received_head = true;
         }
         else if (!validate_fields(fields, state, ended, views.kinds))
@@ -2635,59 +2756,45 @@ private:
         { handler.retire_buffered(item) } noexcept;
     };
 
-    // A batch of equal-priority short replies can retire in stream order.
-    // Validate the entire turn before exposing any DATA. In particular an
-    // incremental cursor ahead of the first stream can reorder this turn.
-    // Plain, single-stream and prioritized writes retain HEADERS first.
-    // Gathered TLS writes without priorities keep bodies next to their heads.
-    template <bool headers_first>
-    void batch_short_replies(std::string& output)
+    struct short_body
+    {
+        std::int32_t id = 0;
+        std::string_view payload;
+        std::int64_t window = 0;
+    };
+
+    // Both ordinary streams and short requests use exactly the same
+    // transactional DATA pass. Keep HEADERS and all credit intact on a miss.
+    template <bool headers_first, class Rows, class Inspect>
+    bool frame_short(const Rows& rows, std::string& output, Inspect inspect, std::int64_t& credit, std::uint64_t& sent)
     {
         auto heads = std::string_view(queued);
         const auto limit = std::min(batch_size, bounds.max_queued_output_bytes);
-        if (failed || streams.empty() || heads.empty() || heads.size() >= limit)
+        if (failed || rows.empty() || heads.empty() || heads.size() >= limit)
         {
-            return;
+            return false;
         }
         auto room = limit - heads.size();
-        auto credit = send_window;
-        auto sent = data_bytes;
-        const auto first_priority = streams.begin()->second.priority;
-        if (headers_first && first_priority.incremental
-            && streams.begin()->first <= last_incremental[first_priority.urgency])
-        {
-            return;
-        }
         output.clear();
         // A single stream needs no staging once its own checks pass.
-        auto& frames = headers_first && streams.size() == 1 ? queued : output;
-        for (const auto& [id, item] : streams)
+        auto& frames = headers_first && rows.size() == 1 ? queued : output;
+        for (const auto& row : rows)
         {
-            const auto payload = item.buffered_body;
+            const auto [id, payload, window] = inspect(row);
             const auto count = static_cast<std::int64_t>(payload.size());
-            if (payload.empty() || payload.size() > inline_body_limit || !item.remote_closed || item.deferred
-                || item.flow || item.split_body || item.has_trailers() || item.delivery.get() || count > credit
-                || count > item.send_window || sent - last_fair_service >= service_interval
-                || room < 2 * frame_header_size || frame_header_size + payload.size() > room)
+            if (payload.empty() || payload.size() > inline_body_limit || count > credit || count > window
+                || sent - last_fair_service >= service_interval || room < 2 * frame_header_size
+                || frame_header_size + payload.size() > room)
             {
-                return;
+                return false;
             }
-            if constexpr (headers_first)
-            {
-                if (item.priority.urgency != first_priority.urgency
-                    || item.priority.incremental != first_priority.incremental
-                    || payload.size() != item.outgoing.size())
-                {
-                    return;
-                }
-            }
-            else
+            if constexpr (!headers_first)
             {
                 const auto head = read_frame_header(heads);
                 if (!head || head->type != headers || head->flags != flag_end_headers || head->stream_id != id
                     || head->length > heads.size() - frame_header_size)
                 {
-                    return;
+                    return false;
                 }
                 const auto prefix = frame_header_size + head->length;
                 output.append(heads.substr(0, prefix));
@@ -2709,9 +2816,55 @@ private:
         {
             if (!heads.empty())
             {
-                return;
+                return false;
             }
             queued.swap(output);
+        }
+        return true;
+    }
+
+    // A batch of equal-priority short replies can retire in stream order.
+    // Validate the entire turn before exposing any DATA. In particular an
+    // incremental cursor ahead of the first stream can reorder this turn.
+    // Plain, single-stream and prioritized writes retain HEADERS first.
+    // Gathered TLS writes without priorities keep bodies next to their heads.
+    template <bool headers_first>
+    void batch_short_replies(std::string& output)
+    {
+        if (streams.empty())
+        {
+            return;
+        }
+        const auto first_priority = streams.begin()->second.priority;
+        if (headers_first && first_priority.incremental
+            && streams.begin()->first <= last_incremental[first_priority.urgency])
+        {
+            return;
+        }
+        const auto part = [&](const auto& row) -> short_body
+        {
+            const auto& [id, item] = row;
+            if (!item.remote_closed || item.deferred || item.flow || item.split_body || item.has_trailers()
+                || item.delivery.get())
+            {
+                return {};
+            }
+            if constexpr (headers_first)
+            {
+                if (item.priority.urgency != first_priority.urgency
+                    || item.priority.incremental != first_priority.incremental
+                    || item.buffered_body.size() != item.outgoing.size())
+                {
+                    return {};
+                }
+            }
+            return {id, item.buffered_body, item.send_window};
+        };
+        auto credit = send_window;
+        auto sent = data_bytes;
+        if (!frame_short<headers_first>(streams, output, part, credit, sent))
+        {
+            return;
         }
         // No flow, observer or trailer needs a per-frame notification.
         // Each DATA is final, and no fairness turn fell inside this batch.

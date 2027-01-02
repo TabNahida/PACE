@@ -2408,6 +2408,215 @@ pace::task<void> expect_body(Stream& peer, unsigned id, std::string_view expecte
 }
 } // namespace
 
+namespace
+{
+// The warm-up inserts :authority at dynamic index 62. Each later GET
+// borrows that entry and supplies its own literal :path without indexing.
+std::string indexed_get(unsigned id, std::string_view path, bool secure = false)
+{
+    std::string fields("\x82\x86\x04", 3);
+    if (secure)
+    {
+        fields[1] = static_cast<char>(0x87); // Indexed :scheme = https.
+    }
+    // A pair is large enough for the batched path even with short route names.
+    constexpr std::string_view query = "?q=0123456789012345678901234567890123456789";
+    fields.push_back(static_cast<char>(path.size() + query.size()));
+    fields.append(path).append(query).push_back('\xbe');
+    return frame(1, 5, id, fields);
+}
+
+// A suspended handler can finish after its later siblings.
+pace::task<std::array<std::string, 3>> three_replies(pace::tcp::stream& peer, unsigned id)
+{
+    std::array<std::string, 3> bodies;
+    std::array<bool, 3> ended{};
+    for (unsigned finished = 0; finished != 3;)
+    {
+        const auto reply = co_await next_frame(peer);
+        const auto slot = (reply.id - id) / 2;
+        require(
+            (reply.type == 0 || reply.type == 1) && (reply.id & 1U) && slot < 3 && !ended[slot],
+            "unexpected stream"
+        );
+        if (reply.type == 0)
+        {
+            bodies[slot] += reply.payload;
+        }
+        if (reply.flags & 1U)
+        {
+            ended[slot] = true;
+            ++finished;
+        }
+    }
+    co_return bodies;
+}
+
+template <class Client>
+void with_short_requests(pace::http::router routes, Client client, pace::http2::limits bounds = {})
+{
+    routes.get("/", [] { return pace::http::text("ok"); });
+    pace::run(
+        [&]() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                routes,
+                                {.bounds = bounds}
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto first = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0)
+                                       + frame(1, 5, 1, "\x82\x86\x84\x41\x09localhost");
+                    co_await peer.write_all(pace::as_bytes(first));
+                    co_await expect_body(peer, 1, "ok");
+                    co_await client(peer);
+                    co_await peer.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+} // namespace
+
+TEST_CASE("HTTP/2 short requests honor a trailing reset and charge each accepted stream once")
+{
+    pace::http::router routes;
+    std::string calls;
+    routes.get(
+        "/:id",
+        [&](const pace::http::request& req)
+        {
+            calls += req.path_param("id");
+            return pace::http::text(std::string(req.path()));
+        }
+    );
+    with_short_requests(
+        std::move(routes),
+        [&](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            const auto mixed = indexed_get(3, "/a") + indexed_get(5, "/b") + indexed_get(7, "/c")
+                               + frame(3, 0, 5, std::string("\0\0\0\x08", 4)) + frame(6, 0, 0, "abcdefgh");
+            co_await peer.write_all(pace::as_bytes(mixed));
+            const auto ack = co_await next_frame(peer);
+            require(ack.type == 6 && ack.flags == 1 && ack.payload == "abcdefgh", "missing PING acknowledgement");
+            co_await expect_body(peer, 3, "/a");
+            co_await expect_body(peer, 7, "/c");
+
+            const auto pair = indexed_get(9, "/d") + indexed_get(11, "/e");
+            co_await peer.write_all(pace::as_bytes(pair));
+            co_await expect_body(peer, 9, "/d");
+            co_await expect_body(peer, 11, "/e");
+            co_await peer.write_all(pace::as_bytes(indexed_get(13, "/f")));
+            co_await read_reset(peer, 13, 7);
+            const auto end = co_await next_frame(peer);
+            require(end.type == 7 && end.payload == std::string("\0\0\0\x0b\0\0\0\0", 8), "wrong GOAWAY after quota");
+            require(calls == "acde", "reset or refused stream reached the application");
+        },
+        {.max_requests_per_connection = 6}
+    );
+}
+
+TEST_CASE("HTTP/2 short requests survive a larger reply, suspension and an exception between siblings")
+{
+    pace::http::router routes;
+    std::string calls;
+    const auto buffered = [&](const pace::http::request& req)
+    {
+        calls += req.path();
+        if (req.path() == "/fail")
+        {
+            throw std::runtime_error("handler failure");
+        }
+        return pace::http::text(req.path() == "/wide" ? std::string(65, 'x') : std::string(req.path()));
+    };
+    routes.get("/a", buffered).get("/b", buffered).get("/wide", buffered).get("/fail", buffered);
+    routes.get(
+        "/wait",
+        [&](const pace::http::request& req) -> pace::task<pace::http::response>
+        {
+            calls += req.path();
+            co_await pace::io_context::current()->yield();
+            co_return pace::http::text(std::string(req.path()));
+        }
+    );
+    with_short_requests(
+        std::move(routes),
+        [&](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            unsigned id = 3;
+            for (const std::string_view path : {"/wide", "/wait", "/fail"})
+            {
+                calls.clear();
+                const auto batch = indexed_get(id, "/a") + indexed_get(id + 2, path) + indexed_get(id + 4, "/b");
+                co_await peer.write_all(pace::as_bytes(batch));
+                const auto bodies = co_await three_replies(peer, id);
+                const auto expected = path == "/wide"   ? std::string(65, 'x')
+                                      : path == "/wait" ? "/wait"
+                                                        : "Internal Server Error\n";
+                require(bodies[0] == "/a" && bodies[1] == expected && bodies[2] == "/b", "lost or misplaced reply");
+                require(calls == "/a" + std::string(path) + "/b", "handler repeated or reordered");
+                id += 6;
+            }
+            const auto pair = indexed_get(id, "/a") + indexed_get(id + 2, "/b");
+            co_await peer.write_all(pace::as_bytes(pair));
+            co_await expect_body(peer, id, "/a");
+            co_await expect_body(peer, id + 2, "/b");
+        }
+    );
+}
+
+TEST_CASE("HTTP/2 short requests pin the selected dynamic routes before the first handler publishes")
+{
+    pace::http::router live({.dynamic = true});
+    live.get("/value", [] { return pace::http::text("old"); });
+    live.get(
+        "/wait",
+        []() -> pace::task<pace::http::response>
+        {
+            co_await pace::io_context::current()->yield();
+            co_return pace::http::text("waiting");
+        }
+    );
+    live.get(
+        "/publish",
+        [&]
+        {
+            pace::http::router next;
+            next.get("/value", [] { return pace::http::text("new"); });
+            live.publish(std::move(next));
+            return pace::http::text("done");
+        }
+    );
+    with_short_requests(
+        live,
+        [](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            const auto batch = indexed_get(3, "/publish") + indexed_get(5, "/wait") + indexed_get(7, "/value");
+            co_await peer.write_all(pace::as_bytes(batch));
+            const auto bodies = co_await three_replies(peer, 3);
+            require(
+                bodies[0] == "done" && bodies[1] == "waiting" && bodies[2] == "old",
+                "pending requests lost their route snapshot"
+            );
+            const auto pair = indexed_get(9, "/value") + indexed_get(11, "/value");
+            co_await peer.write_all(pace::as_bytes(pair));
+            co_await expect_body(peer, 9, "new");
+            co_await expect_body(peer, 11, "new");
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 keeps saved requests and outgoing trailers intact across blocked shared replies")
 {
     pace::run(
@@ -3658,15 +3867,134 @@ TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connecti
     );
 }
 
+TEST_CASE("HTTP/2 reads the next ready TLS record before dispatching short requests")
+{
+    // Each TLS write is delivered in one read. The following record is
+    // queued without waiting for a socket or relying on TCP segmentation.
+    struct record_pipe
+    {
+        pace::io_context& io;
+        pace::channel<std::string>& input;
+        pace::channel<std::string>& output;
+
+        pace::io_context& context() const noexcept
+        {
+            return io;
+        }
+
+        void close() noexcept
+        {
+            input.close();
+            output.close();
+        }
+
+        pace::task<void> shutdown_write()
+        {
+            output.close();
+            co_return;
+        }
+
+        pace::task<void> write_all(std::span<const std::byte> bytes)
+        {
+            require(
+                output.try_send(std::string(pace::as_string_view(bytes))) == pace::send_status::sent,
+                "TLS pipe full"
+            );
+            co_return;
+        }
+
+        pace::task<std::size_t> read_some(std::span<std::byte> bytes)
+        {
+            const auto chunk = co_await input.receive();
+            if (!chunk)
+            {
+                co_return 0;
+            }
+            require(chunk->size() <= bytes.size(), "TLS pipe read too small");
+            std::ranges::copy(pace::as_bytes(*chunk), bytes.begin());
+            co_return chunk->size();
+        }
+    };
+
+    auto configs = tls_configs(certificates());
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::channel<std::string> incoming(io, 16);
+            pace::channel<std::string> outgoing(io, 16);
+            bool reset_called = false;
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream peer(record_pipe{io, incoming, outgoing}, configs.server_config);
+                            co_await peer.handshake();
+                            co_await pace::http2::serve_connection(
+                                std::move(peer),
+                                [&](const pace::http::request& request)
+                                {
+                                    reset_called |= request.path() == "/b";
+                                    return pace::http::text(std::string(request.path()));
+                                }
+                            );
+                        }
+                    );
+                    pace::tls::stream client(
+                        record_pipe{io, outgoing, incoming},
+                        configs.client_config,
+                        pace::tls::role::client
+                    );
+                    co_await client.handshake("localhost");
+                    const auto warm = std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0)
+                                      + frame(1, 5, 1, "\x82\x87\x84\x41\x09localhost");
+                    co_await client.write_all(pace::as_bytes(warm));
+                    co_await expect_body(client, 1, "/");
+
+                    const auto batch = indexed_get(3, "/a", true) + indexed_get(5, "/b", true);
+                    const auto control =
+                        frame(3, 0, 5, std::string(4, '\0')) + frame(4, 0, 0, std::string("\0\4\0\0\0\0", 6));
+                    co_await client.write_all(pace::as_bytes(batch));
+                    co_await client.write_all(pace::as_bytes(control));
+                    const auto ack = co_await next_frame(client);
+                    require(ack.type == 4 && ack.flags == 1, "next TLS record skipped");
+                    const auto head = co_await next_frame(client);
+                    require(head.type == 1 && head.id == 3 && !reset_called, "reset stream reached a handler");
+                    // The peer lowered the initial window to zero. Even a ready
+                    // response cannot supply DATA before the next WINDOW_UPDATE.
+                    const auto ping = frame(6, 0, 0, "abcdefgh");
+                    co_await client.write_all(pace::as_bytes(ping));
+                    const auto pong = co_await next_frame(client);
+                    require(pong.type == 6 && pong.flags == 1 && pong.payload == "abcdefgh", "DATA ignored SETTINGS");
+                    const auto resume = frame(8, 0, 3, std::string("\0\0\0\2", 4));
+                    co_await client.write_all(pace::as_bytes(resume));
+                    co_await expect_body(client, 3, "/a");
+                    co_await client.shutdown_write();
+                    co_await std::move(server);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
 {
     auto configs = tls_configs(certificates());
     bool parked = false;
+    bool batched = false;
+    unsigned dispatched = 0;
     SUBCASE("asynchronous handler")
     {
     }
     SUBCASE("small synchronous response after the writer has parked")
     {
+        parked = true;
+    }
+    SUBCASE("short responses sharing one TLS batch")
+    {
+        batched = true;
         parked = true;
     }
     pace::run(
@@ -3697,13 +4025,16 @@ TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
                             {
                                 handler = [&](const pace::http::request& request)
                                 {
-                                    if (request.headers.get("x-cancel").empty())
+                                    if (request.path() == "/" && request.headers.get("x-cancel").empty())
                                     {
                                         return pace::http::text("warm");
                                     }
                                     // The pump queues this reply synchronously. Posts
                                     // run before it resumes from the shared yield.
-                                    io.post([stop] { stop.request_cancellation(); });
+                                    if (++dispatched == 1)
+                                    {
+                                        io.post([stop] { stop.request_cancellation(); });
+                                    }
                                     return pace::http::text("cancelled response");
                                 };
                             }
@@ -3726,12 +4057,17 @@ TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
                     require((co_await next_frame(client)).type == 4, "expected server SETTINGS");
                     auto request = basic_request;
                     request[1] = static_cast<char>(0x87); // Indexed :scheme = https.
+                    if (batched)
+                    {
+                        request[3] = '\x41'; // Index :authority for the following GETs.
+                    }
                     const auto input = frame(4, 1, 0) + frame(1, 5, 1, request);
                     co_await client.write_all(pace::as_bytes(input));
                     if (parked)
                     {
                         co_await expect_body(client, 1, "warm");
-                        const auto second = frame(1, 5, 3, request + literal("x-cancel", "yes"));
+                        const auto second = batched ? indexed_get(3, "/a", true) + indexed_get(5, "/b", true)
+                                                    : frame(1, 5, 3, request + literal("x-cancel", "yes"));
                         co_await client.write_all(pace::as_bytes(second));
                     }
                     require(co_await std::move(server), "expected server cancellation");
@@ -3747,6 +4083,10 @@ TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")
                     catch (const std::system_error&)
                     {
                         // The cancelled server can tear down TLS without close_notify.
+                    }
+                    if (batched)
+                    {
+                        require(dispatched == 2, "cancellation did not cover both queued replies");
                     }
                     require(wire.find("cancelled response") == wire.npos, "cancelled DATA reached the peer");
                 }

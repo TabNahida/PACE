@@ -385,12 +385,18 @@ public:
         return false;
     }
 
-    std::optional<std::span<const char>> read()
+    bool start_read()
     {
         if (!plain_ && !reader_.active)
         {
             submit(reader_, read_input());
         }
+        return plain_.has_value();
+    }
+
+    std::optional<std::span<const char>> read()
+    {
+        start_read();
         return std::exchange(plain_, std::nullopt);
     }
 
@@ -1149,10 +1155,9 @@ struct session
     // validate_fields has already checked the complete pseudo-header set. Outside
     // CONNECT, :method, :path, :scheme and :authority have distinct initials.
     // Write straight into the request: no view of the decoder escapes this call.
-    static void copy_request_views(wire::stream& state, std::span<const indexed_field> fields)
+    static void copy_request_views(http::request& request, std::uint16_t& port, std::span<const indexed_field> fields)
     {
         static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
-        auto& request = state.request();
         auto* next = request.headers.begin();
         const auto append = [&](std::string_view name, std::string_view value)
         {
@@ -1189,7 +1194,7 @@ struct session
                     http::detail::idle_targets::assign(request.target, value);
                     break;
                 case 's':
-                    state.authority_default_port = value == "https" ? 443 : value == "http" ? 80 : 0;
+                    port = value == "https" ? 443 : value == "http" ? 80 : 0;
                     break;
                 case 'a':
                     append("host", value);
@@ -1234,6 +1239,22 @@ struct session
         std::move(first, end, next);
     }
 
+    static void make_request_fields(http::request& request, std::size_t fields)
+    {
+        auto& headers = request.headers;
+        // Exactly method, path and scheme have separate slots. Validation
+        // requires at least one other field (:authority or a regular Host).
+        // Set up contiguous destinations once, including the inline slot.
+        if (fields == 4)
+        {
+            headers.push_back({});
+        }
+        else
+        {
+            http::detail::idle_headers::local().take(headers, fields - 3);
+        }
+    }
+
     // Decoded fields, or with HPACK's borrowed views a request's fields.
     template <class Fields>
     void on_fields(int32_t id, wire::stream& state, Fields& decoded, std::size_t list_size)
@@ -1256,21 +1277,10 @@ struct session
         state.header_fields += decoded.size();
         if (server && !state.trailer_block && !state.connect_request)
         {
-            auto& headers = state.request().headers;
-            // Exactly method, path and scheme have separate slots. Validation
-            // requires at least one other field (:authority or a regular Host).
-            // Set up contiguous destinations once, including the inline slot.
-            if (decoded.size() == 4)
-            {
-                headers.push_back({});
-            }
-            else
-            {
-                http::detail::idle_headers::local().take(headers, decoded.size() - 3);
-            }
+            make_request_fields(state.request(), decoded.size());
             if constexpr (std::same_as<Fields, std::span<indexed_field>>)
             {
-                copy_request_views(state, decoded);
+                copy_request_views(state.request(), state.authority_default_port, decoded);
             }
             else
             {
@@ -1356,6 +1366,18 @@ struct session
         }
     }
 
+    std::shared_ptr<http::stream_exchange> select_flow(const http::request& request)
+    {
+        auto flow = dispatch->select(request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
+        if (flow && dispatch->connection && request.method != "CONNECT")
+        {
+            // Borrow only until the driver sends, seals or retains the frames.
+            // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
+            flow->borrow_output = true;
+        }
+        return flow;
+    }
+
     void on_headers_end(int32_t id, wire::stream& state, wire::block_kind kind, bool end_stream)
     {
         if (state.resetting)
@@ -1398,13 +1420,7 @@ struct session
             {
                 http::join_cookie_fields(request.headers);
             }
-            state.flow = dispatch->select(request, bounds.max_streamed_body_bytes, bounds.max_body_bytes);
-            if (state.flow && dispatch->connection && request.method != "CONNECT")
-            {
-                // Borrow only until the driver sends, seals or retains the frames.
-                // CONNECT keeps its separate tunnel lifetime and smaller handoffs.
-                state.flow->borrow_output = true;
-            }
+            state.flow = select_flow(request);
             if (state.flow || request.method == "CONNECT")
             {
                 ready.push_back(id, state);
@@ -1466,14 +1482,14 @@ struct session
         }
     }
 
-    void recycle_request(wire::stream& state) noexcept
+    void recycle_request(http::request& request) noexcept
     {
         if (dispatch)
         {
-            http::detail::idle_targets::release(state.request().target, dispatch->io.profile());
-            if (state.request().headers.size() > 1)
+            http::detail::idle_targets::release(request.target, dispatch->io.profile());
+            if (request.headers.size() > 1)
             {
-                http::detail::idle_headers::local().put(state.request().headers, dispatch->io.profile());
+                http::detail::idle_headers::local().put(request.headers, dispatch->io.profile());
             }
         }
     }
@@ -1486,7 +1502,7 @@ struct session
         // A response trailer can still use the separate request trailer slot.
         if (!state.flow && state.incoming_complete)
         {
-            recycle_request(state);
+            recycle_request(state.request());
             // A full pool, large target or never-indexed field can keep storage out of the cache.
             auto& request = state.request();
             if (!request.headers.empty())
@@ -1514,7 +1530,7 @@ struct session
             buffered -= std::exchange(state.buffered, 0);
             if (!state.replied)
             {
-                recycle_request(state);
+                recycle_request(state.request());
             }
             --application_streams;
         }
@@ -1601,7 +1617,7 @@ struct session
         }
         else if (server && !state.replied)
         {
-            recycle_request(state);
+            recycle_request(state.request());
         }
         --application_streams;
     }
@@ -1886,7 +1902,7 @@ struct session
 
     // A buffered reply with no application fields or trailers needs only
     // the managed fields. The cached head has already passed field validation.
-    bool reuse_buffered(int32_t id, wire::stream& state, http::response& result)
+    bool prepare_buffered(http::response& result)
     {
         if (last_head.status != result.status || !last_head.length || last_head.extra || !last_head.generated_date
             || last_head.second != std::time(nullptr)
@@ -1905,6 +1921,15 @@ struct session
             last_head.length = length;
             last_encoding = {};
             last_encoding.generated_date = last_head.generated_date;
+        }
+        return true;
+    }
+
+    bool reuse_buffered(int32_t id, wire::stream& state, http::response& result)
+    {
+        if (!prepare_buffered(result))
+        {
+            return false;
         }
         state.outgoing = std::move(result.body);
         if (auto* observation = state.delivery.get())
@@ -2248,6 +2273,257 @@ struct session
         dispatch->completed.clear();
     }
 
+    // Keep complete, bodyless requests off the stream table only while
+    // they can finish in one turn. These rows own their fields just like
+    // ordinary streams. No receive buffer or decoder view escapes parsing.
+    struct short_row
+    {
+        explicit short_row(int32_t stream_id)
+            : id(stream_id)
+        {
+        }
+
+        int32_t id;
+        std::uint16_t port = 0;
+        bool site = false;
+        std::size_t fields = 0;
+        std::size_t list_size = 0;
+        http::request request;
+        std::shared_ptr<http::stream_exchange> flow;
+        std::string body;
+    };
+
+    struct short_queue : pace::detail::idle_cache
+    {
+        using idle_cache::watch;
+        std::vector<short_row> rows;
+        std::string framed;
+        bool busy = false;
+        bool recent = false;
+
+        short_queue()
+            : idle_cache(trim)
+        {
+        }
+
+        static bool trim(idle_cache& entry) noexcept
+        {
+            auto& self = static_cast<short_queue&>(entry);
+            if (self.busy || std::exchange(self.recent, false))
+            {
+                return true;
+            }
+            std::vector<short_row>{}.swap(self.rows);
+            std::string{}.swap(self.framed);
+            return false;
+        }
+
+        // A synchronous handler may drive another session on this worker.
+        struct lease
+        {
+            short_queue& held;
+
+            explicit lease(short_queue& queue) noexcept
+                : held(queue)
+            {
+                held.watch();
+                held.busy = true;
+            }
+
+            lease(const lease&) = delete;
+            lease& operator=(const lease&) = delete;
+            lease(lease&&) = delete;
+            lease& operator=(lease&&) = delete;
+
+            ~lease()
+            {
+                held.rows.clear();
+                held.framed.clear();
+                held.busy = false;
+            }
+        };
+    };
+
+    // Earlier replies already have their HEADERS queued. Reattach only
+    // their DATA. The current handler may still be in flight, and the
+    // remaining requests must be dispatched exactly once, in input order.
+    wire::stream* expand_rows(std::span<short_row> rows, const short_row* current = nullptr)
+    {
+        wire::stream* active = nullptr;
+        for (auto& row : rows)
+        {
+            auto& item = engine.expand_request(row.id);
+            item.site_host = row.site;
+            item.header_bytes = row.list_size;
+            item.header_fields = row.fields;
+            item.authority_default_port = row.port;
+            if (!row.body.empty())
+            {
+                item.replied = true;
+                item.outgoing = std::move(row.body);
+                item.set_body({.buffered = item.outgoing, .provided = true});
+            }
+            else
+            {
+                item.request() = std::move(row.request);
+                item.flow = std::move(row.flow);
+                if (&row == current)
+                {
+                    active = &item;
+                }
+                else
+                {
+                    ready.push_back(row.id, item);
+                }
+            }
+        }
+        return active;
+    }
+
+    bool short_reply(short_row& row, http::response& result)
+    {
+        if (result.status < 200 || result.status > 599 || result.status == 204 || result.status == 205
+            || result.status == 304 || result.body.empty()
+            || result.body.size() > wire::engine<session>::inline_body_limit || !result.headers.empty()
+            || !result.trailers.empty() || !prepare_buffered(result))
+        {
+            return false;
+        }
+        engine.submit_short_head(row.id, last_head.headers, last_encoding);
+        row.body = std::move(result.body);
+        recycle_request(row.request);
+        return true;
+    }
+
+    void dispatch_short(short_queue& queue, http::detail::handler_base::route_hint& hint, bool pair)
+    {
+        auto& rows = queue.rows;
+        const auto* root = http::detail::handler_access::get(dispatch->handle);
+        const auto* origin = root ? root->origin_site() : nullptr;
+        for (auto& row : rows)
+        {
+            bool expanded = false;
+            const auto* routed = row.site && !row.request.route_snapshot ? origin : nullptr;
+            dispatch->start(
+                row.id,
+                std::move(row.request),
+                {},
+                0,
+                true,
+                [&](http::response& result, std::size_t)
+                {
+                    if (!short_reply(row, result))
+                    {
+                        expanded = true;
+                        auto* current = expand_rows(rows, &row);
+                        respond(row.id, *current, result);
+                    }
+                    return true;
+                },
+                routed,
+                &hint
+            );
+            if (expanded)
+            {
+                return;
+            }
+            if (row.body.empty())
+            {
+                // Asynchronous completion will find its stream by id.
+                expand_rows(rows, &row);
+                return;
+            }
+        }
+        if (engine.finish_short(rows, queue.framed, pair))
+        {
+            application_streams = 0;
+        }
+        else
+        {
+            expand_rows(rows);
+        }
+    }
+
+    bool try_short(
+        std::span<const char> input,
+        http::detail::handler_base::route_hint& hint,
+        bool pair,
+        auto more_input
+    )
+    {
+        if (!dispatch || dispatch->reports || dispatch->active || application_streams || !ready.empty()
+            || !last_head.length || !dispatch->completed.empty()
+            || dispatch->io.profile() == resource_profile::low_memory || !last_head.generated_date || last_head.extra
+            || accepted >= bounds.max_requests_per_connection)
+        {
+            return false;
+        }
+        static thread_local short_queue queue;
+        if (queue.busy)
+        {
+            return false;
+        }
+        auto& rows = queue.rows;
+        short_queue::lease guard{queue};
+        const auto slots =
+            std::min<std::size_t>({128, bounds.max_concurrent_handlers, bounds.max_requests_per_connection - accepted});
+        const auto expected = dispatch->connection && dispatch->connection->secure ? 443U : 80U;
+        const auto collect = [&](std::int32_t id, auto views, std::size_t list_size, bool site)
+        {
+            auto& row = rows.emplace_back(id);
+            row.fields = views.size();
+            row.site = site;
+            row.list_size = list_size;
+            row.request.version = "HTTP/2";
+            make_request_fields(row.request, views.size());
+            copy_request_views(row.request, row.port, views);
+            return expected == row.port;
+        };
+        bool streaming = false;
+        const auto admit = [&](short_row& row)
+        {
+            ++application_streams;
+            ++accepted;
+            row.request.connection = dispatch->connection;
+            if (row.request.target == "*")
+            {
+                row.request.form = http::target_form::asterisk;
+            }
+            first_head_timer.cancel();
+            row.flow = select_flow(row.request);
+            if (row.flow)
+            {
+                streaming = true;
+                row.flow->end_input();
+            }
+        };
+        if (!engine.collect_requests({input.data(), input.size()}, slots, rows, collect, admit))
+        {
+            return false;
+        }
+        queue.recent = true;
+        const auto more = more_input();
+        if (protocol_failure() != wire::no_error)
+        {
+            if (application_streams)
+            {
+                expand_rows(std::span(rows).first(application_streams), &rows[application_streams - 1]);
+            }
+            return true;
+        }
+        // A following TLS record can still reset a stream or change the
+        // peer's settings. Parse it before invoking any handler.
+        if (more || streaming)
+        {
+            expand_rows(rows);
+        }
+        else
+        {
+            dispatch_short(queue, hint, pair);
+        }
+        return true;
+    }
+
     void receive(std::span<const char> input)
     {
         engine.receive({input.data(), input.size()});
@@ -2315,7 +2591,7 @@ struct pump : private pace::detail::idle_cache
         settings_timer.cancel();
     }
 
-    bool read_input()
+    bool read_input(http::detail::handler_base::route_hint* hint = nullptr)
     {
         bool progress = driver.progress();
         if (!eof && driver.read_allowed() && state.engine.want_read())
@@ -2331,6 +2607,41 @@ struct pump : private pace::detail::idle_cache
                 {
                     eof = true;
                     break;
+                }
+                // Avoid a second pass on small or partial input. Amortize
+                // preflight over the size of eight minimal indexed requests.
+                constexpr auto threshold = 8 * (wire::frame_header_size + 4);
+                if (hint && count->size() >= threshold && (*count)[3] == static_cast<char>(wire::headers)
+                    && (Driver::read_size == 0 || count->size() < Driver::read_size) && offset == output.size()
+                    && driver.write_allowed() && driver.drained())
+                {
+                    bool pair = false;
+                    if constexpr (requires { output.fit_data_to_write; })
+                    {
+                        pair = output.fit_data_to_write;
+                    }
+                    bool more = false;
+                    const auto advance = [&]
+                    {
+                        if constexpr (Driver::read_size == 0)
+                        {
+                            more = attempt < 3 && state.protocol_failure() == wire::no_error && driver.start_read();
+                        }
+                        else
+                        {
+                            driver.release_input();
+                        }
+                        return more;
+                    };
+                    if (state.try_short(*count, *hint, pair, advance))
+                    {
+                        if (!more)
+                        {
+                            return true;
+                        }
+                        progress = true;
+                        continue;
+                    }
                 }
                 state.receive(*count);
                 progress = true;
@@ -3075,7 +3386,7 @@ task<void> drive_server(
             progress = true;
         }
         const bool deferred_read = output_turns != 0;
-        const bool received = !deferred_read && pending.read_input();
+        const bool received = !deferred_read && pending.read_input(&hint);
         progress = progress || received;
         // An immediately completed handler frees its slot in this turn. Keep the original per-turn budget.
         const auto concurrency = std::min(bounds.max_concurrent_handlers, bounds.max_concurrent_streams);

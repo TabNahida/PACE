@@ -2971,6 +2971,111 @@ std::vector<std::array<std::uint32_t, 3>> frames_of(std::string_view bytes)
 }
 } // namespace
 
+TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit")
+{
+    replaying_server h2;
+    // A one-byte window, then a complete request inserting authority a:1.
+    h2.receive(frame(wire::settings, 0, 0, hex("000400000001")) + frame(wire::headers, 5, 1, hex("8287844103613a31")));
+    h2.engine.submit_response(1, {{":status", "204"}}, {});
+    REQUIRE_FALSE(h2.send().empty());
+    REQUIRE(h2.engine.open_streams().empty());
+    const auto indexed = hex("828784be");
+    const auto batch = frame(wire::headers, 5, 3, indexed) + frame(wire::headers, 5, 5, indexed);
+
+    struct row
+    {
+        std::int32_t id;
+        std::string body;
+    };
+
+    std::vector<row> rows;
+    std::vector<std::int32_t> admitted;
+    const auto collect = [&](std::int32_t id, auto fields, std::size_t, bool site)
+    {
+        CHECK(site);
+        CHECK(fields.size() == 4);
+        rows.push_back({id, id == 3 ? "x" : "yz"});
+        return true;
+    };
+    const auto admit = [&](const row& request) { admitted.push_back(request.id); };
+    SUBCASE("no partial publication on a limit, a split, or a control frame")
+    {
+        CHECK_FALSE(h2.engine.collect_requests(batch, 1, rows, collect, admit));
+        rows.clear();
+        CHECK_FALSE(
+            h2.engine.collect_requests(std::string_view(batch).substr(0, batch.size() - 1), 2, rows, collect, admit)
+        );
+        rows.clear();
+        const auto ping = frame(wire::ping, 0, 0, "12345678");
+        CHECK_FALSE(h2.engine.collect_requests(batch + ping, 3, rows, collect, admit));
+        CHECK(admitted.empty());
+        h2.receive(batch + ping);
+        CHECK(h2.send() == frame(wire::ping, wire::flag_ack, 0, "12345678"));
+        CHECK(h2.engine.open_streams().size() == 2);
+        CHECK(h2.engine.connection_error() == wire::no_error);
+    }
+    SUBCASE("a throwing selection does not report the following request as processed")
+    {
+        const auto select = [&](const row& request)
+        {
+            admit(request);
+            if (request.id == 5)
+            {
+                throw std::runtime_error("failed route selection");
+            }
+        };
+        REQUIRE(h2.engine.collect_requests(batch + frame(wire::headers, 5, 7, indexed), 3, rows, collect, select));
+        CHECK(admitted == std::vector<std::int32_t>{3, 5});
+        CHECK(h2.engine.handler_failure() != nullptr);
+        CHECK(h2.engine.connection_error() == wire::internal_error);
+        const auto bytes = h2.send();
+        const auto head = wire::read_frame_header(bytes);
+        REQUIRE(head.value_or(wire::frame_header{}).type == wire::goaway);
+        REQUIRE(bytes.size() >= wire::frame_header_size + 8);
+        CHECK(wire::read_uint(std::string_view(bytes).substr(wire::frame_header_size, 4)) == 5);
+    }
+    SUBCASE("a stall on the second stream causes no partial credit or frame commit")
+    {
+        REQUIRE(h2.engine.collect_requests(batch, 2, rows, collect, admit));
+        CHECK(admitted == std::vector<std::int32_t>{3, 5});
+        hpack_encoding cached;
+        for (const auto& part : rows)
+        {
+            h2.engine.submit_short_head(part.id, {{":status", "200"}}, cached);
+        }
+        const auto credit = h2.engine.connection_send_window();
+        std::string staging;
+        bool pair = false;
+        SUBCASE("HEADERS before DATA")
+        {
+        }
+        SUBCASE("interleaved HEADERS and DATA")
+        {
+            pair = true;
+        }
+        CHECK_FALSE(h2.engine.finish_short(rows, staging, pair));
+        CHECK(h2.engine.connection_send_window() == credit);
+        CHECK(h2.engine.sent_data_bytes() == 0);
+        for (const auto& part : rows)
+        {
+            auto& stream = h2.engine.expand_request(part.id);
+            stream.set_body({.buffered = part.body, .provided = true});
+        }
+        const auto sent = h2.send();
+        const auto frames = frames_of(sent);
+        REQUIRE(frames.size() == 4);
+        CHECK(frames[0][0] == wire::headers);
+        CHECK(frames[1][0] == wire::headers);
+        CHECK(sent.ends_with(frame(wire::data, 1, 3, "x") + frame(wire::data, 0, 5, "y")));
+        CHECK(h2.engine.connection_send_window() == credit - 2);
+        CHECK(h2.engine.sent_data_bytes() == 2);
+        h2.receive(frame(wire::window_update, 0, 5, hex("00000001")));
+        CHECK(h2.send() == frame(wire::data, 1, 5, "z"));
+        CHECK(h2.engine.connection_send_window() == credit - 3);
+        CHECK(h2.engine.open_streams().empty());
+    }
+}
+
 TEST_CASE("an HTTP/2 handler that throws fails the connection with INTERNAL_ERROR and keeps the exception")
 {
     server h2;
