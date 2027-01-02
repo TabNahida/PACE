@@ -1119,7 +1119,10 @@ enum class output_result
 
 struct send_slab
 {
-    std::array<std::byte, 65536> data{};
+    // A writer fills its entire span before publishing it, just as it must
+    // when reusing a block. Do not clear 64 KiB on each overflow allocation
+    // made with make_shared_for_overwrite.
+    std::array<std::byte, 65536> data;
     std::size_t used{};
     const local_port* writer{}; // Identity only while queued slices keep the block alive.
 

@@ -4022,8 +4022,13 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet
     auto& output = *test.owner->port;
     send_slice first;
     send_slice second;
-    SUBCASE("a slab is available")
+    std::weak_ptr<send_slab> reused;
+    SUBCASE("the first block still contains bytes from a previous flight")
     {
+        auto old = output.acquire_slice(sizeof(send_slab::data));
+        REQUIRE(old.slab);
+        std::ranges::fill(old.bytes, std::byte{0xa5});
+        reused = old.slab;
     }
     SUBCASE("outstanding writes pin both slabs")
     {
@@ -4038,7 +4043,17 @@ TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet
 
     REQUIRE(output.packets.size() == 1);
     REQUIRE(output.packets.front().number_offset);
-    CHECK(static_cast<bool>(output.packets.front().route->slab) == !first.slab);
+    const auto& slab = output.packets.front().route->slab;
+    if (first.slab)
+    {
+        CHECK_FALSE(slab);
+    }
+    else
+    {
+        REQUIRE(slab);
+        CHECK(slab == reused.lock());
+        CHECK(output.packets.front().region.data() == slab->data.data());
+    }
     CHECK(space.ack_at == never);
     output.protect_front();
     auto receiver = quic::wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
