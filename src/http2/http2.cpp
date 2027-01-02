@@ -2263,6 +2263,7 @@ struct session
                 next.extra = static_cast<std::uint8_t>(result.headers.size());
                 next.length = length;
                 next.headers = std::move(headers);
+                temporary.reset();
                 if (slot)
                 {
                     next.hint = hint;
@@ -2288,7 +2289,7 @@ struct session
             // the HPACK hint. Regenerate its field in our reusable storage.
             last_head.write_length(*length, bounds);
         }
-        const auto& headers = cacheable ? cached->headers : *temporary;
+        const auto& headers = temporary ? *temporary : cached->headers;
         if (!no_body)
         {
             if (result.body.empty() && result.shared_body)

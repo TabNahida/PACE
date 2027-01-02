@@ -1133,6 +1133,7 @@ enum class output_result
     interrupted
 };
 
+// NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
 struct send_slab
 {
     // A writer fills its entire span before publishing it, just as it must
