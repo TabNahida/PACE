@@ -10,6 +10,8 @@
 
 #if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__x86_64__)
+#include <immintrin.h>
 #elif defined(__SSE2__) && defined(__x86_64__)
 #include <emmintrin.h>
 #endif
@@ -33,6 +35,28 @@ inline std::size_t find_separator(std::string_view input, std::size_t start = 0)
         return std::string_view::npos;
     }
     input.remove_prefix(start);
+#if defined(__AVX2__) && defined(__x86_64__)
+    // Consume whole AVX2 windows first. The narrower scan below handles
+    // short lines and the final overlap without reading past the view.
+    constexpr std::size_t stride = 32 - (empty_line ? 3 : 1);
+    while (input.size() >= 32)
+    {
+        const auto bytes = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(input.data()));
+        const auto cr = static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\r'))));
+        const auto lf = static_cast<unsigned>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(bytes, _mm256_set1_epi8('\n'))));
+        auto matches = cr & (lf >> 1U);
+        if constexpr (empty_line)
+        {
+            matches &= matches >> 2U;
+        }
+        if (matches)
+        {
+            return start + static_cast<std::size_t>(std::countr_zero(matches));
+        }
+        input.remove_prefix(stride);
+        start += stride;
+    }
+#endif
 #if defined(__ARM_NEON) && defined(__aarch64__) && !defined(__AARCH64EB__)
     constexpr std::size_t width = 17;
 #elif defined(__SSE2__) && defined(__x86_64__)

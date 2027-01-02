@@ -3723,6 +3723,29 @@ TEST_CASE("HTTP/1 field boundaries preserve the first complete separator and the
     CHECK(find_fields_end("\r\n\r\n", std::string_view::npos) == std::string_view::npos);
 }
 
+TEST_CASE("HTTP/1 field delimiters survive overlapping unaligned windows without using bytes beyond the view")
+{
+    using namespace pace::http1::header_scan;
+    for (std::size_t padding = 0; padding < 32; ++padding)
+    {
+        for (std::size_t boundary = 57; boundary < 99; ++boundary)
+        {
+            std::string bytes(padding + boundary, 'u');
+            bytes.replace(padding + 28, 4, "\r\n\r\0", 4);
+            bytes.replace(padding + 47, 4, "\r\r\n\n");
+            bytes.append("\r\n\r\n\r\n");
+            const auto text = std::string_view(bytes).substr(padding);
+            for (std::size_t length = boundary; length <= text.size(); ++length)
+            {
+                const auto input = text.substr(0, length);
+                CHECK(find_fields_end(input) == input.find("\r\n\r\n"));
+                CHECK(find_fields_end(input, boundary + 1) == input.find("\r\n\r\n", boundary + 1));
+                CHECK(find_crlf(input.substr(50)) == input.substr(50).find("\r\n"));
+            }
+        }
+    }
+}
+
 TEST_CASE("HTTP/1 header scanning agrees with the scalar grammar at vector boundaries")
 {
     using namespace pace::http1::header_scan;
