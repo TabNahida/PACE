@@ -1324,30 +1324,13 @@ struct session
     {
         static_assert(!indexed_field::never_index); // Never-indexed literals take the full decoding path.
         auto* next = request.headers.begin();
-        const auto append = [&](std::string_view name, std::string_view value)
-        {
-            if constexpr (http::detail::cache_request_fields)
-            {
-                next->name = name;
-                next->value = value;
-            }
-            else
-            {
-                // Fresh and independently recycled fields are empty. Appending
-                // disjoint decoder views avoids the general replace path.
-                next->name.append(name);
-                next->value.append(value);
-            }
-            next->never_index = false;
-            ++next;
-        };
         for (const auto& field : fields)
         {
             const auto name = field.name;
             const auto value = field.value;
             if (!name.starts_with(':'))
             {
-                append(name, value);
+                hpack_request::append_header(next, name, value);
                 continue;
             }
             switch (name[1])
@@ -1362,7 +1345,7 @@ struct session
                     port = value == "https" ? 443 : value == "http" ? 80 : 0;
                     break;
                 case 'a':
-                    append("host", value);
+                    hpack_request::append_header(next, "host", value);
                     break;
                 default:
                     throw std::logic_error("unexpected validated HTTP/2 pseudo-header");
@@ -1404,22 +1387,6 @@ struct session
         std::move(first, end, next);
     }
 
-    static void make_request_fields(http::request& request, std::size_t fields)
-    {
-        auto& headers = request.headers;
-        // Exactly method, path and scheme have separate slots. Validation
-        // requires at least one other field (:authority or a regular Host).
-        // Set up contiguous destinations once, including the inline slot.
-        if (fields == 4)
-        {
-            headers.push_back({});
-        }
-        else
-        {
-            http::detail::idle_headers::local().take(headers, fields - 3);
-        }
-    }
-
     // Decoded fields, or with HPACK's borrowed views a request's fields.
     template <class Fields>
     void on_fields(int32_t id, wire::stream& state, Fields& decoded, std::size_t list_size)
@@ -1442,7 +1409,9 @@ struct session
         state.header_fields += decoded.size();
         if (server && !state.trailer_block && !state.connect_request)
         {
-            make_request_fields(state.request(), decoded.size());
+            // Only method, scheme and path have separate slots. The
+            // validated request always contains :authority or Host.
+            hpack_request::prepare_headers(state.request().headers, decoded.size() - 3);
             if constexpr (std::same_as<Fields, std::span<indexed_field>>)
             {
                 copy_request_views(state.request(), state.authority_default_port, decoded);
@@ -2442,7 +2411,7 @@ struct session
     // Keep complete, bodyless requests off the stream table only while
     // they can finish in one turn. These rows own their fields just like
     // ordinary streams. No receive buffer or decoder view escapes parsing.
-    struct short_row
+    struct short_row : hpack_request
     {
         explicit short_row(int32_t stream_id)
             : id(stream_id)
@@ -2450,16 +2419,11 @@ struct session
         }
 
         int32_t id;
-        std::uint16_t port = 0;
-        bool site = false;
-        std::size_t fields = 0;
-        std::size_t list_size = 0;
-        http::request request;
         std::shared_ptr<http::stream_exchange> flow;
         std::string body;
 
-        // Reuse storage only after a read-only call on an exact static
-        // route. Keep no parsed values, connection or snapshot between turns.
+        // Reuse private, unadmitted rows or storage from a read-only call
+        // on an exact static route. Keep no parsed values between turns.
         bool release_fields() noexcept
         {
             if (flow || request.connection || request.route_snapshot || request.observation || request.matched_path)
@@ -2744,21 +2708,12 @@ struct session
         const auto* origin = root ? root->origin_site() : nullptr;
         const auto* site_router = origin ? http::detail::handler_access::get(*origin) : nullptr;
         bool direct = hint.exact && hint.router && hint.direct && hint.direct->reads_request_sync;
-        const auto collect = [&](std::int32_t id, auto views, std::size_t list_size, bool site)
+        const auto prepare = [&](std::int32_t id) -> short_row& { return guard.next(id); };
+        const auto collect = [&](const short_row& row)
         {
-            auto& row = guard.next(id);
-            row.fields = views.size();
-            row.site = site;
-            row.list_size = list_size;
-            if (row.request.headers.size() != views.size() - 3)
-            {
-                row.request.headers.clear();
-                make_request_fields(row.request, views.size());
-            }
-            copy_request_views(row.request, row.port, views);
             // Only the same immutable router, including a validated single
             // site, can attest that none of these requests are streaming.
-            direct = direct && hint.router == (site && origin ? site_router : root) && !row.request.route_snapshot
+            direct = direct && hint.router == (row.site && origin ? site_router : root) && !row.request.route_snapshot
                      && hint.exact->matches(row.request);
             return expected == row.port;
         };
@@ -2784,8 +2739,11 @@ struct session
                 row.flow->end_input();
             }
         };
-        if (!engine.collect_requests({input.data(), input.size()}, slots, rows, collect, admit))
+        if (!engine.collect_requests({input.data(), input.size()}, slots, rows, prepare, collect, admit))
         {
+            // No row has been admitted. Clear even a partial last request
+            // under the usual retention budget before the normal decode.
+            guard.keep = true;
             return false;
         }
         queue.recent = true;

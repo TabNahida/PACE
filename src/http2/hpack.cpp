@@ -16,6 +16,7 @@ namespace pace::http2
 namespace
 {
 constexpr std::size_t minimum_date_table = 512;
+constexpr std::size_t max_compact_input = 256;
 
 // RFC 7541 Appendix A. Only complete indexed fields can supply a
 // checked value. Checked methods here are GET and POST, never HEAD or CONNECT.
@@ -253,6 +254,36 @@ bool read_literal_view(
     return true;
 }
 
+// Defer Huffman decoding until the complete pseudo-field set is known.
+// No view into the compressed input or this scratch buffer can escape.
+bool assign_request_path(encoded_string path, bool checked, std::string& target, std::size_t limit)
+{
+    if (path.coded)
+    {
+        // Each transition writes at most two bytes. Only the initialized
+        // prefix returned by the decoder is copied into the request.
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+        std::array<char, 2 * max_compact_input> decoded;
+        std::string spill;
+        std::string_view value;
+        if (http::compression::decode_huffman_view(path.bytes, decoded, spill, value, limit)
+            != http::compression::string_error::none)
+        {
+            return false;
+        }
+        http::detail::idle_targets::assign(target, value);
+    }
+    else
+    {
+        if (path.bytes.size() > limit)
+        {
+            return false;
+        }
+        http::detail::idle_targets::assign(target, path.bytes);
+    }
+    return checked || http::multiplex_fields::valid_path(target, {});
+}
+
 std::size_t field_size(const auto& field)
 {
     return field.name.size() + field.value.size() + 32;
@@ -385,6 +416,44 @@ std::optional<indexed_field> hpack::lookup(std::size_t index, std::uint8_t* kind
     return {};
 }
 
+// Read-only sections may reference a whole entry or only its name.
+// Leave table changes and never-indexed fields to the full decoder.
+PACE_ALWAYS_INLINE std::optional<indexed_field> hpack::read_reference(
+    std::string_view& input,
+    std::uint8_t& kind,
+    bool& literal
+) const
+{
+    const auto first = static_cast<unsigned char>(input.front());
+    literal = (first & 128U) == 0;
+    if (!literal && first != 0xff)
+    {
+        input.remove_prefix(1);
+        return lookup(first & 127U, &kind);
+    }
+    if (literal && (first & 0xf0U) != 0)
+    {
+        return {};
+    }
+    const auto index = read_integer(input, literal ? 4 : 7);
+    const auto item = index ? lookup(*index, &kind) : std::nullopt;
+    if (item && literal)
+    {
+        // A literal with an indexed name supplies its own unchecked value.
+        kind &= ~static_cast<unsigned>(hpack_name::value_flags);
+    }
+    return item;
+}
+
+bool hpack::compact_section(std::string_view input) const
+{
+    // Each field borrows at most one table entry. Allow room for a
+    // literal value (at most two bytes per input byte), a static name
+    // and the list overhead even if every field repeats the same entry.
+    constexpr auto max_entry = std::numeric_limits<std::size_t>::max() / hpack_field_block::capacity;
+    return !require_update_ && input.size() <= max_compact_input && size_ <= max_entry - 2 * max_compact_input - 32;
+}
+
 bool hpack::decode_views(
     std::string_view input,
     std::size_t list_limit,
@@ -393,12 +462,7 @@ bool hpack::decode_views(
     hpack_field_block& block
 ) const
 {
-    constexpr std::size_t max_input = 256;
-    // Each field borrows at most one table entry. Allow room for a
-    // literal value (at most two bytes per input byte), a static name
-    // and the list overhead even if every field repeats the same entry.
-    constexpr auto max_entry = std::numeric_limits<std::size_t>::max() / hpack_field_block::capacity;
-    if (require_update_ || input.size() > max_input || size_ > max_entry - 2 * max_input - 32)
+    if (!compact_section(input))
     {
         return false;
     }
@@ -414,43 +478,18 @@ bool hpack::decode_views(
         {
             return false;
         }
-        const auto first = static_cast<unsigned char>(input.front());
-        const bool indexed = (first & 128U) != 0;
-        auto& field = block.entries[count];
-        // A fully indexed field usually fits into the seven-bit prefix.
-        if (indexed && first != 0xff)
+        bool literal = false;
+        const auto item = read_reference(input, block.kinds[count], literal);
+        if (!item)
         {
-            const auto item = lookup(first & 127U, &block.kinds[count]);
-            if (!item)
-            {
-                return false;
-            }
-            field = *item;
-            input.remove_prefix(1);
+            return false;
         }
-        else
+        auto& field = block.entries[count];
+        field = *item;
+        if (literal
+            && !read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
         {
-            // Leave table changes and never-indexed fields to the full decoder.
-            if (!indexed && (first & 0xf0U) != 0)
-            {
-                return false;
-            }
-            const auto index = read_integer(input, indexed ? 7 : 4);
-            const auto item = index ? lookup(*index, &block.kinds[count]) : std::nullopt;
-            if (!item)
-            {
-                return false;
-            }
-            field = *item;
-            if (!indexed)
-            {
-                // A literal with an indexed name supplies its own value.
-                block.kinds[count] &= ~hpack_name::value_flags;
-                if (!read_literal_view(input, block.literals, used, field.value, std::min(list_limit, decoded_limit)))
-                {
-                    return false;
-                }
-            }
+            return false;
         }
         total += field.name.size() + field.value.size();
         ++count;
@@ -464,6 +503,149 @@ bool hpack::decode_views(
     }
     block.count = count;
     block.list_size = list_size;
+    return true;
+}
+
+void hpack_request::prepare_headers(http::header_map& headers, std::size_t count)
+{
+    if (auto* fields = http::detail::header_storage::descriptors(headers))
+    {
+        fields->resize(count);
+    }
+    else if (count == 1)
+    {
+        headers.push_back({});
+    }
+    else
+    {
+        http::detail::idle_headers::local().take(headers, count);
+    }
+}
+
+bool hpack::decode_request(
+    std::string_view input,
+    std::size_t list_limit,
+    std::size_t decoded_limit,
+    std::size_t field_limit,
+    hpack_request& row
+) const
+{
+    using names = hpack_name;
+    constexpr std::size_t pseudo = 4;
+    if (!compact_section(input) || field_limit < pseudo || list_limit < 32 * pseudo)
+    {
+        return false;
+    }
+    unsigned mask = 0;
+    std::string_view method;
+    std::string_view scheme;
+    std::string_view authority;
+    encoded_string path{};
+    bool checked_path = false;
+    for (std::size_t i = 0; i < pseudo; ++i)
+    {
+        if (input.empty())
+        {
+            return false;
+        }
+        std::uint8_t kind = 0;
+        bool literal = false;
+        const auto field = read_reference(input, kind, literal);
+        if (!field)
+        {
+            return false;
+        }
+        const auto role = names::roles[kind];
+        mask |= role;
+        switch (role & names::required)
+        {
+            case names::method_role:
+                method = field->value;
+                break;
+            case names::scheme_role:
+                scheme = field->value;
+                break;
+            case names::path_role:
+                if (literal)
+                {
+                    const auto value = read_string(input);
+                    if (!value)
+                    {
+                        return false;
+                    }
+                    path = *value;
+                }
+                else
+                {
+                    path = {field->value, false};
+                    checked_path = kind != names::path;
+                }
+                break;
+            case names::authority_role:
+                authority = field->value;
+                break;
+            default:
+                return false;
+        }
+    }
+    // A literal or table change after the pseudo-fields needs full
+    // validation. Detect it before decoding a potentially long path.
+    if ((mask & names::required) != names::required
+        || (!input.empty() && (static_cast<unsigned char>(input.front()) & 128U) == 0))
+    {
+        return false;
+    }
+    // Exactly one of each pseudo-field. The list charge uses the wire
+    // name :authority, even though the application receives Host.
+    constexpr auto names_size = names::pseudo[names::method].size() + names::pseudo[names::scheme].size()
+                                + names::pseudo[names::path].size() + names::pseudo[names::authority].size();
+    auto bytes = names_size + method.size() + scheme.size() + authority.size();
+    const auto limit = std::min(decoded_limit, list_limit - 32 * pseudo);
+    auto& request = row.request;
+    if (bytes > limit || !assign_request_path(path, checked_path, request.target, limit - bytes))
+    {
+        return false;
+    }
+    bytes += request.target.size();
+    request.method.append(method);
+    // Only the indexed values http and https carry the scheme role.
+    row.port = scheme.size() == 5 ? 443 : 80;
+    row.site = (mask & names::site) != 0;
+
+    // Each remaining field takes at least one byte. Keep the first
+    // slot for :authority and trim any excess after extended indices.
+    const auto slots = std::min(input.size(), std::min(field_limit, hpack_field_block::capacity) - pseudo);
+    auto& headers = request.headers;
+    if (headers.size() != slots + 1)
+    {
+        hpack_request::prepare_headers(headers, slots + 1);
+    }
+    auto* next = headers.begin();
+    hpack_request::append_header(next, "host", authority);
+    std::size_t count = 0;
+    while (!input.empty())
+    {
+        std::uint8_t kind = 0;
+        bool literal = false;
+        const auto field = read_reference(input, kind, literal);
+        if (!field || literal || kind != (names::regular | names::checked) || count == slots)
+        {
+            return false;
+        }
+        ++count;
+        bytes += field->name.size() + field->value.size();
+        if (bytes > decoded_limit || bytes + 32 * (pseudo + count) > list_limit)
+        {
+            return false;
+        }
+        hpack_request::append_header(next, field->name, field->value);
+    }
+    if (count != slots)
+    {
+        http::detail::header_storage::descriptors(headers)->resize(count + 1);
+    }
+    row.fields = static_cast<std::uint8_t>(pseudo + count);
+    row.list_size = bytes + 32 * (pseudo + count);
     return true;
 }
 

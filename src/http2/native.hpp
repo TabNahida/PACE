@@ -1746,8 +1746,15 @@ public:
     // Speculate only on complete reads at an idle server. No table update,
     // control frame, open upload or new priority may be skipped. On a miss
     // the caller discards its private rows and parses the entire read normally.
-    template <class Rows, class Collect, class Admit>
-    bool collect_requests(std::string_view bytes, std::size_t slots, Rows& rows, Collect collect, Admit admit)
+    template <class Rows, class Prepare, class Collect, class Admit>
+    bool collect_requests(
+        std::string_view bytes,
+        std::size_t slots,
+        Rows& rows,
+        Prepare prepare,
+        Collect collect,
+        Admit admit
+    )
     {
         if (!server || failed || receiving || first_frame || !input.empty() || section || local_goaway || peer_goaway
             || !streams.empty() || !idle_priorities.empty() || prioritized || !local_ends.empty()
@@ -1760,7 +1767,6 @@ public:
         const auto limit =
             std::min({slots, bounds.max_concurrent_streams, bounds.max_requests_per_connection - accepted});
         previous.block.clear();
-        auto& views = previous.fields;
         auto last = last_peer_stream;
         const auto saved = last_processed_stream;
         const auto arrived = clock::now();
@@ -1776,18 +1782,6 @@ public:
                 return false;
             }
             const auto block = bytes.substr(frame_header_size, head->length);
-            bool site = false;
-            if (!decoder.decode_views(
-                    block,
-                    bounds.max_header_bytes,
-                    bounds.max_decoded_header_bytes,
-                    bounds.max_header_fields,
-                    views
-                )
-                || !basic_request(views, site))
-            {
-                return false;
-            }
             last = head->stream_id;
             bool complete = false;
             // Keep the normal failure boundary for field delivery, including
@@ -1795,7 +1789,17 @@ public:
             last_processed_stream = last;
             if (!deliver(
                     [&]
-                    { complete = collect(last, std::span(views.entries).first(views.count), views.list_size, site); }
+                    {
+                        auto& row = prepare(last);
+                        complete = decoder.decode_request(
+                                       block,
+                                       bounds.max_header_bytes,
+                                       bounds.max_decoded_header_bytes,
+                                       bounds.max_header_fields,
+                                       row
+                                   )
+                                   && collect(row);
+                    }
                 ))
             {
                 return true;
@@ -2062,19 +2066,9 @@ private:
         }
         using names = hpack_name;
         const auto& kinds = views.kinds;
-        static constexpr auto roles = []
-        {
-            std::array<std::uint8_t, 256> flags{};
-            flags[names::method | names::checked] = 1;
-            flags[names::scheme | names::checked] = 2;
-            flags[names::path | names::checked] = 4;
-            flags[names::path] = 4;
-            flags[names::authority | names::checked] = 8;
-            flags[names::authority | names::checked | names::site] = 8 | 16;
-            return flags;
-        }();
+        const auto& roles = names::roles;
         const auto mask = static_cast<unsigned>(roles[kinds[0]]) | roles[kinds[1]] | roles[kinds[2]] | roles[kinds[3]];
-        if ((mask & 15U) != 15U)
+        if ((mask & names::required) != names::required)
         {
             return false;
         }
@@ -2094,7 +2088,7 @@ private:
         }
         // Exactly one :authority and no Host. Only complete indexed
         // entries can attest to a site name, never references to a name.
-        site = (mask & 16U) != 0;
+        site = (mask & names::site) != 0;
         return true;
     }
 

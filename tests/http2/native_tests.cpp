@@ -645,6 +645,130 @@ TEST_CASE("HPACK keeps multiple unindexed values stable across growth, reuse and
     CHECK(views.entries[1].value == "9");
 }
 
+TEST_CASE("HPACK compact requests own permuted pseudo-fields and repeated headers at the exact limits")
+{
+    hpack decoder;
+    // Authority at 62, User-Agent at 63.
+    REQUIRE(decoder.decode(hex("7a0261624103613a31"), 4096, 4096, 2).error == hpack_error::none);
+    const auto target = "/articles/" + std::string(126, '0') + "?q=%20";
+    auto path = hex("04");
+    pace::http::compression::write_string(path, target);
+    const std::array pseudo{hex("83"), hex("87"), path, hex("be")};
+    std::array order{0, 1, 2, 3};
+    do
+    {
+        std::string block;
+        for (const auto i : order)
+        {
+            block += pseudo[i];
+        }
+        block += hex("bf90bf");
+        const auto full = decoder.decode(block, 4096, 4096, 7);
+        REQUIRE(full.error == hpack_error::none);
+        const auto bytes = full.list_size - full.fields.size() * 32;
+        hpack_request row;
+        REQUIRE(decoder.decode_request(block, full.list_size, bytes, 7, row));
+        std::fill(block.begin(), block.end(), '!');
+        CHECK(row.fields == 7);
+        CHECK(row.list_size == full.list_size);
+        CHECK(row.port == 443);
+        CHECK(row.site);
+        CHECK(row.request.method == "POST");
+        CHECK(row.request.target == target);
+        const auto& fields = row.request.headers;
+        REQUIRE(fields.size() == 4);
+        CHECK(fields.front().name == "host");
+        CHECK(fields.front().value == "a:1");
+        for (std::size_t i = 1; i < fields.size(); ++i)
+        {
+            CHECK(fields[i].name == full.fields[i + 3].name);
+            CHECK(fields[i].value == full.fields[i + 3].value);
+            CHECK_FALSE(fields[i].never_index);
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+}
+
+TEST_CASE("HPACK compact requests trim extended references and preserve saved strings through eviction")
+{
+    hpack decoder;
+    // Shift User-Agent to 127, encoded in two octets. It is repeated
+    // in the request so the decoded and list charges count it twice.
+    const std::string agent(80, 'x');
+    REQUIRE(decoder.decode(hex("7a50") + agent, 256, 256, 1).error == hpack_error::none);
+    for (unsigned i = 0; i < 64; ++i)
+    {
+        REQUIRE(decoder.decode(hex("4001780179"), 256, 256, 1).error == hpack_error::none);
+    }
+    REQUIRE(decoder.decode(hex("4103613a31"), 256, 256, 1).error == hpack_error::none);
+    auto block = hex("828604032f6f6bbeff00ff00");
+    const auto full = decoder.decode(block, 1024, 1024, 6);
+    REQUIRE(full.error == hpack_error::none);
+    const auto bytes = full.list_size - full.fields.size() * 32;
+    const auto misses = [&](std::size_t list, std::size_t decoded, std::size_t fields)
+    {
+        hpack_request row;
+        CHECK_FALSE(decoder.decode_request(block, list, decoded, fields, row));
+    };
+    misses(full.list_size - 1, bytes, 6);
+    misses(full.list_size, bytes - 1, 6);
+    misses(full.list_size, bytes, 5);
+    hpack_request row;
+    REQUIRE(decoder.decode_request(block, full.list_size, bytes, 16, row));
+    std::fill(block.begin(), block.end(), '!');
+    decoder.decoder_limit(0);
+    hpack_request pending;
+    CHECK_FALSE(decoder.decode_request(hex("828684be"), 1024, 1024, 4, pending));
+    REQUIRE(decoder.decode(hex("20"), 1024, 1024, 1).error == hpack_error::none);
+    CHECK(row.fields == 6);
+    CHECK(row.list_size == full.list_size);
+    CHECK(row.port == 80);
+    CHECK(row.request.target == "/ok");
+    REQUIRE(row.request.headers.size() == 3);
+    CHECK(row.request.headers.front().value == "a:1");
+    CHECK(row.request.headers[1].value == agent);
+    CHECK(row.request.headers[2].value == agent);
+}
+
+TEST_CASE("HPACK compact request misses cannot change the dynamic table or inherit checked values")
+{
+    hpack decoder;
+    REQUIRE(decoder.decode(hex("4103613a31"), 1024, 1024, 1).error == hpack_error::none);
+    for (const auto* bytes : {
+             "828684",             // Missing authority.
+             "82868484",           // Duplicate path.
+             "828690be84",         // Pseudo-field after regular field.
+             "828684be82",         // Duplicate method.
+             "828684be80",         // Invalid index.
+             "828684beff",         // Truncated extension.
+             "82860481ffbe",       // Invalid Huffman padding.
+             "828604022f25be",     // Bad path escape.
+             "828604012abe",       // Only OPTIONS accepts *.
+             "8286840f2f03613a78", // Borrowing :authority's name does not validate a:x.
+             "828684be0f2b010d",   // Unchecked User-Agent.
+             "828684be7a0178",     // Table insertion.
+             "20828684be",         // Table size update.
+             "828614012fbe",       // Never-indexed path.
+             "828684be0f0d0131",   // Content-Length requires stream validation.
+         })
+    {
+        CAPTURE(bytes);
+        hpack_request row;
+        CHECK_FALSE(decoder.decode_request(hex(bytes), 1024, 1024, 16, row));
+    }
+    hpack_request row;
+    REQUIRE(decoder.decode_request(hex("828684be"), 1024, 1024, 4, row));
+    CHECK(row.request.header("host") == "a:1");
+    CHECK(row.request.target == "/");
+
+    // Dynamic paths carry their name, never a blanket grammar check.
+    REQUIRE(decoder.decode(hex("44032f6f6b44022f25"), 1024, 1024, 2).error == hpack_error::none);
+    hpack_request dynamic;
+    REQUIRE(decoder.decode_request(hex("8286bfc0"), 1024, 1024, 4, dynamic));
+    CHECK(dynamic.request.target == "/ok");
+    hpack_request invalid;
+    CHECK_FALSE(decoder.decode_request(hex("8286bec0"), 1024, 1024, 4, invalid));
+}
+
 TEST_CASE("prepared HPACK fields track insertions and required table size updates")
 {
     hpack encoder;
@@ -3007,7 +3131,7 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
     const auto indexed = hex("828784be");
     const auto batch = frame(wire::headers, 5, 3, indexed) + frame(wire::headers, 5, 5, indexed);
 
-    struct row
+    struct row : hpack_request
     {
         std::int32_t id;
         std::string body;
@@ -3015,17 +3139,19 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
 
     std::vector<row> rows;
     std::vector<std::int32_t> admitted;
-    const auto collect = [&](std::int32_t id, auto fields, std::size_t, bool site)
+    const auto prepare = [&](std::int32_t id) -> row&
+    { return rows.emplace_back(row{.id = id, .body = id == 3 ? "x" : "yz"}); };
+    const auto collect = [](const row& part)
     {
-        CHECK(site);
-        CHECK(fields.size() == 4);
-        rows.push_back({id, id == 3 ? "x" : "yz"});
+        CHECK(part.site);
+        CHECK(part.fields == 4);
+        CHECK(part.request.header("host") == "a:1");
         return true;
     };
     const auto admit = [&](const row& request) { admitted.push_back(request.id); };
     SUBCASE("one complete stream shares the same preflight, output and credit checks")
     {
-        REQUIRE(h2.engine.collect_requests(frame(wire::headers, 5, 3, indexed), 1, rows, collect, admit));
+        REQUIRE(h2.engine.collect_requests(frame(wire::headers, 5, 3, indexed), 1, rows, prepare, collect, admit));
         CHECK(admitted == std::vector<std::int32_t>{3});
         hpack_encoding cached;
         h2.engine.submit_short_head(3, {{":status", "200"}}, cached);
@@ -3039,19 +3165,51 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
     }
     SUBCASE("no partial publication on a limit, a split, or a control frame")
     {
-        CHECK_FALSE(h2.engine.collect_requests(batch, 1, rows, collect, admit));
+        CHECK_FALSE(h2.engine.collect_requests(batch, 1, rows, prepare, collect, admit));
         rows.clear();
         CHECK_FALSE(
-            h2.engine.collect_requests(std::string_view(batch).substr(0, batch.size() - 1), 2, rows, collect, admit)
+            h2.engine
+                .collect_requests(std::string_view(batch).substr(0, batch.size() - 1), 2, rows, prepare, collect, admit)
         );
         rows.clear();
         const auto ping = frame(wire::ping, 0, 0, "12345678");
-        CHECK_FALSE(h2.engine.collect_requests(batch + ping, 3, rows, collect, admit));
+        CHECK_FALSE(h2.engine.collect_requests(batch + ping, 3, rows, prepare, collect, admit));
         CHECK(admitted.empty());
         h2.receive(batch + ping);
         CHECK(h2.send() == frame(wire::ping, wire::flag_ack, 0, "12345678"));
         CHECK(h2.engine.open_streams().size() == 2);
         CHECK(h2.engine.connection_error() == wire::no_error);
+    }
+    SUBCASE("a rejected stream still inserts fields exactly once on fallback")
+    {
+        // The second request inserts User-Agent, then sends a late pseudo-field.
+        // The new index must be 62, with the old authority now at 63.
+        const auto bytes = frame(wire::headers, 5, 3, indexed) + frame(wire::headers, 5, 5, indexed + hex("7a017882"));
+        CHECK_FALSE(h2.engine.collect_requests(bytes, 2, rows, prepare, collect, admit));
+        CHECK(admitted.empty());
+        h2.receive(bytes);
+        CHECK(h2.send() == frame(wire::rst_stream, 0, 5, hex("00000001")));
+        bool delivered = false;
+        h2.events.inspect_fields = [&](std::span<indexed_field> fields)
+        {
+            REQUIRE(fields.size() == 5);
+            CHECK(fields[3].name == ":authority");
+            CHECK(fields[3].value == "a:1");
+            CHECK(fields[4].name == "user-agent");
+            CHECK(fields[4].value == "x");
+            delivered = true;
+        };
+        h2.receive(frame(wire::headers, 1, 7, hex("828784bf")) + frame(wire::continuation, 4, 7, hex("be")));
+        CHECK(delivered);
+        CHECK(h2.engine.connection_error() == wire::no_error);
+    }
+    SUBCASE("a later HPACK error takes precedence over a malformed pseudo-field")
+    {
+        const auto bytes = frame(wire::headers, 5, 3, indexed + hex("8280"));
+        CHECK_FALSE(h2.engine.collect_requests(bytes, 1, rows, prepare, collect, admit));
+        CHECK(admitted.empty());
+        h2.receive(bytes);
+        h2.check_goaway(wire::compression_error);
     }
     SUBCASE("a throwing selection does not report the following request as processed")
     {
@@ -3063,7 +3221,9 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
                 throw std::runtime_error("failed route selection");
             }
         };
-        REQUIRE(h2.engine.collect_requests(batch + frame(wire::headers, 5, 7, indexed), 3, rows, collect, select));
+        REQUIRE(
+            h2.engine.collect_requests(batch + frame(wire::headers, 5, 7, indexed), 3, rows, prepare, collect, select)
+        );
         CHECK(admitted == std::vector<std::int32_t>{3, 5});
         CHECK(h2.engine.handler_failure() != nullptr);
         CHECK(h2.engine.connection_error() == wire::internal_error);
@@ -3075,7 +3235,7 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
     }
     SUBCASE("a stall on the second stream causes no partial credit or frame commit")
     {
-        REQUIRE(h2.engine.collect_requests(batch, 2, rows, collect, admit));
+        REQUIRE(h2.engine.collect_requests(batch, 2, rows, prepare, collect, admit));
         CHECK(admitted == std::vector<std::int32_t>{3, 5});
         hpack_encoding cached;
         for (const auto& part : rows)

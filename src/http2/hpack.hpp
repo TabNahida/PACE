@@ -1,6 +1,9 @@
 #pragma once
 
 #include <pace/http/header_map.hpp>
+#include <pace/http/types.hpp>
+#include "http/request_cache.hpp"
+#include "runtime/inline.hpp"
 
 #include <array>
 #include <cstdint>
@@ -25,6 +28,41 @@ struct hpack_result
     http::header_map fields;
     hpack_error error = hpack_error::none;
     std::size_t list_size = 0;
+};
+
+// A speculative initial request owns all of its strings. Only a completed
+// section may be published. Discard partial rows on a preflight miss.
+struct hpack_request
+{
+    std::uint16_t port = 0;
+    bool site = false;
+    std::uint8_t fields = 0;
+    std::size_t list_size = 0;
+    http::request request;
+
+    static void prepare_headers(http::header_map& headers, std::size_t count);
+
+    // Fresh and independently recycled fields are empty. A cache-enabled
+    // worker may supply a populated slot, so replace both strings there.
+    PACE_ALWAYS_INLINE static void append_header(
+        http::header_field*& next,
+        std::string_view name,
+        std::string_view value
+    )
+    {
+        if constexpr (http::detail::cache_request_fields)
+        {
+            next->name = name;
+            next->value = value;
+        }
+        else
+        {
+            next->name.append(name);
+            next->value.append(value);
+        }
+        next->never_index = false;
+        ++next;
+    }
 };
 
 struct indexed_field
@@ -55,6 +93,25 @@ struct hpack_name
         pseudo[method] == ":method" && pseudo[scheme] == ":scheme" && pseudo[path] == ":path"
         && pseudo[authority] == ":authority"
     );
+
+    // A simple request has one of each role, in any order. Only static
+    // GET, POST, http and https are checked methods and schemes.
+    static constexpr unsigned method_role = 1;
+    static constexpr unsigned scheme_role = 2;
+    static constexpr unsigned path_role = 4;
+    static constexpr unsigned authority_role = 8;
+    static constexpr unsigned required = method_role | scheme_role | path_role | authority_role;
+    static constexpr auto roles = []
+    {
+        std::array<std::uint8_t, 256> result{};
+        result[method | checked] = method_role;
+        result[scheme | checked] = scheme_role;
+        result[path | checked] = path_role;
+        result[path] = path_role;
+        result[authority | checked] = authority_role;
+        result[authority | value_flags] = authority_role | site;
+        return result;
+    }();
 
     static constexpr std::uint8_t classify(std::string_view name)
     {
@@ -138,6 +195,15 @@ public:
         std::size_t field_limit,
         hpack_field_block& block
     ) const;
+    // Fill a fresh or cleared row without changing HPACK. On failure the
+    // caller can decode the original bytes normally, including HPACK updates.
+    bool decode_request(
+        std::string_view input,
+        std::size_t list_limit,
+        std::size_t decoded_limit,
+        std::size_t field_limit,
+        hpack_request& row
+    ) const;
     hpack_result decode(
         std::string_view input,
         std::size_t list_limit,
@@ -166,6 +232,12 @@ private:
         bool preserve_table = false
     );
     std::optional<indexed_field> lookup(std::size_t index, std::uint8_t* kind = nullptr) const;
+    bool compact_section(std::string_view input) const;
+    inline std::optional<indexed_field> read_reference(
+        std::string_view& input,
+        std::uint8_t& kind,
+        bool& literal
+    ) const;
     void resize(std::size_t capacity);
 
     struct field_hash
