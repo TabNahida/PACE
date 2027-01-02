@@ -11,6 +11,7 @@
 #include <pace/runtime/task_group.hpp>
 #include "http/dispatch.hpp"
 #include "http/stream_exchange.hpp"
+#include "http2/serve.hpp"
 #include "http2_diagnostics.hpp"
 #include "net/socket_address.hpp"
 #include "support/handler_errors.hpp"
@@ -2427,7 +2428,8 @@ std::string indexed_get(unsigned id, std::string_view path, bool secure = false)
 }
 
 // A suspended handler can finish after its later siblings.
-pace::task<std::array<std::string, 3>> three_replies(pace::tcp::stream& peer, unsigned id)
+template <class Stream>
+pace::task<std::array<std::string, 3>> three_replies(Stream& peer, unsigned id)
 {
     std::array<std::string, 3> bodies;
     std::array<bool, 3> ended{};
@@ -4153,6 +4155,131 @@ TEST_CASE("HTTP/2 reads the next ready TLS record before dispatching short reque
             );
         }
     );
+}
+
+TEST_CASE("HTTP/2 TLS preserves cancellation after repeated handler and input wakes")
+{
+    const auto configs = tls_configs(certificates());
+    bool timeout = false;
+    bool shutdown = false;
+    bool queued = false;
+    bool passive = false;
+    SUBCASE("cancel an idle TLS pump")
+    {
+    }
+    SUBCASE("time out a low-memory TLS pump")
+    {
+        timeout = true;
+    }
+    SUBCASE("stop the owning context")
+    {
+        shutdown = true;
+    }
+    SUBCASE("shutdown wins over a passively expired token on a parked receive")
+    {
+        shutdown = true;
+        passive = true;
+    }
+    SUBCASE("cancel after a drain notification has queued the pump")
+    {
+        queued = true;
+    }
+    SUBCASE("time out after a drain notification has queued the pump")
+    {
+        queued = true;
+        timeout = true;
+    }
+    const auto profile = timeout ? pace::resource_profile::low_memory : pace::default_resource_profile();
+    pace::io_context io(pace::io_backend::automatic, profile);
+    pace::tcp::listener listener(io, {"127.0.0.1", 0});
+    pace::tls::stream client(io, configs.client_config);
+    pace::http::drain_signal drain;
+    pace::cancellation_source stop;
+    std::error_code failure;
+    bool finished = false;
+    bool expired = false;
+    auto serve = [&]() -> pace::task<void>
+    {
+        pace::tls::stream peer(co_await listener.accept(), configs.server_config);
+        co_await peer.handshake();
+        if (passive)
+        {
+            stop = pace::cancellation_source(pace::deadline::after(500ms));
+        }
+        auto work = pace::http2::serve_gateway_http2(
+            std::move(peer),
+            [&](pace::http::request request) -> pace::task<pace::http::response>
+            {
+                co_await io.yield();
+                co_return pace::http::text(std::string(request.path()));
+            },
+            {},
+            {},
+            &drain
+        );
+        try
+        {
+            co_await pace::task_access::bind(std::move(work), stop.token());
+        }
+        catch (const std::system_error& error)
+        {
+            failure = error.code();
+        }
+        io.stop();
+    };
+    auto send = [&]() -> pace::task<void>
+    {
+        co_await client.connect(listener.local_endpoint(), "localhost");
+        const auto warm =
+            std::string(preface) + frame(4, 0, 0) + frame(4, 1, 0) + frame(1, 5, 1, "\x82\x87\x84\x41\x09localhost");
+        co_await client.write_all(pace::as_bytes(warm));
+        co_await expect_body(client, 1, "/");
+        for (unsigned first : {3U, 9U, 15U})
+        {
+            // Several handlers can finish before the pump runs again.
+            const auto batch = indexed_get(first, "/a", true) + indexed_get(first + 2, "/b", true)
+                               + indexed_get(first + 4, "/c", true);
+            co_await client.write_all(pace::as_bytes(batch));
+            const auto bodies = co_await three_replies(client, first);
+            require(bodies == std::array<std::string, 3>{"/a", "/b", "/c"}, "lost TLS wake");
+        }
+        // Leave the peer open while the pump parks on its next receive.
+        co_await io.sleep_for(5ms);
+        if (passive)
+        {
+            // A deadline without request_timeout does not wake the waiter.
+            const auto until = stop.token().expires().time();
+            co_await io.sleep_for(until - pace::deadline::clock::now() + 1ms);
+            require(stop.token().error() == std::errc::timed_out, "expected an expired token");
+        }
+        if (queued)
+        {
+            // The drain wake is synchronous. Cancel before the pump can run.
+            drain.request();
+        }
+        finished = true;
+        if (shutdown)
+        {
+            io.stop();
+        }
+        else
+        {
+            require(timeout ? stop.request_timeout() : stop.request_cancellation(), "unexpected cancellation");
+        }
+    };
+    auto timer = io.call_after(
+        5s,
+        [&]
+        {
+            expired = true;
+            io.stop();
+        }
+    );
+    io.spawn(serve());
+    io.spawn(send());
+    io.run();
+    require(finished && !expired, "TLS pump stalled");
+    require(failure == (timeout ? std::errc::timed_out : std::errc::operation_canceled), "TLS pump reason");
 }
 
 TEST_CASE("HTTP/2 cancels a queued TLS response before writing its batch")

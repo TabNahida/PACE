@@ -296,6 +296,172 @@ struct framing_spare final : pace::detail::idle_cache
 
 thread_local framing_spare spare_framing;
 
+// A client connection may wait from separate operations with distinct tokens.
+struct client_signal
+{
+    explicit client_signal(io_context& io)
+        : ready(io, 1)
+    {
+    }
+
+    void notify()
+    {
+        (void)ready.try_send(true);
+    }
+
+    task<void> wait()
+    {
+        (void)co_await ready.receive();
+    }
+
+    channel<bool> ready;
+};
+
+// Only drive_server waits here. Its TLS pump and every source of notifications
+// live on one context and the pump inherits a single transport group token.
+// Subscribe on the first suspension and keep the subscription through the join.
+class server_signal
+{
+    struct waiter
+    {
+        server_signal& signal;
+        task<void>::handle_type continuation{};
+        std::error_code error;
+
+        explicit waiter(server_signal& owner) noexcept
+            : signal(owner)
+        {
+        }
+
+        waiter(const waiter&) = delete;
+        waiter& operator=(const waiter&) = delete;
+
+        ~waiter()
+        {
+            if (signal.waiting_ == this)
+            {
+                signal.waiting_ = nullptr;
+            }
+        }
+
+        bool await_ready() const
+        {
+            return false;
+        }
+
+        bool await_suspend(task<void>::handle_type handle)
+        {
+            if (io_context::current() != &signal.io_ || signal.waiting_)
+            {
+                throw std::logic_error("invalid HTTP/2 TLS pump wait");
+            }
+            continuation = handle;
+            const auto& token = handle.promise().cancellation;
+            token.throw_if_cancelled();
+            if (signal.io_.stopped())
+            {
+                throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+            }
+            if (std::exchange(signal.pending_, false))
+            {
+                return false;
+            }
+            if (!signal.subscription_)
+            {
+                signal.subscribe(token);
+            }
+            signal.waiting_ = this;
+            return true;
+        }
+
+        void await_resume() const
+        {
+            if (error)
+            {
+                throw std::system_error(error);
+            }
+            // A notification can win before the cancellation callback runs.
+            // Keep the token check previously made on return from wait_driver.
+            continuation.promise().cancellation.throw_if_cancelled();
+        }
+    };
+
+    io_context& io_;
+    waiter* waiting_ = nullptr;
+    bool pending_ = false;
+
+    // Shutdown claims a parked receive before I/O cancellations, as it does
+    // for channel. A deadline that only just elapsed must not change that
+    // result. A notification already enqueued still checks its own token.
+    struct subscription final : remote_access::listener
+    {
+        server_signal& signal;
+        io_context::cancellation_handle registration;
+
+        subscription(server_signal& owner, const cancellation_token& token)
+            : signal(owner)
+            , registration(
+                  remote_access::on_cancel_or_stop(
+                      owner.io_,
+                      token,
+                      [&owner](std::error_code reason) { owner.notify(reason); }
+                  )
+              )
+        {
+            notify = [](remote_access::listener& listener) noexcept
+            {
+                auto& target = static_cast<subscription&>(listener).signal;
+                if (io_context::current() == &target.io_)
+                {
+                    target.notify(std::make_error_code(std::errc::operation_canceled));
+                }
+            };
+        }
+    };
+
+    std::shared_ptr<subscription> subscription_;
+
+    void subscribe(const cancellation_token& token)
+    {
+        auto observer = std::make_shared<subscription>(*this, token);
+        if (!remote_access::listen(*remote_access::anchor_of(io_), observer))
+        {
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled));
+        }
+        subscription_ = std::move(observer);
+    }
+
+public:
+    explicit server_signal(io_context& io)
+        : io_(io)
+    {
+    }
+
+    ~server_signal() = default;
+    server_signal(const server_signal&) = delete;
+    server_signal& operator=(const server_signal&) = delete;
+
+    void notify(std::error_code reason = {})
+    {
+        // Claim this wait before queueing it. Another notification before
+        // resumption belongs to the next wait, just like a one-slot channel.
+        if (auto* current = std::exchange(waiting_, nullptr))
+        {
+            current->error = reason;
+            scheduler_access::schedule(io_, current->continuation);
+        }
+        else if (!reason)
+        {
+            pending_ = true;
+        }
+    }
+
+    waiter wait() noexcept
+    {
+        return waiter(*this);
+    }
+};
+
 template <class Transport, bool server = false>
 class tunnel_driver
 {
@@ -308,7 +474,7 @@ public:
 
     explicit tunnel_driver(Transport& stream)
         : stream_(stream)
-        , ready_(stream.context(), 1)
+        , ready_(stream.context())
     {
         if constexpr (server && gathered)
         {
@@ -326,13 +492,12 @@ public:
 
     void notify()
     {
-        // A one-slot wake-up signal: when full, the driver is already due to wake.
-        (void)ready_.try_send(true);
+        ready_.notify();
     }
 
-    task<void> wait()
+    auto wait()
     {
-        (void)co_await ready_.receive();
+        return ready_.wait();
     }
 
     // The server pump already yields after accepting a nonempty batch.
@@ -451,7 +616,7 @@ public:
 private:
     Transport& stream_;
     std::array<std::string_view, gathered ? 64 : 0> parts_;
-    channel<bool> ready_;
+    std::conditional_t<server, server_signal, client_signal> ready_;
     static constexpr std::size_t read_limit = std::size_t{16} * 1024;
     static constexpr bool borrows_input = requires(Transport& stream) { stream.read_view(read_limit); };
     std::array<char, borrows_input ? 0 : read_limit> input_{};
@@ -2839,6 +3004,14 @@ struct pump : private pace::detail::idle_cache
         return offset == output.size() && !state.engine.want_write() && driver.drained();
     }
 };
+
+// TLS notifications include timer and handler wakes. They do not interrupt
+// a socket wait, so the pump can park directly without an intermediate task.
+template <class Transport>
+auto wait_driver(io_context&, tunnel_driver<Transport, true>& driver, const bool*, bool, const bool* = nullptr)
+{
+    return driver.wait();
+}
 
 template <class Driver>
 task<void> wait_driver(
