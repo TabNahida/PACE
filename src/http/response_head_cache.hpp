@@ -71,9 +71,12 @@ public:
             {
                 free = index;
             }
-            if (++index == capacity)
+            // Avoid clustering neighboring lengths into one linear run.
+            // The first eight triangular offsets are distinct modulo 31.
+            index += probe + 1;
+            if (index >= capacity)
             {
-                index = 0;
+                index -= capacity;
             }
         }
         if (free != capacity)

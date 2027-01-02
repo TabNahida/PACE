@@ -301,6 +301,30 @@ TEST_CASE("multiplexed header slots age while live maps and saved copies stay in
     CHECK(pool.count == 0);
 }
 
+TEST_CASE("shared response heads keep adjacent lengths when a different length maps to the same slot")
+{
+    struct head
+    {
+        unsigned length = 0;
+    };
+
+    pace::http::detail::shared_head_cache<head> table;
+    auto lookup = [&](unsigned length) -> head&
+    { return table.candidate(length, [length](const auto& prior) { return prior.length == length; }); };
+    for (unsigned i = 1; i <= 8; ++i)
+    {
+        lookup(i).length = i;
+    }
+    // 32 has the same home as 1 in the 31-slot cache. Eight adjacent
+    // occupied slots need not displace the entry at that home.
+    lookup(32).length = 32;
+    for (unsigned i = 1; i <= 8; ++i)
+    {
+        CHECK(lookup(i).length == i);
+    }
+    CHECK(lookup(32).length == 32);
+}
+
 TEST_CASE("shared response heads age independently across collisions and idle bursts")
 {
     struct head
