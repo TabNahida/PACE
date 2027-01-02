@@ -5961,30 +5961,7 @@ struct server_session
             if (prepared && deadline.can_watch_write(settings.options.send_timeout)
                 && socket_completion_access::enabled(stream.context(), false))
             {
-                // A drained pipeline must post another receive. Try one bounded
-                // send first so a complete batch needs no extra ring round trip.
-                // With buffered input keep the normal scheduling boundary.
-                std::size_t sent = 0;
-                if (pending.empty() && batch->count > 1)
-                {
-                    settings.cancellation.throw_if_cancelled();
-                    tcp::gather_write::single_send guard(stream);
-                    const auto n =
-                        ::send(stream.native_handle(), batch->bytes.get(), batch->size, MSG_DONTWAIT | MSG_NOSIGNAL);
-                    sent = guard.sent(
-                        n < 0 ? socket_io_result{.error = {errno, std::generic_category()}}
-                              : socket_io_result{.value = static_cast<int>(n)}
-                    );
-                    if (sent == batch->size)
-                    {
-                        response_batch::recycle(std::move(batch));
-                        settings.cancellation.throw_if_cancelled();
-                        transferable = true;
-                        co_return true;
-                    }
-                }
-                // The owner keeps the suffix alive through short and stalled writes.
-                *prepared = response_batch::prepare_send(batch, window).substr(sent);
+                *prepared = response_batch::prepare_send(batch, window);
                 co_return true;
             }
 #endif
