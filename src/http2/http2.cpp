@@ -2291,12 +2291,52 @@ struct session
         http::request request;
         std::shared_ptr<http::stream_exchange> flow;
         std::string body;
+
+        // Reuse storage only after a read-only call on an exact static
+        // route. Keep no parsed values, connection or snapshot between turns.
+        bool release_fields() noexcept
+        {
+            if (flow || request.connection || request.route_snapshot || request.observation || request.matched_path)
+            {
+                return false;
+            }
+            // At most 128 rows per worker, each bounded like a single idle header slot.
+            constexpr auto budget = http::detail::idle_headers::capacity_bytes / http::detail::idle_headers::slots;
+            auto left = budget;
+            if (const auto* fields = http::detail::header_storage::descriptors(request.headers))
+            {
+                if (fields->capacity() > left / sizeof(http::header_field))
+                {
+                    return false;
+                }
+                left -= fields->capacity() * sizeof(http::header_field);
+            }
+            const auto release = [&](std::string& value)
+            {
+                if (value.capacity() > left)
+                {
+                    return false;
+                }
+                left -= value.capacity();
+                value.clear();
+                return true;
+            };
+            for (auto& field : request.headers)
+            {
+                if (field.never_index || !release(field.name) || !release(field.value))
+                {
+                    return false;
+                }
+            }
+            request.form = http::target_form::origin;
+            return release(request.method) && release(request.target) && release(body);
+        }
     };
 
     struct short_queue : pace::detail::idle_cache
     {
         using idle_cache::watch;
-        std::vector<short_row> rows;
+        std::vector<short_row> storage;
         std::string framed;
         bool busy = false;
         bool recent = false;
@@ -2313,7 +2353,7 @@ struct session
             {
                 return true;
             }
-            std::vector<short_row>{}.swap(self.rows);
+            std::vector<short_row>{}.swap(self.storage);
             std::string{}.swap(self.framed);
             return false;
         }
@@ -2322,6 +2362,21 @@ struct session
         struct lease
         {
             short_queue& held;
+            std::span<short_row> rows;
+            bool keep = false;
+
+            short_row& next(int32_t id)
+            {
+                const auto used = rows.size();
+                if (used == held.storage.size())
+                {
+                    held.storage.emplace_back(id);
+                    held.storage.back().request.version = "HTTP/2";
+                }
+                rows = std::span(held.storage).first(used + 1);
+                rows.back().id = id;
+                return rows.back();
+            }
 
             explicit lease(short_queue& queue) noexcept
                 : held(queue)
@@ -2337,7 +2392,21 @@ struct session
 
             ~lease()
             {
-                held.rows.clear();
+                if (keep)
+                {
+                    for (auto& row : rows)
+                    {
+                        if (!row.release_fields())
+                        {
+                            keep = false;
+                            break;
+                        }
+                    }
+                }
+                if (!keep)
+                {
+                    held.storage.clear();
+                }
                 held.framed.clear();
                 held.busy = false;
             }
@@ -2365,6 +2434,12 @@ struct session
             }
             else
             {
+                // Later direct requests have not yet borrowed the batch's
+                // connection. Give each promoted stream its own reference.
+                if (!row.request.connection && &row != current)
+                {
+                    row.request.connection = dispatch->connection;
+                }
                 item.request() = std::move(row.request);
                 item.flow = std::move(row.flow);
                 if (&row == current)
@@ -2380,7 +2455,7 @@ struct session
         return active;
     }
 
-    bool short_reply(short_row& row, http::response& result)
+    bool short_reply(short_row& row, http::response& result, bool direct)
     {
         if (result.status < 200 || result.status > 599 || result.status == 204 || result.status == 205
             || result.status == 304 || result.body.empty()
@@ -2391,17 +2466,33 @@ struct session
         }
         engine.submit_short_head(row.id, last_head.headers, last_encoding);
         row.body = std::move(result.body);
-        recycle_request(row.request);
+        if (!direct)
+        {
+            recycle_request(row.request);
+        }
         return true;
     }
 
-    void dispatch_short(short_queue& queue, http::detail::handler_base::route_hint& hint, bool pair)
+    void dispatch_short(
+        short_queue::lease& guard,
+        http::detail::handler_base::route_hint& hint,
+        bool pair,
+        const http::handler* origin,
+        bool direct
+    )
     {
-        auto& rows = queue.rows;
-        const auto* root = http::detail::handler_access::get(dispatch->handle);
-        const auto* origin = root ? root->origin_site() : nullptr;
+        auto& rows = guard.rows;
+        // The whole input was checked against this exact key before admission.
+        // A synchronous read-only callback may copy the request. Keep its real
+        // shared pointer in the active request and move it between callbacks.
+        http::detail::handler_base::route_hint selected{hint.router, hint.direct};
+        auto connection = direct ? dispatch->connection : nullptr;
         for (auto& row : rows)
         {
+            if (direct)
+            {
+                row.request.connection = std::move(connection);
+            }
             bool expanded = false;
             const auto* routed = row.site && !row.request.route_snapshot ? origin : nullptr;
             dispatch->start(
@@ -2412,7 +2503,7 @@ struct session
                 true,
                 [&](http::response& result, std::size_t)
                 {
-                    if (!short_reply(row, result))
+                    if (!short_reply(row, result, direct))
                     {
                         expanded = true;
                         auto* current = expand_rows(rows, &row);
@@ -2421,7 +2512,7 @@ struct session
                     return true;
                 },
                 routed,
-                &hint
+                direct ? &selected : &hint
             );
             if (expanded)
             {
@@ -2433,9 +2524,14 @@ struct session
                 expand_rows(rows, &row);
                 return;
             }
+            if (direct)
+            {
+                connection = std::move(row.request.connection);
+            }
         }
-        if (engine.finish_short(rows, queue.framed, pair))
+        if (engine.finish_short(rows, guard.held.framed, pair))
         {
+            guard.keep = direct;
             application_streams = 0;
         }
         else
@@ -2463,20 +2559,31 @@ struct session
         {
             return false;
         }
-        auto& rows = queue.rows;
         short_queue::lease guard{queue};
+        auto& rows = guard.rows;
         const auto slots =
             std::min<std::size_t>({128, bounds.max_concurrent_handlers, bounds.max_requests_per_connection - accepted});
         const auto expected = dispatch->connection && dispatch->connection->secure ? 443U : 80U;
+        const auto* root = http::detail::handler_access::get(dispatch->handle);
+        const auto* origin = root ? root->origin_site() : nullptr;
+        const auto* site_router = origin ? http::detail::handler_access::get(*origin) : nullptr;
+        bool direct = hint.exact && hint.router && hint.direct && hint.direct->reads_request_sync;
         const auto collect = [&](std::int32_t id, auto views, std::size_t list_size, bool site)
         {
-            auto& row = rows.emplace_back(id);
+            auto& row = guard.next(id);
             row.fields = views.size();
             row.site = site;
             row.list_size = list_size;
-            row.request.version = "HTTP/2";
-            make_request_fields(row.request, views.size());
+            if (row.request.headers.size() != views.size() - 3)
+            {
+                row.request.headers.clear();
+                make_request_fields(row.request, views.size());
+            }
             copy_request_views(row.request, row.port, views);
+            // Only the same immutable router, including a validated single
+            // site, can attest that none of these requests are streaming.
+            direct = direct && hint.router == (site && origin ? site_router : root) && !row.request.route_snapshot
+                     && hint.exact->matches(row.request);
             return expected == row.port;
         };
         bool streaming = false;
@@ -2484,12 +2591,16 @@ struct session
         {
             ++application_streams;
             ++accepted;
-            row.request.connection = dispatch->connection;
             if (row.request.target == "*")
             {
                 row.request.form = http::target_form::asterisk;
             }
             first_head_timer.cancel();
+            if (direct)
+            {
+                return;
+            }
+            row.request.connection = dispatch->connection;
             row.flow = select_flow(row.request);
             if (row.flow)
             {
@@ -2519,7 +2630,7 @@ struct session
         }
         else
         {
-            dispatch_short(queue, hint, pair);
+            dispatch_short(guard, hint, pair, origin, direct);
         }
         return true;
     }

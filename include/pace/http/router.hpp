@@ -47,8 +47,8 @@ public:
     /// implementation and `incoming` alive until the returned task completes, so the task may refer to both.
     virtual task<response> call(request& incoming, bool borrowed) const = 0;
 
-    // Only HTTP/1 replaying an identical validated head can omit the key.
-    // Otherwise compare the freshly parsed method and path to the table.
+    // Omit the key only on a validated HTTP/1 replay or after checking it
+    // for every request in a bounded HTTP/2 batch before dispatch.
     struct route_key
     {
         std::string_view method, path;

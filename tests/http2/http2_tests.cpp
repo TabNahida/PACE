@@ -2576,6 +2576,75 @@ TEST_CASE("HTTP/2 short requests survive a larger reply, suspension and an excep
     );
 }
 
+TEST_CASE("HTTP/2 exact short requests keep saved connections and independent fields through promotion")
+{
+    using pace::http::request;
+    std::vector<request> kept;
+    pace::http::router routes;
+    routes.get(
+        "/keep",
+        [&](const request& incoming)
+        {
+            kept.push_back(incoming);
+            return pace::http::text(incoming.target.ends_with('h') ? std::string(65, 'x') : "ok");
+        }
+    );
+    routes.get(
+        "/own",
+        [&](request incoming)
+        {
+            kept.push_back(std::move(incoming));
+            return pace::http::text("in");
+        }
+    );
+    with_short_requests(
+        std::move(routes),
+        [&](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            for (unsigned offset = 0; offset < 24; offset += 3)
+            {
+                const auto start = 3 + 2 * offset;
+                std::string batch;
+                for (unsigned index = offset; index < offset + 3; ++index)
+                {
+                    auto bytes = indexed_get(3 + 2 * index, index == 10 ? "/own" : "/keep");
+                    // Vary the query and alternate between inline and overflow headers.
+                    bytes[bytes.size() - 2] = static_cast<char>('a' + index);
+                    if (index < 12 ? index % 2 != 0 : index % 3 == 1)
+                    {
+                        // The last batches overwrite the same slot with a different header.
+                        ++bytes[2];
+                        bytes.push_back(
+                            static_cast<char>(index % 2 ? 0x90 : 0x91)
+                        ); // Accept-Encoding or Accept-Language.
+                    }
+                    batch += bytes;
+                }
+                co_await peer.write_all(pace::as_bytes(batch));
+                const auto bodies = co_await three_replies(peer, start);
+                const auto middle = offset == 6 ? std::string(65, 'x') : offset == 9 ? "in" : "ok";
+                require(bodies[0] == "ok" && bodies[1] == middle && bodies[2] == "ok", "lost sibling or stale route");
+            }
+        }
+    );
+    REQUIRE(kept.size() == 24);
+    for (std::size_t i = 0; i < kept.size(); ++i)
+    {
+        const auto& req = kept[i];
+        REQUIRE(req.connection);
+        CHECK(req.connection == kept.front().connection);
+        CHECK(req.method == "GET");
+        CHECK(req.version == "HTTP/2");
+        CHECK(req.path() == (i == 10 ? "/own" : "/keep"));
+        CHECK(req.query().ends_with(static_cast<char>('a' + i)));
+        CHECK(req.headers.get("host") == "localhost");
+        const bool extra = i < 12 ? i % 2 != 0 : i % 3 == 1;
+        CHECK(req.headers.size() == (extra ? 2 : 1));
+        CHECK(req.headers.contains("accept-encoding") == (extra && i % 2 != 0));
+        CHECK(req.headers.contains("accept-language") == (extra && i % 2 == 0));
+    }
+}
+
 TEST_CASE("HTTP/2 short requests pin the selected dynamic routes before the first handler publishes")
 {
     pace::http::router live({.dynamic = true});
