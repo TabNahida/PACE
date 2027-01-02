@@ -1847,6 +1847,84 @@ public:
         send_header_block(id, encoder.encode(fields, cache), flag_none);
     }
 
+    // A gathered TLS turn can build HEADERS and DATA together while the
+    // reply is hot. Neither the bytes nor the DATA credit are published
+    // until every handler has returned a complete short reply.
+    struct short_pairs
+    {
+        std::string* frames;
+        std::uint64_t payload = 0;
+
+        explicit short_pairs(std::string* scratch)
+            : frames(scratch)
+        {
+            if (frames)
+            {
+                frames->clear();
+            }
+        }
+    };
+
+    void restore_short_heads(short_pairs& pending)
+    {
+        if (auto* frames = std::exchange(pending.frames, nullptr))
+        {
+            // The encoder has already advanced. Recover only the original
+            // HEADERS, in order, without replaying an HPACK insertion.
+            std::string_view input(*frames);
+            while (!input.empty() && !failed)
+            {
+                const auto frame = read_frame_header(input);
+                if (!frame || frame->length > input.size() - frame_header_size)
+                {
+                    throw std::logic_error("incomplete HTTP/2 short response");
+                }
+                input.remove_prefix(frame_header_size);
+                if (frame->type == headers)
+                {
+                    send_frame(headers, flag_end_headers, frame->stream_id, input.substr(0, frame->length));
+                }
+                input.remove_prefix(frame->length);
+            }
+            frames->clear();
+        }
+    }
+
+    void submit_short_pair(
+        short_pairs& pending,
+        std::int32_t id,
+        const http::header_map& fields,
+        auto& cache,
+        std::string_view body
+    )
+    {
+        const auto& block = encoder.encode(fields, cache);
+        const auto limit = std::min(batch_size, bounds.max_queued_output_bytes);
+        // Leave the same minimum room for the last DATA as frame_short.
+        if (pending.frames && !failed && queued.empty() && block.size() <= peer_max_frame && !body.empty()
+            && body.size() <= inline_body_limit && std::cmp_less_equal(pending.payload + body.size(), send_window)
+            && std::cmp_less_equal(body.size(), peer_initial_window)
+            && data_bytes - last_fair_service + pending.payload < service_interval
+            && pending.frames->size() + 2 * frame_header_size + block.size() + std::max(body.size(), frame_header_size)
+                   <= limit)
+        {
+            write_frame(*pending.frames, headers, flag_end_headers, id, block);
+            write_frame(*pending.frames, data, flag_end_stream, id, body);
+            pending.payload += body.size();
+            return;
+        }
+        restore_short_heads(pending);
+        send_header_block(id, block, flag_none);
+    }
+
+    void commit_short_pairs(short_pairs& pending, std::int32_t last)
+    {
+        queued.swap(*std::exchange(pending.frames, nullptr));
+        send_window -= static_cast<std::int64_t>(pending.payload);
+        data_bytes += pending.payload;
+        last_incremental[http::priority_parameters{}.urgency] = last;
+    }
+
     bool finish_short(const auto& rows, std::string& staging, bool pair)
     {
         const auto part = [&](const auto& row) { return short_body{row.id, row.body, peer_initial_window}; };

@@ -3280,6 +3280,93 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
     }
 }
 
+TEST_CASE("HTTP/2 speculative TLS pairs publish DATA only after the whole turn")
+{
+    replaying_server h2;
+    std::string scratch = "storage from an earlier turn";
+    decltype(h2.engine)::short_pairs pending(&scratch);
+    const auto credit = h2.engine.connection_send_window();
+    const pace::http::header_map fields{{":status", "200"}, {"content-length", "3"}, {"content-type", "text/plain"}};
+    hpack_indices hints;
+    hpack reference;
+    hpack_indices expected;
+    const auto first = frame(wire::headers, 4, 1, reference.encode(fields, expected));
+    const auto second = frame(wire::headers, 4, 3, reference.encode(fields, expected));
+    h2.engine.submit_short_pair(pending, 1, fields, hints, "one");
+    h2.engine.submit_short_pair(pending, 3, fields, hints, "two");
+    REQUIRE(pending.frames);
+    CHECK(h2.engine.sent_data_bytes() == 0);
+    CHECK(h2.engine.connection_send_window() == credit);
+    SUBCASE("a complete turn preserves exact HPACK and DATA order")
+    {
+        h2.engine.commit_short_pairs(pending, 3);
+        auto bytes = first;
+        bytes += frame(wire::data, 1, 1, "one");
+        bytes += second;
+        bytes += frame(wire::data, 1, 3, "two");
+        CHECK(h2.send() == bytes);
+        CHECK(h2.engine.sent_data_bytes() == 6);
+        CHECK(h2.engine.connection_send_window() == credit - 6);
+    }
+    SUBCASE("a later handler suspends after the first head updated the table")
+    {
+        h2.engine.restore_short_heads(pending);
+        CHECK(h2.send() == first + second);
+        CHECK(h2.engine.sent_data_bytes() == 0);
+        CHECK(h2.engine.connection_send_window() == credit);
+    }
+    CHECK_FALSE(pending.frames);
+    h2.engine.submit_short_head(5, fields, hints);
+    CHECK(h2.send() == frame(wire::headers, 4, 5, reference.encode(fields, expected)));
+}
+
+TEST_CASE("HTTP/2 speculative TLS pairs restore HEADERS at the original DATA limits")
+{
+    limits bounds;
+    bool fairness = false;
+    bool window = false;
+    SUBCASE("the second DATA exceeds the peer window")
+    {
+        window = true;
+    }
+    SUBCASE("the second DATA has less than the minimum framing room")
+    {
+        bounds.max_queued_output_bytes = 44;
+    }
+    SUBCASE("the second DATA reaches a fairness turn")
+    {
+        fairness = true;
+    }
+    replaying_server h2(bounds);
+    if (window)
+    {
+        h2.receive(frame(wire::settings, 0, 0, hex("000400000001")));
+        REQUIRE(h2.send() == frame(wire::settings, wire::flag_ack, 0));
+    }
+    if (fairness)
+    {
+        h2.receive(frame(wire::window_update, 0, 0, hex("00010000")) + frame(wire::headers, 5, 1, get_block));
+        auto& stream = h2.engine.open_streams().at(1);
+        stream.outgoing.assign(65535, 'x');
+        h2.engine.submit_response(1, {{":status", "200"}}, {.buffered = stream.outgoing, .provided = true});
+        (void)h2.send();
+        (void)h2.send();
+        REQUIRE(h2.engine.sent_data_bytes() == 65535);
+    }
+    const auto credit = h2.engine.connection_send_window();
+    const auto sent = h2.engine.sent_data_bytes();
+    std::string scratch;
+    decltype(h2.engine)::short_pairs pending(&scratch);
+    hpack_encoding cached;
+    h2.engine.submit_short_pair(pending, 3, {{":status", "200"}}, cached, "a");
+    REQUIRE(pending.frames);
+    h2.engine.submit_short_pair(pending, 5, {{":status", "200"}}, cached, "bc");
+    CHECK_FALSE(pending.frames);
+    CHECK(h2.engine.connection_send_window() == credit);
+    CHECK(h2.engine.sent_data_bytes() == sent);
+    CHECK(h2.send() == frame(wire::headers, 4, 3, hex("88")) + frame(wire::headers, 4, 5, hex("88")));
+}
+
 TEST_CASE("an HTTP/2 handler that throws fails the connection with INTERNAL_ERROR and keeps the exception")
 {
     server h2;

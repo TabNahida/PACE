@@ -2595,7 +2595,7 @@ struct session
         return active;
     }
 
-    bool short_reply(short_row& row, http::response& result, bool direct)
+    bool short_reply(short_row& row, http::response& result, bool direct, wire::engine<session>::short_pairs& pending)
     {
         if (result.status < 200 || result.status > 599 || result.status == 204 || result.status == 205
             || result.status == 304 || result.body.empty()
@@ -2604,7 +2604,14 @@ struct session
         {
             return false;
         }
-        engine.submit_short_head(row.id, last_head.headers, last_encoding);
+        if (pending.frames)
+        {
+            engine.submit_short_pair(pending, row.id, last_head.headers, last_encoding, result.body);
+        }
+        else
+        {
+            engine.submit_short_head(row.id, last_head.headers, last_encoding);
+        }
         row.body = std::move(result.body);
         if (!direct)
         {
@@ -2622,6 +2629,7 @@ struct session
     )
     {
         auto& rows = guard.rows;
+        wire::engine<session>::short_pairs pending{pair && rows.size() > 1 ? &guard.held.framed : nullptr};
         // The whole input was checked against this exact key before admission.
         // A synchronous read-only callback may copy the request. Keep its real
         // shared pointer in the active request and move it between callbacks.
@@ -2643,9 +2651,10 @@ struct session
                 true,
                 [&](http::response& result, std::size_t)
                 {
-                    if (!short_reply(row, result, direct))
+                    if (!short_reply(row, result, direct, pending))
                     {
                         expanded = true;
+                        engine.restore_short_heads(pending);
                         auto* current = expand_rows(rows, &row);
                         respond(row.id, *current, result);
                     }
@@ -2661,6 +2670,7 @@ struct session
             if (row.body.empty())
             {
                 // Asynchronous completion will find its stream by id.
+                engine.restore_short_heads(pending);
                 expand_rows(rows, &row);
                 return;
             }
@@ -2669,15 +2679,17 @@ struct session
                 connection = std::move(row.request.connection);
             }
         }
-        if (engine.finish_short(rows, guard.held.framed, pair))
+        if (pending.frames)
         {
-            guard.keep = direct;
-            application_streams = 0;
+            engine.commit_short_pairs(pending, rows.back().id);
         }
-        else
+        else if (!engine.finish_short(rows, guard.held.framed, pair))
         {
             expand_rows(rows);
+            return;
         }
+        guard.keep = direct;
+        application_streams = 0;
     }
 
     bool try_short(
