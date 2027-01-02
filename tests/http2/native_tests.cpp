@@ -780,6 +780,31 @@ TEST_CASE("HTTP/2 single-field trailers use only live HPACK indices and preserve
     CHECK(send(trailer) == 1);
 }
 
+TEST_CASE("HTTP/2 short frame appends preserve lengths, flags, payload and stream identifiers")
+{
+    std::string bytes = "before";
+    wire::write_frame(bytes, wire::window_update, 0, 0, hex("00120001"));
+    wire::write_frame(bytes, wire::headers, wire::flag_end_headers, 0x71230405, hex("88bebfc0"));
+    wire::write_frame(bytes, wire::data, wire::flag_end_stream, 0x71230405, hex("00ff8000"));
+    wire::write_frame(bytes, wire::rst_stream, 0, 17, hex("00000008"));
+    wire::write_frame(bytes, wire::data, 0, 19, "abc");
+    wire::write_frame(bytes, wire::data, 0, 19, "12345");
+    wire::write_frame(bytes, wire::data, wire::flag_end_stream, 19, {});
+    CHECK(
+        bytes
+        == "before"
+               + hex(
+                   "00000408000000000000120001"
+                   "00000401047123040588bebfc0"
+                   "00000400017123040500ff8000"
+                   "00000403000000001100000008"
+                   "000003000000000013616263"
+                   "0000050000000000133132333435"
+                   "000000000100000013"
+               )
+    );
+}
+
 TEST_CASE("HTTP/2 independent field blocks retain only live HPACK positions")
 {
     hpack encoder;

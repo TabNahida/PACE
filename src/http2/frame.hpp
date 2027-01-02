@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -51,8 +53,8 @@ inline std::optional<frame_header> read_frame_header(std::string_view bytes)
     };
 }
 
-inline void write_frame_header(
-    std::string& bytes,
+template <std::size_t extra = 0>
+inline std::array<char, frame_header_size + extra> make_frame_header(
     std::uint8_t type,
     std::uint8_t flags,
     std::int32_t id,
@@ -60,7 +62,7 @@ inline void write_frame_header(
 )
 {
     const auto stream = static_cast<std::uint32_t>(id);
-    const char header[] = {
+    return {
         static_cast<char>(length >> 16),
         static_cast<char>(length >> 8),
         static_cast<char>(length),
@@ -71,7 +73,18 @@ inline void write_frame_header(
         static_cast<char>(stream >> 8),
         static_cast<char>(stream)
     };
-    bytes.append(header, sizeof(header));
+}
+
+inline void write_frame_header(
+    std::string& bytes,
+    std::uint8_t type,
+    std::uint8_t flags,
+    std::int32_t id,
+    std::size_t length
+)
+{
+    const auto header = make_frame_header(type, flags, id, length);
+    bytes.append(header.data(), header.size());
 }
 
 inline void write_frame(
@@ -82,6 +95,16 @@ inline void write_frame(
     std::string_view payload
 )
 {
+    // WINDOW_UPDATE, RST_STREAM and short indexed header blocks
+    // often carry exactly one word. Append the whole frame once.
+    constexpr auto small = sizeof(std::uint32_t);
+    if (payload.size() == small)
+    {
+        auto frame = make_frame_header<small>(type, flags, id, small);
+        std::memcpy(frame.data() + frame_header_size, payload.data(), small);
+        bytes.append(frame.data(), frame.size());
+        return;
+    }
     write_frame_header(bytes, type, flags, id, payload.size());
     bytes.append(payload);
 }
