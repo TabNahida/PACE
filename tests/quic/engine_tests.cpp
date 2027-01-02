@@ -6880,6 +6880,68 @@ TEST_CASE("QUIC reads a complete small stream once and honors a later reliable r
     );
 }
 
+TEST_CASE("QUIC releases deferred receive credit once for drained and gapped final streams")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io, role::server);
+            auto& c = *test.state;
+            c.local.max_uni = 128;
+            const auto data = c.stream_for(6);
+            c.incoming.pop_front();
+            const buffer body(22, std::byte{0x5a});
+            {
+                stream_state input;
+                input.owner = test.state;
+                input.data = data;
+                std::array<std::byte, 4096> scratch{};
+                stream_chunk view;
+                SUBCASE("a duplicate FIN neither redelivers data nor credits its deferred suffix")
+                {
+                    c.receive_stream(6, 0, body, true, {}, false);
+                    REQUIRE(read_stream(input, scratch, true, &view) == body.size());
+                    CHECK(view.fin);
+                    CHECK(std::ranges::equal(view.bytes, body));
+                    c.consumed(*data, 1);
+                    c.receive_stream(6, 0, body, true, {}, false);
+                    CHECK(read_stream(input, scratch, true, &view) == 0);
+                    CHECK(view.fin);
+                    CHECK(view.bytes.empty());
+                    CHECK(c.window.consumed == 1);
+                }
+                SUBCASE("the last read drains the queue but release still frees its storage")
+                {
+                    c.receive_stream(6, 0, buffer(scratch.size()), false, {}, false);
+                    c.receive_stream(6, scratch.size(), body, true, {}, false);
+                    REQUIRE(read_stream(input, scratch, true, &view) == scratch.size());
+                    CHECK_FALSE(view.fin);
+                    REQUIRE(read_stream(input, scratch, true, &view) == body.size());
+                    CHECK(view.fin);
+                    CHECK(std::ranges::equal(view.bytes, body));
+                    CHECK(c.window.consumed == 0);
+                }
+                SUBCASE("an unread gap returns its shared fragment slot")
+                {
+                    c.receive_stream(6, 7, body, true, {}, false);
+                    CHECK(*c.stream_fragments == 1);
+                }
+            }
+            CHECK_FALSE(c.stream_closed(2));
+            CHECK(c.stream_closed(6));
+            CHECK_FALSE(c.stream_closed(10));
+            CHECK(c.released_slots[1] == 1);
+            CHECK(data->window.consumed == data->highest);
+            CHECK(c.window.consumed == data->highest);
+            CHECK(data->ready.empty());
+            CHECK_FALSE(data->later());
+            CHECK(*c.stream_fragments == 0);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("QUIC keeps a compact trailing STREAM payload and copies nonterminal or oversized storage")
 {
     using namespace quic::detail;

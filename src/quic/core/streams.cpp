@@ -458,7 +458,7 @@ void connection_state::consumed(stream_buffer& s, std::uint64_t n)
 {
     // Only an actual window update needs the host clock. Count small
     // reads immediately so blocked peers and release see the full credit.
-    if (credit_due(s.window, n) || credit_due(window, n))
+    if (n && (credit_due(s.window, n) || credit_due(window, n)))
     {
         const auto time = now();
         if (s.window.advance(n, srtt, owner->config->max_stream_window, time) && !s.final_size)
@@ -628,6 +628,11 @@ void connection_state::abandon_beyond(stream_buffer& s, std::uint64_t reliable)
 bool connection_state::stream_closed(std::uint64_t id) const
 {
     const auto& ranges = closed_streams[id % 4];
+    if (ranges.size() == 1)
+    {
+        const auto& [first, last] = *ranges.begin();
+        return id / 4 >= first && id / 4 <= last;
+    }
     auto it = ranges.upper_bound(id / 4);
     return it != ranges.begin() && std::prev(it)->second >= id / 4;
 }
@@ -646,7 +651,12 @@ void connection_state::release(stream_buffer& s)
     {
         enqueue(kind::application, wire::encode(wire::stop_sending_frame{s.id, 0}));
     }
-    s.clear_receive();
+    // A fully read stream has neither a gap nor a ready buffer. An
+    // exhausted chunk queue can still own storage until this release.
+    if (s.delivered != s.highest || !std::holds_alternative<std::monostate>(s.extra))
+    {
+        s.clear_receive();
+    }
     consumed(s, s.highest - s.window.consumed);
 }
 
@@ -1426,15 +1436,32 @@ std::optional<std::size_t> read_stream(
     {
         return chunk ? std::nullopt : std::optional<std::size_t>(0);
     }
-    auto* small = std::get_if<stream_buffer::small_input>(&s.extra);
-    if (small && (out.size() < small->size || s.reset_at))
+    if (const auto* small = std::get_if<stream_buffer::small_input>(&s.extra))
     {
+        // Inline input is a single complete STREAM at offset zero. Neither
+        // a chunk cursor nor a second read is needed when it fits.
+        const auto size = small->size;
+        if (out.size() >= size && !s.reset_at)
+        {
+            std::memcpy(out.data(), small->data.data(), size);
+            s.extra.emplace<std::monostate>();
+            s.delivered = size;
+            if (!defer_credit)
+            {
+                state.owner->consumed(s, size);
+            }
+            if (chunk)
+            {
+                chunk->bytes = out.first(size);
+                chunk->fin = true;
+            }
+            return size;
+        }
         // Preserve the normal ownership of an unread tail across calls.
         s.ready.assign(small->data.begin(), small->data.begin() + small->size);
         s.extra.emplace<std::monostate>();
-        small = nullptr;
     }
-    if (!small && s.ready.empty())
+    if (s.ready.empty())
     {
         const bool fin = s.final_size && s.delivered == *s.final_size;
         if (chunk)
@@ -1444,7 +1471,7 @@ std::optional<std::size_t> read_stream(
         }
         return fin ? std::optional<std::size_t>(0) : std::nullopt;
     }
-    const auto input = small ? bytes(small->data).first(small->size) : bytes(s.ready);
+    const auto input = bytes(s.ready);
     const auto remaining = input.size() - s.position;
     auto n = std::min(out.size(), remaining);
     if (s.reset_at)
@@ -1452,7 +1479,7 @@ std::optional<std::size_t> read_stream(
         // A RESET_STREAM_AT reaches the application after its Reliable Size.
         n = static_cast<std::size_t>(std::min<std::uint64_t>(n, s.reset_at->size - s.delivered));
     }
-    if (chunk && n == remaining && !small)
+    if (chunk && n == remaining)
     {
         chunk->storage = std::move(s.ready);
         chunk->bytes = bytes(chunk->storage).subspan(s.position, n);
