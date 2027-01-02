@@ -2408,6 +2408,106 @@ pace::task<void> expect_body(Stream& peer, unsigned id, std::string_view expecte
 }
 } // namespace
 
+TEST_CASE("HTTP/2 keeps saved requests and outgoing trailers intact across blocked shared replies")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<pace::http::request> saved;
+            const auto handler = [&](pace::http::request&& request)
+            {
+                auto reply = pace::http::response{};
+                reply.shared_body = std::make_shared<const std::string>(request.headers.get("x-value"));
+                if (request.trailers.empty())
+                {
+                    reply.trailers.push_back({"x-end", std::string(request.headers.get("x-value"))});
+                }
+                if (saved.size() < 2)
+                {
+                    saved.push_back(request);
+                }
+                else
+                {
+                    saved.push_back(std::move(request));
+                }
+                return reply;
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto server = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            co_await pace::http2::serve_connection(
+                                co_await listener.accept(),
+                                pace::http::make_handler(handler)
+                            );
+                        }
+                    );
+                    auto peer = co_await pace::tcp::connect(listener.local_endpoint());
+                    const auto setup =
+                        std::string(preface) + frame(4, 0, 0, std::string({0, 4, 0, 0, 0, 0})) + frame(4, 1, 0);
+                    co_await peer.write_all(pace::as_bytes(setup));
+                    // Admit each sibling after its predecessor is waiting for DATA credit.
+                    for (unsigned id : {1U, 3U, 5U})
+                    {
+                        const char value = static_cast<char>('a' + id / 2);
+                        auto block = std::string("\x82\x86", 2) + literal(":path", "/" + std::string(64, value))
+                                     + literal(":authority", "localhost") + literal("x-value", std::string(64, value));
+                        if (id == 3)
+                        {
+                            // A never-indexed field cannot enter the worker's spare array.
+                            block += literal("x-private", "transient", 0x10);
+                            auto input = frame(1, 4, id, block) + frame(1, 5, id, literal("x-in", "received"));
+                            co_await peer.write_all(pace::as_bytes(input));
+                        }
+                        else
+                        {
+                            co_await peer.write_all(pace::as_bytes(frame(1, 5, id, block)));
+                        }
+                        for (;;)
+                        {
+                            const auto reply = co_await next_frame(peer);
+                            require(reply.type != 7 && reply.type != 3 && reply.type != 0, "unexpected response");
+                            if (reply.type == 1)
+                            {
+                                require(reply.id == id && !(reply.flags & 1U), "missing pending reply");
+                                break;
+                            }
+                        }
+                    }
+                    for (unsigned id : {5U, 3U, 1U})
+                    {
+                        co_await peer.write_all(pace::as_bytes(frame(8, 0, id, std::string({0, 0, 0, 64}))));
+                        const auto data = co_await next_frame(peer);
+                        require(data.type == 0 && data.id == id && ((data.flags & 1U) != 0) == (id == 3), "wrong DATA");
+                        CHECK(data.payload == std::string(64, static_cast<char>('a' + id / 2)));
+                        if (id == 3)
+                        {
+                            continue;
+                        }
+                        const auto trailers = co_await next_frame(peer);
+                        require(trailers.type == 1 && trailers.id == id && (trailers.flags & 1U), "missing trailers");
+                    }
+                    co_await peer.close_gracefully();
+                    co_await std::move(server);
+                }
+            );
+            REQUIRE(saved.size() == 3);
+            for (std::size_t i = 0; i < saved.size(); ++i)
+            {
+                const auto value = std::string(64, static_cast<char>('a' + i));
+                CHECK(saved[i].target == "/" + value);
+                CHECK(saved[i].headers.get("x-value") == value);
+                CHECK(saved[i].headers.get("x-private") == (i == 1 ? "transient" : ""));
+                CHECK(saved[i].trailers.get("x-in") == (i == 1 ? "received" : ""));
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/2 replay owns validated fields and preserves pseudo-header and Host semantics")
 {
     pace::run(

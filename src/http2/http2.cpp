@@ -1471,6 +1471,32 @@ struct session
         }
     }
 
+    void submit_complete(wire::stream& state) noexcept
+    {
+        state.replied = true;
+        // The complete buffered request has no readers after the handler
+        // returns. Reuse its fields and target while DATA waits for credit.
+        // A response trailer can still use the separate request trailer slot.
+        if (!state.flow && state.incoming_complete)
+        {
+            recycle_request(state);
+            // A full pool, large target or never-indexed field can keep storage out of the cache.
+            auto& request = state.request();
+            if (!request.headers.empty())
+            {
+                request.headers.clear();
+            }
+            if (request.target.capacity() > std::string{}.capacity())
+            {
+                std::string{}.swap(request.target);
+            }
+            if (!state.reply_trailers && !request.trailers.empty())
+            {
+                request.trailers.clear();
+            }
+        }
+    }
+
     // Normal server close without a live body stream. No callback here
     // may reenter the stream table during a batched release.
     void retire_buffered(wire::stream& state) noexcept
@@ -1479,7 +1505,10 @@ struct session
         {
             ready.erase(state);
             buffered -= std::exchange(state.buffered, 0);
-            recycle_request(state);
+            if (!state.replied)
+            {
+                recycle_request(state);
+            }
             --application_streams;
         }
     }
@@ -1563,7 +1592,7 @@ struct session
             }
             discard_input(state);
         }
-        else if (server)
+        else if (server && !state.replied)
         {
             recycle_request(state);
         }
@@ -1882,7 +1911,7 @@ struct session
             {.buffered = state.outgoing, .provided = true},
             &last_encoding
         );
-        state.replied = true;
+        submit_complete(state);
         return true;
     }
 
@@ -2130,7 +2159,7 @@ struct session
         {
             state.mark_data_finished();
         }
-        state.replied = true;
+        submit_complete(state);
     }
 
     bool can_gather_small_replies()
