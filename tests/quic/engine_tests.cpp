@@ -10731,6 +10731,43 @@ TEST_CASE("QUIC replenishes stream slots in batches before the peer runs out")
         peer.deliver(control({0x16, 8}));
         CHECK(pending.size() == 1);
     }
+    SUBCASE("a busy sender batches grants but preserves a reserve")
+    {
+        c.buffered_send = test.owner->config->stream_window;
+        c.stream_for(12);
+        CHECK(c.local.max_bidi == 8);
+        CHECK(c.released_slots[0] == 2);
+        CHECK_THROWS_AS(c.stream_for(32), quic::wire::error);
+        REQUIRE(pending.empty());
+        SUBCASE("the peer reaches the lower reserve")
+        {
+            c.stream_for(20);
+        }
+        SUBCASE("a blocked report overrides the lower reserve")
+        {
+            short_header_peer peer(test);
+            peer.deliver(control({0x16, 8}));
+        }
+        SUBCASE("the sender drains below a stream window")
+        {
+            --c.buffered_send;
+            c.stream_for(16);
+        }
+        CHECK(c.local.max_bidi == 10);
+        CHECK(c.released_slots[0] == 0);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.back()->data == control({0x12, 10}));
+    }
+    SUBCASE("control streams keep their reserve under bidirectional load")
+    {
+        c.local.max_uni = test.owner->config->initial_uni_streams = 8;
+        c.buffered_send = test.owner->config->stream_window;
+        retire(2);
+        c.stream_for(14);
+        CHECK(c.local.max_uni == 9);
+        REQUIRE(pending.size() == 1);
+        CHECK(pending.back()->data == control({0x13, 9}));
+    }
     SUBCASE("one unidirectional slot recycles immediately")
     {
         retire(2);

@@ -229,7 +229,12 @@ void connection_state::advertise_stream_credit(bool uni, bool blocked)
     auto& limit = uni ? local.max_uni : local.max_bidi;
     auto& released = released_slots[uni];
     const auto initial = uni ? owner->config->initial_uni_streams : owner->config->initial_bidi_streams;
-    if (released && (blocked || limit - peer_opened[uni] <= initial / 2))
+    // With a full stream window of data outstanding, batch larger grants
+    // but keep at least one bidirectional slot in reserve. A blocked peer
+    // always gets every available slot. Control streams remain independent.
+    const bool backlogged = !uni && initial >= 4 && buffered_send >= owner->config->stream_window;
+    const auto reserve = initial / (backlogged ? 4 : 2);
+    if (released && (blocked || limit - peer_opened[uni] <= reserve))
     {
         const auto next = limit + released;
         // Several streams may retire in a single pass. Only replace an unsent
