@@ -826,7 +826,12 @@ bool connection_state::assemble_packet(
         content->latest_packet = pn;
         // Publish every packet number before a slot rotates. The scheduler
         // can inspect preceding frames while packing a backlog's next tail.
-        visit_frames([pn](const item& part) { part->latest_packet = pn; });
+        // A scheduled_stream owns one full frame on the primary path.
+        // Only bundles and the general path can have child frames.
+        if constexpr (!scheduled)
+        {
+            visit_frames([pn](const item& part) { part->latest_packet = pn; });
+        }
         // Observe the queue before replenishing any scheduled stream.
         // After admission, transfer each reference to its reserved slot.
         const auto limited = [&]
@@ -839,6 +844,10 @@ bool connection_state::assemble_packet(
                     content->parts.push_back(s.pop_pending(options.frame_budget));
                 }
                 return drains;
+            }
+            if constexpr (scheduled)
+            {
+                return s.pending.size() <= 1;
             }
             return space(level).pending.size() <= std::max<std::size_t>(1, content->parts.size());
         }();

@@ -2963,6 +2963,86 @@ TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each 
     );
 }
 
+TEST_CASE("QUIC marks only the last full shared STREAM packet application limited across window stalls")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            auto& space = c.space(kind::application);
+            port.batched = port.writing = true;
+            c.confirmed = c.queued = true;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = c.remote.bidi_remote = stream_window;
+            stream_state out;
+            out.owner = test.state;
+            out.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(out.data);
+
+            // Leave no short tail. The last packet still takes the full STREAM path.
+            const auto room = c.send_mtu(0) - short_header_budget;
+            std::size_t size = 0;
+            for (unsigned i = 0; i < 5; ++i)
+            {
+                size += room - wire::stream_frame::header_size(out.data->id, size, room);
+            }
+            const auto body = std::make_shared<const std::string>(size, 's');
+            REQUIRE(write_stream(out, {}, pace::as_bytes(*body), true, &body) == size);
+            const auto before = space.pending;
+            REQUIRE(before.size() == 5);
+            const auto full = c.pending_packet_size(kind::application, before.front());
+            test.controller().window = 2 * full;
+            c.flush<false>();
+            REQUIRE(space.sent.size() == 2);
+            CHECK_FALSE(before[2]->transmitted());
+            CHECK(out.data->ready_frames == 3);
+            CHECK(c.flight == 2 * full);
+
+            test.controller().window = 5 * full;
+            c.flush<false>();
+            REQUIRE(space.sent.size() == 5);
+            for (std::size_t i = 0; i < before.size(); ++i)
+            {
+                const auto& sent = space.sent.at(i);
+                CHECK(sent.content == before[i]);
+                CHECK(sent.content->shared_payload);
+                CHECK(sent.content->parts.empty());
+                CHECK(sent.content->latest_packet == i);
+                CHECK(sent.limited == (i + 1 == before.size()));
+            }
+            REQUIRE(port.complete_application_prefix(5) == 5);
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{2, 4}}}, true);
+            REQUIRE(space.pending.size() == 2);
+            CHECK(space.pending.front() == before.front());
+            CHECK_FALSE(before.front()->scheduled);
+            CHECK(c.buffered_send == before[0]->bytes + before[1]->bytes);
+
+            // Loss returned the two shared frames without reopening their ready slots.
+            // A smaller path now needs separate transmission records for the fragments.
+            c.pmtu.current = base_mtu;
+            c.flush<false>();
+            const auto repairs = space.sent.size();
+            REQUIRE(repairs > 2);
+            for (const auto& [number, packet] : space.sent)
+            {
+                CHECK(packet.size <= base_mtu);
+                CHECK(packet.content->latest_packet == number);
+            }
+            REQUIRE(port.complete_application_prefix(repairs) == repairs);
+            c.ack<false>(kind::application, wire::ack_frame{.ranges = {{5, 4 + repairs}}}, true);
+            CHECK(c.flight == 0);
+            CHECK(c.buffered_send == 0);
+            CHECK(out.data->acknowledged == size);
+            CHECK(out.data->fin_acked);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for accepted bytes")
 {
     using namespace quic::detail;
