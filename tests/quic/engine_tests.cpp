@@ -3231,7 +3231,7 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
     );
 }
 
-TEST_CASE("QUIC timestamps an uninterrupted STREAM group together and resamples after a blocked send")
+TEST_CASE("QUIC timestamps a STREAM run together while preserving controller updates")
 {
     using namespace quic::detail;
     pace::run(
@@ -3258,34 +3258,84 @@ TEST_CASE("QUIC timestamps an uninterrupted STREAM group together and resamples 
             REQUIRE(write_stream(out, {}, pace::as_bytes(*body), true, &body) == body->size());
             auto& space = c.space(kind::application);
             const auto size = c.pending_packet_size(kind::application, space.pending.front());
-            test.controller().window = size * 5;
-            c.flush<false>();
-            REQUIRE(port.packets.size() == 5);
-            const auto first = space.sent.at(0).time;
-            CHECK(space.sent.at(4).time == first);
-            CHECK(c.flight == size * 5);
-            CHECK(c.queued_bytes == c.flight);
-            const auto resumed = c.now();
-            test.controller().window = size * 17;
-            c.flush<false>();
-            REQUIRE(port.packets.size() == 17);
-            CHECK(space.sent.at(5).time >= resumed);
-            CHECK(space.sent.at(12).time == space.sent.at(5).time);
-            CHECK(space.sent.at(13).time >= space.sent.at(12).time);
-            CHECK(space.sent.at(16).time == space.sent.at(13).time);
-            CHECK(space.last_sent == space.sent.at(16).time);
-            CHECK(c.queued_bytes == size * 17);
-            CHECK(c.flight == c.queued_bytes);
-            for (unsigned i = 0; i < 17; ++i)
+            SUBCASE("CUBIC can restart on the first packet after an idle period")
             {
-                CHECK(space.sent.at(i).pacing_charge > 0ns);
+                c.path = engine_access::factory<quic::default_policies>().path();
+                const auto window = [&] { return c.path.window(c.path.controller); };
+                quic::cc::sample sample;
+                sample.now = c.now() - 12s;
+                sample.bytes = 1200;
+                sample.rtt = sample.latest_rtt = 100us;
+                for (unsigned i = 0; i < 24; ++i)
+                {
+                    sample.sent = sample.now;
+                    sample.in_flight = window();
+                    c.path.sent(c.path.controller, sample);
+                    sample.now += 100us;
+                    sample.in_flight -= sample.bytes;
+                    sample.delivered += sample.bytes;
+                    c.path.ack(c.path.controller, sample);
+                }
+                REQUIRE(window() > 24000);
+                c.flush<false>();
+                REQUIRE(window() == 12000);
+                REQUIRE(port.packets.size() == window() / size);
+                CHECK(c.flight == port.packets.size() * size);
+                for (std::size_t i = 0; i < port.packets.size(); ++i)
+                {
+                    CHECK(space.sent.at(i).pacing_charge == pacing_interval(size, c.path.rate(c.path.controller)));
+                }
+                co_return;
             }
-            REQUIRE(port.complete_application_prefix(17) == 17);
-            CHECK(c.queued_bytes == 0);
-            c.ack<false>(kind::application, quic::wire::ack_frame{.ranges = {{0, 16}}}, true);
-            CHECK(c.flight == 0);
-            CHECK(space.sent.empty());
-            CHECK(test.controller().acked == 17);
+            SUBCASE("a custom controller can change its window and rate in the middle of a run")
+            {
+                c.path.sent = [](void* p, const quic::cc::sample& sample)
+                {
+                    auto& policy = *static_cast<fixed_rate*>(p);
+                    if (sample.in_flight == 3 * sample.bytes)
+                    {
+                        policy.window = sample.in_flight + sample.bytes;
+                        policy.rate /= 2;
+                    }
+                };
+                c.flush<false>();
+                REQUIRE(port.packets.size() == 4);
+                CHECK(c.flight == 4 * size);
+                CHECK(space.sent.at(1).pacing_charge == pacing_interval(size, test.controller().rate * 2));
+                CHECK(space.sent.at(2).pacing_charge == pacing_interval(size, test.controller().rate));
+                co_return;
+            }
+            SUBCASE("a blocked send resamples time and credit on resumption")
+            {
+                test.controller().window = size * 5;
+                c.flush<false>();
+                REQUIRE(port.packets.size() == 5);
+                const auto first = space.sent.at(0).time;
+                CHECK(space.sent.at(4).time == first);
+                CHECK(c.flight == size * 5);
+                CHECK(c.queued_bytes == c.flight);
+                const auto resumed = c.now();
+                test.controller().window = size * 17;
+                c.flush<false>();
+                REQUIRE(port.packets.size() == 17);
+                CHECK(space.sent.at(5).time >= resumed);
+                CHECK(space.sent.at(12).time == space.sent.at(5).time);
+                CHECK(space.sent.at(13).time >= space.sent.at(12).time);
+                CHECK(space.sent.at(16).time == space.sent.at(13).time);
+                CHECK(space.last_sent == space.sent.at(16).time);
+                CHECK(c.queued_bytes == size * 17);
+                CHECK(c.flight == c.queued_bytes);
+                for (unsigned i = 0; i < 17; ++i)
+                {
+                    CHECK(space.sent.at(i).pacing_charge > 0ns);
+                }
+                REQUIRE(port.complete_application_prefix(17) == 17);
+                CHECK(c.queued_bytes == 0);
+                c.ack<false>(kind::application, quic::wire::ack_frame{.ranges = {{0, 16}}}, true);
+                CHECK(c.flight == 0);
+                CHECK(space.sent.empty());
+                CHECK(test.controller().acked == 17);
+            }
             co_return;
         }
     );
