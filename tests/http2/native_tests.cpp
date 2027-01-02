@@ -3154,6 +3154,32 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
         return true;
     };
     const auto admit = [&](const row& request) { admitted.push_back(request.id); };
+    SUBCASE("bulk admission publishes all checked IDs together, including across gaps")
+    {
+        std::size_t count = 0;
+        const auto all = [&](std::size_t size) noexcept
+        {
+            count += size;
+            return true;
+        };
+        const auto complete = batch + frame(wire::headers, 5, 9, indexed);
+        const auto partial = std::string_view(complete).substr(0, complete.size() - 1);
+        CHECK_FALSE(h2.engine.collect_requests(partial, 3, rows, prepare, collect, admit, all));
+        CHECK(count == 0);
+        rows.clear();
+        REQUIRE(h2.engine.collect_requests(complete, 3, rows, prepare, collect, admit, all));
+        CHECK(count == 3);
+        CHECK(admitted.empty());
+        rows.clear();
+        CHECK_FALSE(h2.engine.collect_requests(batch, 3, rows, prepare, collect, admit, all));
+        CHECK(count == 3);
+        h2.engine.terminate(wire::no_error);
+        const auto bytes = h2.send();
+        const auto head = wire::read_frame_header(bytes);
+        REQUIRE(head.value_or(wire::frame_header{}).type == wire::goaway);
+        REQUIRE(bytes.size() >= wire::frame_header_size + 8);
+        CHECK(wire::read_uint(std::string_view(bytes).substr(wire::frame_header_size, 4)) == 9);
+    }
     SUBCASE("one complete stream shares the same preflight, output and credit checks")
     {
         REQUIRE(h2.engine.collect_requests(frame(wire::headers, 5, 3, indexed), 1, rows, prepare, collect, admit));
@@ -3318,6 +3344,27 @@ TEST_CASE("HTTP/2 speculative TLS pairs publish DATA only after the whole turn")
     CHECK_FALSE(pending.frames);
     h2.engine.submit_short_head(5, fields, hints);
     CHECK(h2.send() == frame(wire::headers, 4, 5, reference.encode(fields, expected)));
+}
+
+TEST_CASE("HTTP/2 short pair output preserves both frame IDs and the full inline body")
+{
+    replaying_server h2;
+    std::string scratch;
+    decltype(h2.engine)::short_pairs pending(&scratch);
+    hpack_encoding cached;
+    // Every field is in the static table, so the entire block is four bytes.
+    const pace::http::header_map fields{{":status", "200"}, {"accept", ""}, {"etag", ""}, {"server", ""}};
+    const auto block = hex("8893a2b6");
+    const std::string body(decltype(h2.engine)::inline_body_limit, '\0');
+    h2.engine.submit_short_pair(pending, 1, fields, cached, body);
+    h2.engine.submit_short_pair(pending, 0x1020305, fields, cached, "a");
+    REQUIRE(pending.frames);
+    h2.engine.commit_short_pairs(pending, 0x1020305);
+    CHECK(
+        h2.send()
+        == frame(wire::headers, 4, 1, block) + frame(wire::data, 1, 1, body) + frame(wire::headers, 4, 0x1020305, block)
+               + frame(wire::data, 1, 0x1020305, "a")
+    );
 }
 
 TEST_CASE("HTTP/2 speculative TLS pairs restore HEADERS at the original DATA limits")

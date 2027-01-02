@@ -1746,14 +1746,15 @@ public:
     // Speculate only on complete reads at an idle server. No table update,
     // control frame, open upload or new priority may be skipped. On a miss
     // the caller discards its private rows and parses the entire read normally.
-    template <class Rows, class Prepare, class Collect, class Admit>
+    template <class Rows, class Prepare, class Collect, class Admit, class Batch = std::nullptr_t>
     bool collect_requests(
         std::string_view bytes,
         std::size_t slots,
         Rows& rows,
         Prepare prepare,
         Collect collect,
-        Admit admit
+        Admit admit,
+        Batch admit_batch = nullptr
     )
     {
         if (!server || failed || receiving || first_frame || !input.empty() || section || local_goaway || peer_goaway
@@ -1775,7 +1776,7 @@ public:
             const auto head = read_frame_header(bytes);
             if (!head || rows.size() == limit || head->type != headers
                 || head->flags != (flag_end_headers | flag_end_stream) || head->stream_id <= last
-                || !(head->stream_id & 1)
+                || !(static_cast<std::uint32_t>(head->stream_id) & 1U)
                 || head->length > std::min<std::size_t>(default_frame_size, bounds.max_header_block_bytes)
                 || frame_header_size + head->length > bytes.size())
             {
@@ -1816,6 +1817,19 @@ public:
             return false;
         }
         now = arrived;
+        // A batch proven to use one read-only synchronous handler needs
+        // no stream selection callbacks. Publish its IDs only after the
+        // complete read passed preflight.
+        if constexpr (!std::same_as<Batch, std::nullptr_t>)
+        {
+            static_assert(noexcept(admit_batch(rows.size())));
+            if (admit_batch(rows.size()))
+            {
+                last_peer_stream = last_processed_stream = last;
+                accepted += rows.size();
+                return true;
+            }
+        }
         // Select streams and pin dynamic routes once, in arrival order,
         // after the whole read has passed preflight. No replay beyond here.
         for (auto& row : rows)
@@ -1908,8 +1922,29 @@ public:
             && pending.frames->size() + 2 * frame_header_size + block.size() + std::max(body.size(), frame_header_size)
                    <= limit)
         {
-            write_frame(*pending.frames, headers, flag_end_headers, id, block);
-            write_frame(*pending.frames, data, flag_end_stream, id, body);
+            // Four single-byte field indices fit the common managed head.
+            // Append both frame headers, the encoded fields and the actual
+            // payload together, without relying on a stable table revision.
+            constexpr auto word = sizeof(std::uint32_t);
+            if (block.size() == word)
+            {
+                const auto head = make_frame_header(headers, flag_end_headers, id, word);
+                const auto tail = make_frame_header(data, flag_end_stream, id, body.size());
+                constexpr auto prefix = 2 * frame_header_size + word;
+                // Only the prefix filled below is appended.
+                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+                std::array<char, prefix + inline_body_limit> bytes;
+                std::memcpy(bytes.data(), head.data(), head.size());
+                std::memcpy(bytes.data() + head.size(), block.data(), word);
+                std::memcpy(bytes.data() + head.size() + word, tail.data(), tail.size());
+                std::memcpy(bytes.data() + prefix, body.data(), body.size());
+                pending.frames->append(bytes.data(), prefix + body.size());
+            }
+            else
+            {
+                write_frame(*pending.frames, headers, flag_end_headers, id, block);
+                write_frame(*pending.frames, data, flag_end_stream, id, body);
+            }
             pending.payload += body.size();
             return;
         }

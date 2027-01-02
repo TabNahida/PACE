@@ -2726,8 +2726,18 @@ struct session
             // Only the same immutable router, including a validated single
             // site, can attest that none of these requests are streaming.
             direct = direct && hint.router == (row.site && origin ? site_router : root) && !row.request.route_snapshot
-                     && hint.exact->matches(row.request);
+                     && row.request.target != "*" && hint.exact->matches(row.request);
             return expected == row.port;
+        };
+        const auto admit_batch = [&](std::size_t count) noexcept
+        {
+            if (direct)
+            {
+                first_head_timer.cancel();
+                application_streams += count;
+                accepted += count;
+            }
+            return direct;
         };
         bool streaming = false;
         const auto admit = [&](short_row& row)
@@ -2739,10 +2749,6 @@ struct session
                 row.request.form = http::target_form::asterisk;
             }
             first_head_timer.cancel();
-            if (direct)
-            {
-                return;
-            }
             row.request.connection = dispatch->connection;
             row.flow = select_flow(row.request);
             if (row.flow)
@@ -2751,7 +2757,7 @@ struct session
                 row.flow->end_input();
             }
         };
-        if (!engine.collect_requests({input.data(), input.size()}, slots, rows, prepare, collect, admit))
+        if (!engine.collect_requests({input.data(), input.size()}, slots, rows, prepare, collect, admit, admit_batch))
         {
             // No row has been admitted. Clear even a partial last request
             // under the usual retention budget before the normal decode.
