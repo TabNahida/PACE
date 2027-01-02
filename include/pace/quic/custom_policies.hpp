@@ -342,7 +342,7 @@ struct engine_access
                         }
                     },
                     [](void* p, const cc::sample& e) { static_cast<controller*>(p)->on_persistent_congestion(e); },
-                    [](void* p) -> std::uint64_t { return static_cast<controller*>(p)->congestion_window(); },
+                    path_binding::read_window<controller>,
                     [](void* p) -> std::uint64_t { return static_cast<controller*>(p)->pacing_rate(); },
                     [](void* p, cc::clock::time_point sent) -> std::string_view
                     {

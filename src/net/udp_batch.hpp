@@ -5,6 +5,8 @@
 #if defined(__linux__)
 #include "net/udp_message.hpp"
 
+#include <algorithm>
+
 namespace pace::udp
 {
 inline constexpr std::size_t native_batch_size = 8;
@@ -68,6 +70,39 @@ public:
     send_batch& operator=(send_batch&&) = delete;
 
     [[nodiscard]] bool append(const batch_output& packet, bool gso = true) noexcept;
+
+    // Extend the last GSO message with full-size slices. The caller verifies
+    // the same peer, source, mark and allocation at every proposed address.
+    template <typename Next>
+    void extend_contiguous(std::size_t limit, Next next) noexcept
+    {
+        if (!tail_ || short_tail_)
+        {
+            return;
+        }
+        auto& group = messages_[messages_used_ - 1];
+        const auto size = group.first.bytes.size();
+        if (!group.first.segmentable || !size)
+        {
+            return;
+        }
+        const auto capacity = std::min(max_gso_segments, max_gso_payload / size);
+        const auto stop = std::min(limit, group.start + capacity);
+        auto* end = tail_;
+        auto count = count_;
+        while (count < stop && next(count, end, size))
+        {
+            end += size;
+            ++count;
+        }
+        if (count != count_)
+        {
+            vectors_[vectors_used_ - 1].iov_len += size * (count - count_);
+            tail_ = end;
+            group.end = count;
+            count_ = count;
+        }
+    }
 
     [[nodiscard]] std::size_t size() const noexcept
     {

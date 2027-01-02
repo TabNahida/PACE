@@ -1114,6 +1114,39 @@ TEST_CASE("Linux UDP counts the datagram prefix across complete GSO messages")
     );
 }
 
+TEST_CASE("Linux UDP extends a contiguous run within its budget and counts a partial sendmmsg")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using namespace pace;
+            auto receiver = udp::bind(io, {"127.0.0.1", 0});
+            auto sender = udp::bind(io, {"127.0.0.1", 0});
+            const auto target = receiver.local_endpoint();
+            auto invalid = target;
+            invalid.port = 0;
+            constexpr std::size_t size = 32;
+            constexpr auto full = udp::max_gso_segments;
+            constexpr auto bytes = size * (full + 1);
+            std::array<std::byte, bytes> data{};
+            udp::send_batch batch;
+            // A standalone short datagram, then a full GSO group. The bad
+            // destination makes sendmmsg report the extended group's end.
+            REQUIRE(batch.append({as_bytes("a"), &target}));
+            REQUIRE(batch.append({std::span(data).first(size), &target, nullptr, false, true, data.data()}));
+            const auto next = [&](std::size_t i, const std::byte* address, std::size_t length)
+            { return address == data.data() + (i - 1) * size && length == size; };
+            batch.extend_contiguous(5, next);
+            REQUIRE(batch.size() == 5);
+            batch.extend_contiguous(full + 2, next);
+            REQUIRE(batch.size() == full + 1);
+            REQUIRE(batch.append({as_bytes("bad"), &invalid}));
+            REQUIRE(udp::batch_access::try_send(sender, batch) == full + 1);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("Linux UDP batch bounds scatter slots and independent messages separately")
 {
     using namespace pace;

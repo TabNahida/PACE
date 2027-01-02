@@ -4800,6 +4800,89 @@ TEST_CASE("the native QUIC writer charges an invalidated head against the shared
     );
 }
 
+TEST_CASE("native QUIC only extends an eligible contiguous prefix and rechecks custom windows")
+{
+    using namespace quic::detail;
+    if (pace::udp::batch_access::mode() != pace::udp::batch_mode::offload)
+    {
+        return;
+    }
+    for (const bool custom : {false, true})
+    {
+        pace::run(
+            [custom](pace::io_context& io) -> pace::task<void>
+            {
+                auto sender = pace::udp::bind(io, {"127.0.0.1", 0});
+                auto receiver = pace::udp::bind(io, {"127.0.0.1", 0});
+                paced_test_connection test(io);
+                auto& c = *test.state;
+                auto& output = *test.owner->port;
+                attach_native(output, sender);
+                c.confirmed = c.queued = true;
+                c.flight = 1;
+                c.pmtu.current = base_mtu;
+                if (custom)
+                {
+                    c.path.window = [](void* p) -> std::uint64_t
+                    {
+                        // A read itself can shrink a custom window in the middle of a run.
+                        return ++static_cast<fixed_rate*>(p)->samples <= 3 ? 65536 : 0;
+                    };
+                }
+                else
+                {
+                    c.path = engine_access::factory<quic::default_policies>().path();
+                }
+                CHECK(c.path.builtin_window() == !custom);
+                constexpr std::size_t size = 32;
+                const auto block = output.acquire_slice(8 * size + base_mtu + 1);
+                REQUIRE(block.slab);
+                const auto route = route_pin::make(receiver.local_endpoint(), nullptr, test.state, block.slab);
+                auto& space = c.application_space(0);
+                for (std::size_t i = 0; i < 9; ++i)
+                {
+                    auto& packet = output.packets.emplace_back();
+                    packet.route = route;
+                    packet.path_mtu_limited = true;
+                    packet.ect0 = i == 6;
+                    packet.region = block.bytes.subspan(i * size, i == 8 ? base_mtu + 1 : size);
+                    if (i == 7)
+                    {
+                        packet.region = packet.region.first(size - 1);
+                    }
+                    std::ranges::fill(packet.region, static_cast<std::byte>(i));
+                    auto& q = packet.quic.emplace();
+                    q.level = kind::application;
+                    q.generation = c.send_generation;
+                    q.number = space.next++;
+                    q.route_id = c.output_route_id();
+                    q.congestion_limited = q.datagram = true;
+                    if (!custom && i == 3)
+                    {
+                        ++q.route_id;
+                    }
+                    if (!custom && i == 5)
+                    {
+                        q.ack_path = 0;
+                        q.stalls = c.stalls + 1;
+                    }
+                    space.awaiting_send.push_back(q.number);
+                    ++output.queued;
+                }
+                test.owner->transmit(output);
+                while (output.writing)
+                {
+                    co_await io.yield();
+                }
+                CHECK(output.finished == 9);
+                CHECK(space.awaiting_send.empty());
+                CHECK(c.datagram_counts.sent == (custom ? 3 : 6));
+                CHECK(c.datagram_counts.rejected_outgoing == (custom ? 6 : 3));
+            }
+        );
+    }
+}
+
 TEST_CASE("a native QUIC flush completes a ready datagram before returning to the reactor")
 {
     using namespace quic::detail;

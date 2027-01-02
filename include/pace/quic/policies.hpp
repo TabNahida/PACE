@@ -617,6 +617,20 @@ consteval bool check_policies()
 // One binding per path and per socket keeps the state machine and TLS implementation out of application TUs.
 struct path_binding
 {
+    // A named adapter allows the socket writer to identify a read-only
+    // built-in window query without changing the binding layout.
+    template <typename Controller>
+    static std::uint64_t read_window(void* p)
+    {
+        return static_cast<Controller*>(p)->congestion_window();
+    }
+
+    [[nodiscard]] bool builtin_window() const noexcept
+    {
+        return window == read_window<cc::cubic> || window == read_window<cc::new_reno>
+               || window == read_window<cc::bbr_v1>;
+    }
+
     std::shared_ptr<void> state;
     void* controller{};
     void (*sent)(void*, const cc::sample&);

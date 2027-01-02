@@ -355,6 +355,13 @@ std::size_t send_batch(
             packet.route->slab.get()
         };
     };
+    const auto ordinary = [](const outgoing_packet& p)
+    {
+        return !p.path_id && p.path_mtu_limited && !p.number_offset && !p.region.empty() && p.quic
+               && p.quic->level == kind::application && p.quic->purpose == packet_probe::none
+               && p.quic->congestion_limited && !p.quic->candidate && !p.quic->response && !p.quic->ack_path
+               && !p.quic->needs_stamp;
+    };
     udp::send_batch batch;
     const bool offload = mode == udp::batch_mode::offload;
     std::shared_ptr<connection_state> current;
@@ -397,6 +404,28 @@ std::size_t send_batch(
         if (!batch.append(describe(packet), offload))
         {
             break;
+        }
+        // No callback or suspension in this run. The first live() established
+        // eligibility on the primary path. For built-in controllers the window
+        // is a pure read, and a native socket's ECN capability is stable until
+        // submission. Custom controllers still run live() for every packet.
+        const auto limit = std::min(packets.size(), budget);
+        if (offload && count + 1 < limit && current && current->path.builtin_window() && ordinary(packet))
+        {
+            batch.extend_contiguous(
+                limit,
+                [&](std::size_t i, const std::byte* end, std::size_t size)
+                {
+                    // One immutable route pins the same owner, slab and addresses.
+                    // Recheck the generation, route ID, mark, MTU-sized slice and
+                    // outside ownership for each slot. Resume live() at any break.
+                    const auto& next = packets[i];
+                    return next.route == packet.route && next.ect0 == packet.ect0 && next.region.data() == end
+                           && next.region.size() == size && ordinary(next)
+                           && next.quic->generation == packet.quic->generation
+                           && next.quic->route_id == packet.quic->route_id && current.use_count() > 1;
+                }
+            );
         }
         if (packet.quic && packet.quic->level == kind::handshake && current && !current->server()
             && current->key(kind::initial).tx)
