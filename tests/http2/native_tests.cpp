@@ -3023,6 +3023,20 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
         return true;
     };
     const auto admit = [&](const row& request) { admitted.push_back(request.id); };
+    SUBCASE("one complete stream shares the same preflight, output and credit checks")
+    {
+        REQUIRE(h2.engine.collect_requests(frame(wire::headers, 5, 3, indexed), 1, rows, collect, admit));
+        CHECK(admitted == std::vector<std::int32_t>{3});
+        hpack_encoding cached;
+        h2.engine.submit_short_head(3, {{":status", "200"}}, cached);
+        const auto credit = h2.engine.connection_send_window();
+        std::string staging;
+        REQUIRE(h2.engine.finish_short(rows, staging, true));
+        CHECK(h2.engine.connection_send_window() == credit - 1);
+        CHECK(h2.engine.sent_data_bytes() == 1);
+        CHECK(h2.send() == frame(wire::headers, wire::flag_end_headers, 3, hex("88")) + frame(wire::data, 1, 3, "x"));
+        CHECK(h2.engine.open_streams().empty());
+    }
     SUBCASE("no partial publication on a limit, a split, or a control frame")
     {
         CHECK_FALSE(h2.engine.collect_requests(batch, 1, rows, collect, admit));

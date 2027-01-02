@@ -2489,6 +2489,51 @@ void with_short_requests(pace::http::router routes, Client client, pace::http2::
 }
 } // namespace
 
+TEST_CASE("HTTP/2 a lone short request waits for credit and keeps its saved fields")
+{
+    pace::http::router routes;
+    std::vector<pace::http::request> saved;
+    routes.get(
+        "/one",
+        [&](const pace::http::request& req)
+        {
+            saved.push_back(req);
+            return pace::http::text("ok");
+        }
+    );
+    with_short_requests(
+        std::move(routes),
+        [](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            co_await peer.write_all(pace::as_bytes(indexed_get(3, "/one")));
+            co_await expect_body(peer, 3, "ok");
+            co_await peer.write_all(pace::as_bytes(frame(4, 0, 0, std::string("\0\4\0\0\0\0", 6))));
+            const auto ack = co_await next_frame(peer);
+            require(ack.type == 4 && ack.flags == 1, "missing SETTINGS acknowledgement");
+            for (unsigned id : {5U, 7U})
+            {
+                auto request = indexed_get(id, "/one");
+                request[request.size() - 2] = id == 5 ? 'a' : 'b';
+                co_await peer.write_all(pace::as_bytes(request));
+                const auto head = co_await next_frame(peer);
+                require(head.type == 1 && head.id == id && head.flags == 4, "one short head");
+                co_await peer.write_all(pace::as_bytes(frame(8, 0, id, std::string("\0\0\0\x02", 4))));
+                const auto body = co_await next_frame(peer);
+                require(
+                    body.type == 0 && body.id == id && body.flags == 1 && body.payload == "ok",
+                    "one credited body"
+                );
+            }
+        },
+        {.max_concurrent_streams = 1}
+    );
+    REQUIRE(saved.size() == 3);
+    CHECK(saved[1].query().ends_with('a'));
+    CHECK(saved[2].query().ends_with('b'));
+    CHECK(saved[1].connection == saved.front().connection);
+    CHECK(saved[2].header("host") == "localhost");
+}
+
 TEST_CASE("HTTP/2 short requests honor a trailing reset and charge each accepted stream once")
 {
     pace::http::router routes;

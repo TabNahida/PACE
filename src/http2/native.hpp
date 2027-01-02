@@ -1807,7 +1807,7 @@ public:
             }
             bytes.remove_prefix(frame_header_size + head->length);
         }
-        if (rows.size() < 2)
+        if (rows.empty())
         {
             return false;
         }
@@ -1848,8 +1848,9 @@ public:
         const auto part = [&](const auto& row) { return short_body{row.id, row.body, peer_initial_window}; };
         auto credit = send_window;
         auto sent = data_bytes;
-        if (!(pair ? frame_short<false>(rows, staging, part, credit, sent)
-                   : frame_short<true>(rows, staging, part, credit, sent)))
+        // One stream already has its entire HEADERS prefix in queued.
+        if (!(pair && rows.size() > 1 ? frame_short<false>(rows, staging, part, credit, sent)
+                                      : frame_short<true>(rows, staging, part, credit, sent)))
         {
             return false;
         }

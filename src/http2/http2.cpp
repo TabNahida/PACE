@@ -2729,10 +2729,11 @@ struct pump : private pace::detail::idle_cache
                     eof = true;
                     break;
                 }
-                // Avoid a second pass on small or partial input. Amortize
-                // preflight over the size of eight minimal indexed requests.
-                constexpr auto threshold = 8 * (wire::frame_header_size + 4);
-                if (hint && count->size() >= threshold && (*count)[3] == static_cast<char>(wire::headers)
+                // A repeated synchronous request can finish in this read,
+                // even on a connection with only one outstanding stream.
+                constexpr auto minimum = wire::frame_header_size + 4;
+                if (hint && count->size() >= minimum && (*count)[3] == static_cast<char>(wire::headers)
+                    && (count->size() >= 8 * minimum || (hint->direct && hint->direct->reads_request_sync))
                     && (Driver::read_size == 0 || count->size() < Driver::read_size) && offset == output.size()
                     && driver.write_allowed() && driver.drained())
                 {
