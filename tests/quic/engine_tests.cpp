@@ -2884,14 +2884,23 @@ TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each 
             REQUIRE(write_stream(state, prefix, pace::as_bytes(*body), true, &body) == prefix.size() + body->size());
             REQUIRE(packets.pending.size() == stream_buffer::ready_limit);
             REQUIRE(packets.pending.front()->shared_payload);
-            const auto full = c.pending_packet_size(kind::application, packets.pending.front());
+            const auto original_id = c.destination;
             const auto third = packets.pending[2];
-            test.controller().window = full + c.send_mtu(0);
             bool wide = false;
             bool feedback = true;
             SUBCASE("an immutable slice starts with a temporary application prefix")
             {
                 feedback = false;
+            }
+            SUBCASE("the longest destination ID still fits a queued full STREAM after rotation")
+            {
+                feedback = false;
+                c.destination.assign(20, std::byte{0x43});
+            }
+            SUBCASE("an unbatched port writes the same full STREAM without deferring its header")
+            {
+                feedback = false;
+                port.batched = false;
             }
             SUBCASE("a compact ACK follows the immutable frame in its first packet")
             {
@@ -2900,6 +2909,8 @@ TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each 
             {
                 wide = true;
             }
+            const auto full = c.pending_packet_size(kind::application, packets.pending.front());
+            test.controller().window = full + c.send_mtu(0);
             const auto now = c.now();
             if (feedback)
             {
@@ -2931,11 +2942,17 @@ TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each 
                 CHECK_FALSE(port.packets.front().quic->ack_path.has_value());
             }
             CHECK(port.packets.back().payload().size() == full);
+            CHECK(static_cast<bool>(port.packets.back().number_offset) == port.batched);
             CHECK(c.flight == port.packets.front().payload().size() + full);
             CHECK(c.flight <= test.controller().window);
-            port.protect_front();
-            auto receiver =
-                wire::protection::initial(c.version, c.destination, false, pace::crypto::direction::decrypt);
+            for (std::size_t i = 0; i < port.packets.size(); ++i)
+            {
+                if (port.packets[i].number_offset)
+                {
+                    port.protect_front(i);
+                }
+            }
+            auto receiver = wire::protection::initial(c.version, original_id, false, pace::crypto::direction::decrypt);
             const auto decoded = receiver.open(port.packets.front().payload(), 1 + c.destination.size(), 0);
             REQUIRE(decoded);
             wire::reader frames{decoded->payload};
@@ -2958,6 +2975,19 @@ TEST_CASE("a native QUIC STREAM run respects the first ACK opportunity and each 
                 CHECK(ack.ranges.front().last == 7);
             }
             CHECK(frames.rest.empty());
+            const auto& last = port.packets.back();
+            REQUIRE(last.quic);
+            CHECK(last.payload().size() <= c.send_mtu(0));
+            const auto next = receiver.open(last.payload(), 1 + c.destination.size(), last.quic->number);
+            REQUIRE(next);
+            wire::reader rest{next->payload};
+            const auto second = std::get<wire::stream_frame>(wire::read_frame(rest, kind::application));
+            CHECK(second.stream_id == state.data->id);
+            CHECK(second.offset == first.data.size());
+            CHECK(second.offset + second.data.size() == third->offset);
+            CHECK_FALSE(second.fin);
+            CHECK(std::ranges::equal(second.data, packets.sent.at(last.quic->number).content->payload_tail()));
+            CHECK(rest.rest.empty());
             co_return;
         }
     );

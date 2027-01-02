@@ -141,11 +141,8 @@ struct packet_options
     std::optional<ack_delay_slot> ack_delay;
 };
 
-// The ready queue owns an entire immutable STREAM frame. The regular
-// packet builder still guards keys, credit, pacing and admission.
-struct scheduled_stream
+struct scheduled_application
 {
-    bool same_batch{};
     static constexpr auto level = kind::application;
     static constexpr const path_view* probe = nullptr;
     static constexpr bytes probe_cid{};
@@ -154,9 +151,17 @@ struct scheduled_stream
     static constexpr std::optional<ack_delay_slot> ack_delay{};
 };
 
+// A whole immutable STREAM on a batched primary port. The packet builder
+// still guards keys, credit, pacing and admission for every packet.
+struct scheduled_stream : scheduled_application
+{
+    const port_ref& output;
+    bool same_batch;
+};
+
 // Same primary path as a full STREAM packet, while retaining the
 // regular packet builder's ACK and flow-control checks for short frames.
-struct scheduled_bundle : scheduled_stream
+struct scheduled_bundle : scheduled_application
 {
     std::size_t count{}, size{}, frame_budget{};
 };
@@ -227,10 +232,11 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
             return false;
         }
         const auto& frame = *packets.pending.front();
-        if (frame.shared_payload && !frame.unreliable && !zero_abandoned && !candidate && !closing
-            && send_retry_at == never && !can_attach_ack())
+        const auto& output = primary_port();
+        if (output->batched && !output->transformed && frame.shared_payload && !frame.unreliable && !zero_abandoned
+            && !candidate && !closing && send_retry_at == never && !can_attach_ack())
         {
-            const scheduled_stream stream{.same_batch = consecutive++ % clock_group != 0};
+            const scheduled_stream stream{{}, output, consecutive++ % clock_group != 0};
             if (!assemble_packet<false>(stream, {}, standalone, &turn, budget))
             {
                 return false;
@@ -334,7 +340,14 @@ bool connection_state::assemble_packet(
         probe = &*responding;
         probe_cid = peer_ids.at(candidate->cid).id;
     }
-    const auto& socket = probe ? probe->socket : primary_port();
+    const auto& socket = [&]() -> const port_ref&
+    {
+        if constexpr (scheduled)
+        {
+            return options.output;
+        }
+        return probe ? probe->socket : primary_port();
+    }();
     auto& r = recovery_for(path_id);
     const auto destination_id = probe ? probe_cid : bytes(destination);
     const auto packet_size = [&](std::size_t body)
@@ -509,8 +522,12 @@ bool connection_state::assemble_packet(
     route_pin target;
     std::span<std::byte> region;
     std::uint8_t number_offset{};
-    if (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe && !closing
-        && size <= ethernet_payload)
+    // send_stream_run only hands off full application STREAMs on a
+    // batched, untransformed primary port. The reserved header covers
+    // every destination ID, including after rotation.
+    if (scheduled
+        || (!tracing && turn && level == kind::application && socket->batched && !socket->transformed && !probe
+            && !closing && size <= ethernet_payload))
     {
         // Pin the slab and the current header context before sealing. Contiguous
         // packets on this route only need a single ownership transfer per slot.
@@ -581,8 +598,11 @@ bool connection_state::assemble_packet(
             {
                 out = std::ranges::copy(payload, out).out;
             }
-            out = std::ranges::copy(piggybacked_ack, out).out;
-            std::fill(out, body.end(), std::byte{});
+            if constexpr (!scheduled)
+            {
+                out = std::ranges::copy(piggybacked_ack, out).out;
+                std::fill(out, body.end(), std::byte{});
+            }
             tx->seal_short_payload(sealed, destination_id, flags, pn, body);
         }
         else
