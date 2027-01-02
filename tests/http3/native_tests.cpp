@@ -2372,6 +2372,78 @@ TEST_CASE("QPACK field visitors borrow literal bytes and reuse Huffman scratch w
     CHECK(result.count == 3);
 }
 
+TEST_CASE("HTTP/3 QPACK checks consecutive full references at field boundaries")
+{
+    detail::engine_state state(true, {}, false, 8);
+    const auto insert = [&](std::string_view bytes)
+    {
+        REQUIRE(state.compression.read_encoder(bytes));
+        REQUIRE(bytes.empty());
+    };
+    // A 128-byte table with :authority "a" and accept-encoding "br".
+    insert(hex("3f 61"));
+    insert(hex("c0 01 61"));
+    insert(hex("df 02 6272"));
+    const qpack::prefix prefix{2, 2};
+    const auto read = [&](std::string_view bytes)
+    {
+        decoded_request head;
+        state.read_request(bytes, prefix, head);
+        return head;
+    };
+    // One run follows :path "/x", another follows a name reference with the new value "ok".
+    const auto fields = hex("51 02 2f78 d7 81 d1 80 df 40 02 6f6b 80");
+    auto head = read(fields);
+    REQUIRE_FALSE(head.invalid);
+    CHECK(head.count == 8);
+    REQUIRE(head.fields.size() == 4);
+    CHECK(head.pseudo[pseudo_index(":authority")] == "a");
+    CHECK(head.unchecked().empty());
+    CHECK(head.fields[0].value == "br");
+    CHECK(head.fields[2].value == "ok");
+    const auto reference = state.compression.decode(fields, prefix, 2048, 8);
+    std::size_t size = 0;
+    for (const auto& entry : reference)
+    {
+        size += 32 + entry.name.size() + entry.value.size();
+    }
+    REQUIRE(head.bytes == size);
+    state.bounds.max_header_bytes = size;
+    state.bounds.max_header_fields = 8;
+    CHECK_FALSE(read(fields).invalid);
+    --state.bounds.max_header_fields;
+    CHECK_THROWS_AS(read(fields), const qpack::error&);
+    ++state.bounds.max_header_fields;
+    --state.bounds.max_header_bytes;
+    CHECK_THROWS_AS(read(fields), const qpack::error&);
+    ++state.bounds.max_header_bytes;
+    CHECK(read(hex("81 d7 c1 d1 80 d1")).invalid);
+    CHECK(read(hex("d1 d7 d1 81 80")).invalid);
+    CHECK_THROWS_AS(read(hex("d1 d7 81 81")), const qpack::error&);
+    const auto reject = [&](qpack::error_code expected)
+    {
+        try
+        {
+            (void)read(hex("d1 d7 81 80 82"));
+            FAIL("invalid dynamic reference accepted");
+        }
+        catch (const qpack::error& failure)
+        {
+            CHECK(failure.code == expected);
+        }
+    };
+    // The fifth field costs a slot before its dynamic index is checked.
+    state.bounds.max_header_fields = 4;
+    reject(qpack::error_code::field_limit);
+    state.bounds.max_header_fields = 8;
+    reject(qpack::error_code::decompression);
+    // Shrinking the table invalidates the references but not the delivered values.
+    insert(hex("20"));
+    CHECK_THROWS_AS(read(fields), const qpack::error&);
+    CHECK(head.pseudo[pseudo_index(":authority")] == "a");
+    CHECK(head.fields[0].value == "br");
+}
+
 TEST_CASE("HTTP/3 saturates the ordinary field prefix without hiding subsequent fields")
 {
     pace::http3::limits bounds;

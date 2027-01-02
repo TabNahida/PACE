@@ -2,6 +2,7 @@
 
 #include "http/field_compression.hpp"
 #include "http/multiplex_fields.hpp"
+#include "http3/native.hpp"
 
 #include <algorithm>
 #include <array>
@@ -700,14 +701,44 @@ void qpack::decode(
     field_sink& sink
 )
 {
+    decode_into(input, reference, bytes, field_count, sink);
+}
+
+void qpack::decode(
+    std::string_view input,
+    prefix reference,
+    std::size_t bytes,
+    std::size_t field_count,
+    wire::detail::request_sink& sink
+)
+{
+    // The decoder already charges every field, including the 32-byte
+    // overhead. Publish the totals once all references have been checked.
+    const auto [remaining_bytes, remaining_fields] = decode_into(input, reference, bytes, field_count, sink);
+    sink.head.count += field_count - remaining_fields;
+    sink.head.bytes += bytes - remaining_bytes;
+}
+
+template <class Sink>
+std::pair<std::size_t, std::size_t> qpack::decode_into(
+    std::string_view input,
+    prefix reference,
+    std::size_t bytes,
+    std::size_t field_count,
+    Sink& sink
+)
+{
     constexpr auto code = error_code::decompression;
     if (reference.required > decoder_.count)
     {
         throw error(code);
     }
     // Both views remain valid until the sink call returns.
-    std::array<char, 64> name_scratch{};
-    std::array<char, 128> value_scratch{};
+    // Indexed fields need no scratch. Huffman decoding publishes only the bytes it wrote.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    std::array<char, 64> name_scratch;
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init)
+    std::array<char, 128> value_scratch;
     std::string name_storage;
     std::string value_storage;
     std::uint64_t largest_reference = 0;
@@ -733,7 +764,7 @@ void qpack::decode(
         largest_reference = std::max(largest_reference, index + 1);
         return *entry;
     };
-    while (!input.empty())
+    const auto charge = [&]
     {
         if (bytes < 32 || !field_count)
         {
@@ -741,35 +772,50 @@ void qpack::decode(
         }
         --field_count;
         bytes -= 32;
-        const auto flags = static_cast<unsigned char>(input.front());
-        auto checked = indexed_kind::other;
-        // An indexed field fitting the six-bit prefix carries no literals.
-        // Check dynamic references against Base and the required insert count.
-        if ((flags & 0x80U) && (flags & 0x3fU) != 0x3fU)
+    };
+    const auto short_index = [](unsigned char value) { return (value & 0x80U) && (value & 0x3fU) != 0x3fU; };
+    while (!input.empty())
+    {
+        auto flags = static_cast<unsigned char>(input.front());
+        // Consume adjacent full references without re-entering the
+        // literal decoder. Keep the checks in the original field order.
+        if (short_index(flags))
         {
-            const auto offset = flags & 0x3fU;
-            field_view field;
-            if (flags & 0x40U)
+            do
             {
-                field = static_table[offset];
-                checked = indexed_static[offset];
-            }
-            else
-            {
-                auto& entry = dynamic_field(offset, true);
-                field = {entry.name, entry.value};
-                checked = entry.indexed_kind();
-            }
-            const auto size = field.name.size() + field.value.size();
-            if (size > bytes)
-            {
-                throw error(error_code::field_limit);
-            }
-            input.remove_prefix(1);
-            bytes -= size;
-            sink.indexed(checked, field.name, field.value);
+                charge();
+                auto checked = indexed_kind::other;
+                const auto offset = flags & 0x3fU;
+                field_view field;
+                if (flags & 0x40U)
+                {
+                    field = static_table[offset];
+                    checked = indexed_static[offset];
+                }
+                else
+                {
+                    auto& entry = dynamic_field(offset, true);
+                    field = {entry.name, entry.value};
+                    checked = entry.indexed_kind();
+                }
+                const auto size = field.name.size() + field.value.size();
+                if (size > bytes)
+                {
+                    throw error(error_code::field_limit);
+                }
+                input.remove_prefix(1);
+                bytes -= size;
+                sink.indexed(checked, field.name, field.value);
+                if (input.empty())
+                {
+                    break;
+                }
+                flags = static_cast<unsigned char>(input.front());
+            } while (short_index(flags));
             continue;
         }
+        charge();
+        auto checked = indexed_kind::other;
         bool ordinary = false;
         const bool indexed = (flags & 0x80) != 0;
         const bool name_reference = (flags & 0xc0) == 0x40;
@@ -856,6 +902,7 @@ void qpack::decode(
     {
         throw error(code);
     }
+    return {bytes, field_count};
 }
 
 std::optional<std::uint64_t> qpack::find(const http::header_field& field, std::uint64_t allowed) const

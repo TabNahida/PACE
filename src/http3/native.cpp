@@ -73,10 +73,13 @@ void decoded_request::append_regular(std::string_view name, std::string_view val
     fields.push_back({std::string(name), std::string(value), never_index});
 }
 
-void decoded_request::add_ordinary(std::string_view name, std::string_view value, bool never_index, bool checked_value)
+void decoded_request::append_ordinary(
+    std::string_view name,
+    std::string_view value,
+    bool never_index,
+    bool checked_value
+)
 {
-    ++count;
-    bytes += name.size() + value.size() + 32;
     // A verified complete index covers both strings. A name reference
     // requires a fresh value check before it can extend the prefix.
     if (checked == fields.size() && checked != std::numeric_limits<std::uint8_t>::max()
@@ -89,9 +92,14 @@ void decoded_request::add_ordinary(std::string_view name, std::string_view value
 
 void decoded_request::add(std::string_view name, std::string_view value, bool never_index)
 {
-    constexpr auto authority = pseudo_index(":authority");
     ++count;
     bytes += name.size() + value.size() + 32;
+    append(name, value, never_index);
+}
+
+void decoded_request::append(std::string_view name, std::string_view value, bool never_index)
+{
+    constexpr auto authority = pseudo_index(":authority");
     if (!name.starts_with(':'))
     {
         append_regular(name, value, never_index);

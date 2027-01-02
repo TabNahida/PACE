@@ -117,9 +117,13 @@ struct decoded_request
     }
 
     void add(std::string_view name, std::string_view value, bool never_index);
-    void add_ordinary(std::string_view name, std::string_view value, bool never_index, bool checked_value = false);
 
 private:
+    friend struct detail::request_sink;
+
+    // The QPACK decoder accounts for an entire field section together.
+    void append(std::string_view name, std::string_view value, bool never_index);
+    void append_ordinary(std::string_view name, std::string_view value, bool never_index, bool checked_value = false);
     void append_regular(std::string_view name, std::string_view value, bool never_index);
 };
 
@@ -345,8 +349,9 @@ struct wire_stream
 };
 
 // Collects a request's initial field section.
-struct request_sink final : qpack::field_sink
+struct request_sink
 {
+    using known_field = qpack::field_sink::known_field;
     decoded_request& head;
     bool never_indexed = false;
 
@@ -355,42 +360,42 @@ struct request_sink final : qpack::field_sink
     {
     }
 
-    void field(std::string_view name, std::string_view value, bool never_index) override
+    void field(std::string_view name, std::string_view value, bool never_index)
     {
         if constexpr (http::detail::cache_request_fields)
         {
             never_indexed |= never_index;
         }
-        head.add(name, value, never_index);
+        head.append(name, value, never_index);
     }
 
-    void ordinary(std::string_view name, std::string_view value, bool never_index) override
+    void ordinary(std::string_view name, std::string_view value, bool never_index)
     {
         if constexpr (http::detail::cache_request_fields)
         {
             never_indexed |= never_index;
         }
-        head.add_ordinary(name, value, never_index);
+        head.append_ordinary(name, value, never_index);
     }
 
-    void indexed(known_field key, std::string_view name, std::string_view value) override
+    void indexed(known_field key, std::string_view name, std::string_view value)
     {
-        if (key == known_field::other)
+        if (key >= known_field::ordinary)
         {
-            head.add(name, value, false);
-            return;
-        }
-        if (key == known_field::ordinary)
-        {
-            head.add_ordinary(name, value, false, true);
+            if (key == known_field::ordinary)
+            {
+                head.append_ordinary(name, value, false, true);
+            }
+            else
+            {
+                head.append(name, value, false);
+            }
             return;
         }
         // Duplicate and ordering checks are specific to this request.
         static constexpr std::array
             slots{pseudo_index(":method"), pseudo_index(":scheme"), pseudo_index(":path"), pseudo_index(":authority")};
         const auto slot = slots[static_cast<unsigned>(key)];
-        ++head.count;
-        head.bytes += 32 + name.size() + value.size();
         if (!head.fields.empty() || (head.seen & (1U << slot)))
         {
             head.invalid = true;

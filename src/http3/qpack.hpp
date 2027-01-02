@@ -7,10 +7,16 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace pace::http3
 {
+namespace wire::detail
+{
+struct request_sink;
+} // namespace wire::detail
+
 class qpack
 {
 public:
@@ -84,6 +90,13 @@ public:
 
     // A section is complete after its last reference is checked.
     void decode(std::string_view input, prefix reference, std::size_t bytes, std::size_t field_count, field_sink& sink);
+    void decode(
+        std::string_view input,
+        prefix reference,
+        std::size_t bytes,
+        std::size_t field_count,
+        wire::detail::request_sink& sink
+    );
     std::string encode(
         std::uint64_t stream,
         const http::header_map& fields,
@@ -104,6 +117,15 @@ public:
     std::size_t blocked_count() const noexcept;
 
 private:
+    template <class Sink>
+    std::pair<std::size_t, std::size_t> decode_into(
+        std::string_view input,
+        prefix reference,
+        std::size_t bytes,
+        std::size_t field_count,
+        Sink& sink
+    );
+
     struct entry
     {
         std::string name, value;
