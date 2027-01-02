@@ -501,9 +501,14 @@ bool connection_state::assemble_packet(
     {
         // Pin the slab and the current header context before sealing. Contiguous
         // packets on this route only need a single ownership transfer per slot.
-        const auto& block = socket->select_slab(size);
+        // A turn already pins the last slab. Reuse its remaining bytes on
+        // this writer, even if its queue was drained between two packets.
+        // The route below still checks the source, peer and header context.
+        const auto* prior = turn->route ? turn->route->slab.get() : nullptr;
+        const auto& block = prior && prior->writer == socket.get() && size <= prior->data.size() - prior->used
+                                ? turn->route->slab
+                                : socket->select_slab(size);
         // Only sustained full-sized runs need extra contiguous storage.
-        // Subsequent packets find this block at the back of the queue.
         target = scheduled && !block && s.pending.size() >= pacing_batch_packets / 4
                      ? route(socket->flight_block(size), tx->header_key())
                      : route(block, tx->header_key());

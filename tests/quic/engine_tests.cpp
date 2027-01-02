@@ -2293,6 +2293,54 @@ TEST_CASE("native QUIC shares transient blocks across deep STREAM runs only unti
     io.run();
 }
 
+TEST_CASE("a paced QUIC turn reuses only remaining bytes in its own writer's pinned block")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& port = *test.owner->port;
+    port.batched = port.writing = true;
+    c.delivered = test.controller().window = stream_window;
+    // A transient block is outside the worker cache. Only the turn still
+    // refers to it after a writer drained the previous datagrams.
+    const auto block = std::make_shared<send_slab>();
+    block->writer = &port;
+    block->used = 512;
+    local_port other;
+    bool reuse = true;
+    SUBCASE("the owner has room")
+    {
+    }
+    SUBCASE("another writer owns the block")
+    {
+        block->writer = &other;
+        reuse = false;
+    }
+    SUBCASE("the previous packet filled the block")
+    {
+        block->used = block->data.size();
+        reuse = false;
+    }
+    const auto used = block->used;
+    block->data[used - 1] = std::byte{0x42};
+    pacing_turn turn{.time = c.now()};
+    turn.route = route_pin::make(c.peer, nullptr, c.weak_from_this(), block);
+    auto frame = item::make();
+    frame->data.assign(1200, std::byte{1});
+    REQUIRE(c.send_packet<false>(kind::application, frame->data, frame, nullptr, {}, packet_probe::none, &turn));
+    REQUIRE(port.packets.size() == 1);
+    const auto& packet = port.packets.front();
+    REQUIRE(packet.route->header_key);
+    CHECK((packet.route->slab == block) == reuse);
+    CHECK(block->used == used + (reuse ? packet.payload().size() : 0));
+    CHECK(block->data[used - 1] == std::byte{0x42});
+    if (reuse)
+    {
+        CHECK(packet.payload().data() == block->data.data() + used);
+    }
+}
+
 TEST_CASE("a paced QUIC run pins exactly its slab and header context across partial submissions")
 {
     using namespace quic::detail;
