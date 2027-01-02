@@ -33,9 +33,15 @@ struct header_storage
         field.value = value;
     }
 
-    static void take(header_map& fields, std::vector<header_field>& buffer) noexcept
+    // An active parser may refill a descriptor array it already owns.
+    static std::vector<header_field>* descriptors(header_map& fields) noexcept
     {
-        fields.storage_.emplace<header_map::overflow>(std::move(buffer));
+        return std::get_if<header_map::overflow>(&fields.storage_);
+    }
+
+    static std::vector<header_field>& take(header_map& fields, std::vector<header_field>& buffer) noexcept
+    {
+        return fields.storage_.emplace<header_map::overflow>(std::move(buffer));
     }
 
     static void resize(header_map& fields, std::size_t size)

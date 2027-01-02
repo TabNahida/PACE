@@ -1513,19 +1513,30 @@ struct direct_routes
         message.version.clear();
         message.target.clear();
         message.body.clear();
-        // Keep one bounded, empty descriptor in this active batch.
-        // A longer next section replaces it with a freshly filled array.
-        if (message.headers.size() == 1)
+        // Empty descriptors stay with this request only while parsing a
+        // contiguous batch. Return larger sections to the worker as usual.
+        const auto* fields = http::detail::header_storage::descriptors(message.headers);
+        // 16 descriptors plus their strings fit within the worker's
+        // spare budget, without another walk to total capacities.
+        if (!fields || fields->capacity() <= 16)
         {
-            auto& field = message.headers.front();
-            if (!field.never_index && field.name.capacity() <= 128 && field.value.capacity() <= 512)
+            bool bounded = true;
+            for (auto& field : message.headers)
             {
+                if (field.never_index || field.name.capacity() > 128 || field.value.capacity() > 512)
+                {
+                    bounded = false;
+                    break;
+                }
                 field.name.clear();
                 field.value.clear();
+            }
+            if (bounded)
+            {
                 return true;
             }
         }
-        if (message.headers.size() > 1)
+        if (fields)
         {
             recycle_request_fields(message.headers, head_storage().fields);
         }
@@ -1735,6 +1746,11 @@ void parse_request_fields(
     if (text.size() == following)
     {
         remember(0, first);
+        if (!http::detail::cache_request_fields && headers.size() > 1)
+        {
+            http::detail::header_storage::recycle(headers, head_storage().fields);
+            headers.clear();
+        }
         if (!http::detail::cache_request_fields && !headers.empty())
         {
             assign_field(headers.front(), first);
@@ -1753,7 +1769,10 @@ void parse_request_fields(
         result = parse_framing(headers, version, true);
         return;
     }
-    auto fields = std::move(head_storage().fields);
+    // A failing parse must leave no partially filled fields in the
+    // worker spare. The request owns all slots before the first write.
+    auto* reused = http::detail::cache_request_fields ? nullptr : http::detail::header_storage::descriptors(headers);
+    auto& fields = reused ? *reused : http::detail::header_storage::take(headers, head_storage().fields);
     if (fields.empty())
     {
         const auto rest = text.substr(0, text.size() - following);
@@ -1781,7 +1800,6 @@ void parse_request_fields(
     text.remove_suffix(following);
     visit_fields(text, maximum, append);
     fields.resize(count);
-    http::detail::header_storage::take(headers, fields);
     section.finish(result, headers, version, site);
 }
 
@@ -5322,6 +5340,11 @@ struct server_session
             }
             catch (const parse_failure& error)
             {
+                // Never return a partially filled array to the worker spare.
+                if (!complete)
+                {
+                    incoming.message.headers.clear();
+                }
                 error_status = error.status;
                 note_error(error_status);
             }

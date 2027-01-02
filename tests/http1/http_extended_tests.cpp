@@ -7766,10 +7766,13 @@ TEST_CASE("HTTP/1 read-only pipeline handlers see only the current field slots a
                         "3\r\n\r\nxyz"
                         "GET /four HTTP/1.1\r\nX-Now: ok\r\nHost: fourth\r\n\r\n"
                         "GET /five HTTP/1.1\r\nHost: fifth\r\n\r\n"
+                        "POST /six HTTP/1.1\r\nHost: sixth\r\nContent-Length: 2\r\n\r\nxy"
+                        "POST /seven HTTP/1.1\r\nTransfer-Encoding: chunked\r\nHost: seventh\r\n\r\n1\r\nz\r\n0\r\n\r\n"
+                        "POST /eight HTTP/1.1\r\nHost: eighth\r\nX-Empty:\r\nContent-Length: 0\r\n\r\n"
                         "GET /empty HTTP/1.0\r\n\r\n"
                     );
                     require(wire.ends_with("/empty"), "pipeline response order");
-                    require(saved.size() == 6, "one call per pipeline head");
+                    require(saved.size() == 9, "one call per pipeline head");
                     require(saved[0].headers.size() == 1 && saved[0].header("Host") == "first", "first copy");
                     require(
                         saved[1].headers.size() == 1 && saved[1].header("Host") == "second.staging.example.test",
@@ -7785,7 +7788,19 @@ TEST_CASE("HTTP/1 read-only pipeline handlers see only the current field slots a
                         "no stale fields"
                     );
                     require(saved[4].headers.size() == 1 && saved[4].header("Host") == "fifth", "shrink to one");
-                    require(saved[5].headers.empty() && saved[5].version == "HTTP/1.0", "shrink to zero");
+                    require(!saved[5].chunked && saved[5].body == "xy", "fixed length upload");
+                    require(
+                        saved[6].chunked && saved[6].body == "z" && saved[6].headers.size() == 2
+                            && saved[6].headers[0].name == "Transfer-Encoding" && saved[6].header("Host") == "seventh",
+                        "same count, different order and framing"
+                    );
+                    require(
+                        !saved[7].chunked && saved[7].body.empty() && saved[7].headers.size() == 3
+                            && saved[7].headers[1].name == "X-Empty" && saved[7].headers[1].value.empty()
+                            && saved[7].header("Content-Length") == "0",
+                        "grown field section"
+                    );
+                    require(saved[8].headers.empty() && saved[8].version == "HTTP/1.0", "shrink to zero");
                     listener.close();
                 }
             );
