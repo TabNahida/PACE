@@ -135,6 +135,8 @@ struct framing
     // The request carries an Upgrade field. A response that does not switch protocols closes the connection, so
     // that an intermediary which tunnels after any Upgrade request has nothing left to forward on it.
     bool upgrade = false;
+    // Proof for the current head only. Never retained by the wire cache.
+    bool site_host = false;
     std::vector<std::string> connection_fields;
 
     [[nodiscard]] bool nominates(std::string_view name) const
@@ -1620,6 +1622,22 @@ void restore_fields(header_map& headers, const batch_fields& previous, const bat
     http::detail::header_storage::take(headers, fields);
 }
 
+// For a single site one strict parse can cover both Host and site
+// checks. A legal Host need not be a legal site. Defer all other site
+// decisions until after the whole head passes HTTP validation.
+bool check_host(std::string_view value, bool site)
+{
+    if (site && http_url::is_dns_site(value))
+    {
+        return true;
+    }
+    if (!http::multiplex_fields::valid_host_field(value))
+    {
+        throw parse_failure{400};
+    }
+    return false;
+}
+
 // Classify framing fields as their names are scanned. Defer errors until
 // the whole section has passed syntax and count checks. Other
 // fields, ambiguous framing and unsupported codings use the full parser.
@@ -1661,18 +1679,14 @@ struct request_framing_scan
         return take_field(text, remaining);
     }
 
-    void finish(framing& result, const header_map& fields, std::string_view version) const
+    void finish(framing& result, const header_map& fields, std::string_view version, bool site) const
     {
         if (fallback || version != "HTTP/1.1" || host.empty())
         {
             result = parse_framing(fields, version, true);
             return;
         }
-        if (!http::multiplex_fields::valid_host_field(host))
-        {
-            throw parse_failure{400};
-        }
-        result = framing{.chunked = chunked, .keep_alive = true};
+        result = framing{.chunked = chunked, .keep_alive = true, .site_host = check_host(host, site)};
         if (!length.empty())
         {
             parse_content_length(result, length, false);
@@ -1687,7 +1701,8 @@ void parse_request_fields(
     std::string_view text,
     std::size_t following,
     std::size_t maximum,
-    std::span<batch_fields::location> offsets
+    std::span<batch_fields::location> offsets,
+    bool site
 )
 {
     if (text.size() == following)
@@ -1732,11 +1747,7 @@ void parse_request_fields(
         // scanner has already checked syntax, whitespace and count limits.
         if (!section.host.empty() || iequals(first.name, "host"))
         {
-            if (!http::multiplex_fields::valid_host_field(first.value))
-            {
-                throw parse_failure{400};
-            }
-            result = framing{.keep_alive = version == "HTTP/1.1"};
+            result = framing{.keep_alive = version == "HTTP/1.1", .site_host = check_host(first.value, site)};
             return;
         }
         result = parse_framing(headers, version, true);
@@ -1771,7 +1782,7 @@ void parse_request_fields(
     visit_fields(text, maximum, append);
     fields.resize(count);
     http::detail::header_storage::take(headers, fields);
-    section.finish(result, headers, version);
+    section.finish(result, headers, version, site);
 }
 
 struct parsed_request
@@ -1796,7 +1807,8 @@ void parse_request_head(
     request_input& pending,
     const limits& bounds,
     batch_fields* previous,
-    unsigned retained
+    unsigned retained,
+    bool site
 )
 {
     const auto head = received.fields();
@@ -1952,7 +1964,8 @@ void parse_request_head(
             wire,
             wire.size() - fields.size(),
             bounds.max_header_fields,
-            offsets
+            offsets,
+            site
         );
         if (previous && !offsets.empty())
         {
@@ -4879,6 +4892,8 @@ struct session_settings
     cancellation_token cancellation{};
     std::shared_ptr<stall_ticker> ticker{};
     const http::detail::handler_base* reports = nullptr;
+    // Owned by the listener's dispatch table for its entire lifetime.
+    const handler* origin = nullptr;
     // The root owns a fixed stream capability. A live router advertises it
     // even when none of its current paths stream.
     const bool may_stream = [&]
@@ -4901,6 +4916,11 @@ struct session_settings
         if constexpr (std::is_same_v<Handler, handler>)
         {
             reports = http::detail::report_source(handle);
+            if constexpr (!http::detail::cache_request_fields)
+            {
+                const auto* root = http::detail::handler_access::get(handle);
+                origin = root ? root->http1_origin_site() : nullptr;
+            }
         }
     }
 };
@@ -5033,7 +5053,7 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                parse_request_head(received, incoming, input, bounds, previous, retained);
+                parse_request_head(received, incoming, input, bounds, previous, retained, settings.origin != nullptr);
                 if constexpr (std::is_same_v<Transport, tcp::stream>)
                 {
                     window.consumed(received, count == 0, incoming.frame.chunked || incoming.frame.length.value_or(0));
@@ -5079,7 +5099,12 @@ struct server_session
                 {
                     if (!rejected)
                     {
-                        if (const auto* root = http::detail::handler_access::get(settings.handle))
+                        if (settings.origin && incoming.frame.site_host && message.form == http::target_form::origin)
+                        {
+                            site = settings.origin;
+                            error_status = http::detail::route_authority_status(*site, message);
+                        }
+                        else if (const auto* root = http::detail::handler_access::get(settings.handle))
                         {
                             error_status = root->resolve_authority(message, site);
                         }

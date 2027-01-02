@@ -122,6 +122,13 @@ public:
         return authority_status(incoming);
     }
 
+    // A single-site dispatcher may expose the handler for an HTTP/1
+    // origin-form request whose authority passed site-name validation.
+    [[nodiscard]] virtual const handler* http1_origin_site() const noexcept
+    {
+        return nullptr;
+    }
+
     /// Whether stream_for can return a function.
     [[nodiscard]] bool streams() const noexcept
     {

@@ -321,6 +321,11 @@ public:
         return inner && alt_svc_ ? &decorated_ : inner;
     }
 
+    [[nodiscard]] const handler* http1_origin_site() const noexcept override
+    {
+        return table_->handlers.size() == 1 && !table_->reports && !alt_svc_ ? &table_->handlers.front() : nullptr;
+    }
+
     [[nodiscard]] unsigned authority_status(const request& incoming) const override
     {
         const handler* unused = nullptr;

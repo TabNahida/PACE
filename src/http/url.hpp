@@ -49,6 +49,33 @@ inline bool valid_hostname(std::string_view host) noexcept
     return true;
 }
 
+// URL ports must be nonzero. Leading zeros are allowed.
+inline std::uint16_t parse_port(std::string_view port) noexcept
+{
+    if (port.empty())
+    {
+        return 0;
+    }
+    unsigned number = 0;
+    const auto* last = port.data() + port.size();
+    const auto [end, ec] = std::from_chars(port.data(), port.data() + port.size(), number);
+    return ec == std::errc{} && end == last && number <= 65535 ? static_cast<std::uint16_t>(number) : 0;
+}
+
+// An alphabetic first character rules out numeric literals. A validated
+// DNS name and port also satisfy the HTTP/1 Host grammar. Other forms
+// still need the normal authority parsers, including IP validation.
+inline bool is_dns_site(std::string_view value) noexcept
+{
+    if (value.empty() || !multiplex_fields::alpha(value.front()))
+    {
+        return false;
+    }
+    const auto colon = value.find(':');
+    return valid_hostname(value.substr(0, colon))
+           && (colon == std::string_view::npos || parse_port(value.substr(colon + 1)) != 0);
+}
+
 struct host_port_view
 {
     std::string_view name;
@@ -119,13 +146,12 @@ inline host_port_view split_host_port(std::string_view authority, std::string* c
     }
     if (explicit_port)
     {
-        unsigned parsed = 0;
-        const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), parsed);
-        if (error != std::errc{} || end != port.data() + port.size() || parsed == 0 || parsed > 65535)
+        const auto parsed = parse_port(port);
+        if (!parsed)
         {
             throw std::invalid_argument("invalid URL port");
         }
-        result.port = static_cast<std::uint16_t>(parsed);
+        result.port = parsed;
     }
     if (ipv4)
     {
