@@ -1519,6 +1519,59 @@ TEST_CASE("HTTP/3 response starts before upload completes on a shared connection
     test.io.run();
 }
 
+TEST_CASE("HTTP/3 shared replies preserve the current media type while reusing file metadata")
+{
+    fixture test(certificates());
+    const auto data = std::make_shared<const std::string>(4096, 's');
+    pace::http::router routes;
+    routes.get(
+        "/file",
+        [&](const pace::http::request& req)
+        {
+            pace::http::response reply;
+            reply.shared_body = data;
+            reply.headers = {{"ETag", "\"version\""}, {"Vary", "Accept-Encoding"}};
+            reply.content_type = "application/octet-stream";
+            if (req.header("accept") == "text/css")
+            {
+                reply.content_type = "text/css";
+            }
+            else if (req.header("accept") == "image/svg+xml")
+            {
+                reply.headers.push_back({"Content-Type", "image/svg+xml"});
+            }
+            return reply;
+        }
+    );
+    auto exercise = [&]() -> pace::task<void>
+    {
+        auto transport =
+            co_await pace::quic::connect(test.io, test.client, test.listener->local_endpoint(), "localhost");
+        pace::http3::connection client(std::move(transport), "localhost");
+        for (const auto* type : {
+                 "application/octet-stream",
+                 "application/octet-stream",
+                 "text/css",
+                 "text/css",
+                 "image/svg+xml",
+                 "application/octet-stream",
+             })
+        {
+            pace::http::request request{.method = "GET", .target = "/file"};
+            request.headers.append("accept", type);
+            const auto reply = co_await client.request(std::move(request));
+            require(reply.status == 200 && reply.content_type == type, "stale shared response media type");
+            require(reply.body == *data && reply.header("content-length") == "4096", "shared response content");
+            require(reply.header("etag") == "\"version\"" && reply.header("date").size() == 29, "shared metadata");
+        }
+        co_await client.close_gracefully();
+        test.io.stop();
+    };
+    test.io.spawn(pace::http3::serve(*test.listener, routes));
+    test.io.spawn(exercise());
+    test.io.run();
+}
+
 TEST_CASE("HTTP/3 keeps immutable response storage until all DATA has been supplied")
 {
     fixture test(certificates());

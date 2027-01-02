@@ -1842,6 +1842,12 @@ struct session
                 &result.headers,
                 [&](fields& headers) { add_headers(headers, result.headers, bounds, false, true); }
             );
+            // The encoder owns any cached metadata. Return the media type
+            // allocation with the other reusable fields to the dispatcher.
+            if (head.content_type.capacity() > result.content_type.capacity())
+            {
+                result.content_type.swap(head.content_type);
+            }
             state.replied = true;
             return;
         }
