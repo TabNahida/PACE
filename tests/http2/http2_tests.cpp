@@ -3545,7 +3545,22 @@ TEST_CASE("HTTP/2 counts peer-induced and received resets in the same budget")
 TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connections on one worker")
 {
     auto configs = tls_configs(certificates());
-    pace::run(
+    bool split = false;
+    SUBCASE("ordinary gathered records on both connections")
+    {
+    }
+    SUBCASE("low-memory framing reuse while a peer retains views across smaller records")
+    {
+        split = true;
+    }
+    const auto run_lanes = [split](auto entry)
+    {
+        const auto profile = split ? pace::resource_profile::low_memory : pace::default_resource_profile();
+        pace::io_context io(pace::io_backend::automatic, profile);
+        io.spawn(entry(io));
+        io.run();
+    };
+    run_lanes(
         [&](pace::io_context& io) -> pace::task<void>
         {
             pace::tcp::listener listener(io, {"127.0.0.1", 0});
@@ -3559,17 +3574,20 @@ TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connecti
             };
             auto serve = [&](pace::tcp::stream socket) -> pace::task<void>
             {
-                const int small = 4096;
-                require(
-                    ::setsockopt(
-                        socket.native_handle(),
-                        SOL_SOCKET,
-                        SO_SNDBUF,
-                        reinterpret_cast<const char*>(&small),
-                        sizeof(small)
-                    ) == 0,
-                    "small TLS server send buffer"
-                );
+                if (!split)
+                {
+                    const int small = 4096;
+                    require(
+                        ::setsockopt(
+                            socket.native_handle(),
+                            SOL_SOCKET,
+                            SO_SNDBUF,
+                            reinterpret_cast<const char*>(&small),
+                            sizeof(small)
+                        ) == 0,
+                        "small TLS server send buffer"
+                    );
+                }
                 pace::tls::stream stream(std::move(socket), configs.server_config);
                 co_await stream.handshake();
                 co_await pace::http2::serve_connection(
@@ -3589,7 +3607,14 @@ TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connecti
             };
             auto client = [&](char lane) -> pace::task<void>
             {
-                pace::tls::stream stream(io, configs.client_config);
+                auto config = configs.client_config;
+                if (split && lane == 'a')
+                {
+                    // This lane can suspend mid-batch while the other
+                    // connection collects and seals a fresh wide batch.
+                    config.record_size_limit = 1024;
+                }
+                pace::tls::stream stream(io, std::move(config));
                 co_await stream.connect(listener.local_endpoint(), "localhost");
                 constexpr std::size_t count = 24;
                 std::vector<pace::http::request> requests(count);
@@ -3628,6 +3653,7 @@ TEST_CASE("HTTP/2 keeps gathered TLS data separate across backpressured connecti
                     co_await std::move(b);
                 }
             );
+            io.stop();
         }
     );
 }

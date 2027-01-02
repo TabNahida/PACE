@@ -313,6 +313,12 @@ public:
         if constexpr (server && gathered)
         {
             output.fit_data_to_write = true;
+            // A readiness writer often completes inline. On low-memory
+            // reactors return this storage to the worker even in that case.
+            // Completion backends already share the suspended writer's buffer.
+            const auto& io = stream.context();
+            trim_framing_ = pace::detail::limits_for(io.profile()).trim_http2_buffers
+                            && (io.backend() == io_backend::epoll || io.backend() == io_backend::kqueue);
         }
     }
 
@@ -417,10 +423,10 @@ public:
                     // The parked TLS worker has sealed this prefix. Own any tail
                     // that did not fit the scatter list or the write budget.
                     const bool borrowed = output.finish_borrow(prefix.size);
-                    // Only a borrowed batch forced the parked TLS worker to
-                    // seal before yielding. Keep all other plaintext intact.
-                    if (borrowed && writer_.active && prefix.size == output.size() && prefix.size <= output.inline_limit
-                        && output.bytes.capacity() > wire::default_frame_size / 4)
+                    // The TLS task has consumed a fully sealed borrowed batch.
+                    // Keep the plaintext intact in all other cases.
+                    if (borrowed && (writer_.active || trim_framing_) && prefix.size == output.size()
+                        && prefix.size <= output.inline_limit && output.bytes.capacity() > wire::default_frame_size / 4)
                     {
                         spare_framing.recycle(output);
                     }
@@ -443,6 +449,7 @@ private:
     static constexpr std::size_t read_limit = std::size_t{16} * 1024;
     static constexpr bool borrows_input = requires(Transport& stream) { stream.read_view(read_limit); };
     std::array<char, borrows_input ? 0 : read_limit> input_{};
+    bool trim_framing_ = false;
     std::optional<std::span<const char>> plain_;
     std::exception_ptr failure_;
 
