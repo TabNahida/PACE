@@ -3,6 +3,7 @@
 #include "quic/core/send_allocator.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <utility>
 
@@ -21,6 +22,7 @@ class stream_reference
     {
         stream_buffer* stream;
         std::size_t references;
+        std::uint64_t id;
     };
 
     record* slot_ = nullptr;
@@ -68,6 +70,13 @@ public:
     stream_buffer* get() const noexcept
     {
         return slot_ ? slot_->stream : nullptr;
+    }
+
+    // The immutable wire ID outlives its stream buffer, just like this record.
+    // Only a bound STREAM frame needs it, including one kept by a probe.
+    std::uint64_t id() const noexcept
+    {
+        return slot_ ? slot_->id : 0;
     }
 
     bool expired() const noexcept

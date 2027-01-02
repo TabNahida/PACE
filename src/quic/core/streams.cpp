@@ -859,8 +859,8 @@ bool finish_stream_tail(
     }
     const auto& slot = run ? run->first : pending.back();
     auto& last = *slot;
-    if (!last.shared_payload || last.shared_stream_id != stream.id || !last.scheduled || last.done || last.transmitted()
-        || last.fin || last.order + 1 != connection.frames_queued || last.offset + last.bytes != stream.total
+    if (!last.shared_payload || !last.scheduled || last.done || last.transmitted() || last.fin
+        || last.order + 1 != connection.frames_queued || last.offset + last.bytes != stream.total
         || slot.use_count() != 1 || last.stream.get() != &stream)
     {
         return false;
@@ -898,7 +898,7 @@ bool complete_stream_packet(
     // Only extend the queue's own tail, never across a different writer.
     if (run ? run->count != 1
             : stream.ready_frames != stream_buffer::ready_limit || !pinned || !head.empty() || pending.empty()
-                  || pending.back().use_count() != 1 || pending.back()->shared_stream_id != stream.id)
+                  || pending.back().use_count() != 1 || pending.back()->stream.get() != &stream)
     {
         return false;
     }
@@ -1103,7 +1103,6 @@ item stream_backlog::take()
     frame->order = next->order;
     frame->scheduled = true;
     frame->shared_header_size = next->shared_header_size;
-    frame->shared_stream_id = next->shared_stream_id;
     frame->shared_payload = next->shared_payload;
     next->shared_payload.advance(next->bytes);
     next->offset += next->bytes;
@@ -1121,7 +1120,7 @@ void stream_backlog::consume_prefix(std::size_t length)
     auto& [next, count] = runs[0];
     const auto stride = next->bytes;
     const auto full = count - 1;
-    const auto id = next->shared_stream_id;
+    const auto id = next->stream.id();
     if (full)
     {
         // Every shifted start lies between two original starts with the
@@ -1133,7 +1132,6 @@ void stream_backlog::consume_prefix(std::size_t length)
         body->order = next->order;
         body->scheduled = true;
         body->shared_header_size = next->shared_header_size;
-        body->shared_stream_id = id;
         body->shared_payload = next->shared_payload.at(next->shared_payload.get() + length);
         runs.head = (runs.head + runs.local.size() - 1) % runs.local.size();
         runs.local[runs.head] = {std::move(body), full};
@@ -1155,7 +1153,7 @@ item stream_backlog::take_aligned(std::size_t room)
     {
         return take();
     }
-    const auto id = first.shared_stream_id;
+    const auto id = first.stream.id();
     const auto capacity = room - wire::stream_frame::header_size(id, first.offset, room);
     if (first.bytes > capacity)
     {
@@ -1169,7 +1167,6 @@ item stream_backlog::take_aligned(std::size_t room)
         prefix->offset = first.offset;
         prefix->order = first.order;
         prefix->scheduled = true;
-        prefix->shared_stream_id = id;
         prefix->shared_header_size = wire::stream_frame::header_size(id, first.offset, capacity);
         prefix->shared_payload = first.shared_payload;
         consume_prefix(capacity);
@@ -1289,7 +1286,6 @@ void connection_state::send_stream(
             frame->data = take_stream_buffer(capacity);
             wire::append(frame->data, data);
         }
-        frame->shared_stream_id = s.id;
         frame->shared_header_size = wire::stream_frame::header_size(s.id, s.total, frame->bytes);
         frame->shared_payload = backing.at(tail.data());
     }

@@ -484,7 +484,7 @@ struct stream_buffer : stream_end_flags
         if (!sender_.slot_)
         {
             using record = stream_reference::record;
-            sender_.slot_ = std::construct_at(send_allocator<record>{}.allocate(1), record{this, 1});
+            sender_.slot_ = std::construct_at(send_allocator<record>{}.allocate(1), record{this, 1, id});
         }
         return sender_;
     }
@@ -520,7 +520,6 @@ struct transmission
     // With an immutable STREAM tail, data stores a copy of the caller's temporary prefix.
     // The header covers both spans and is encoded at packetization.
     // Recovery can still build the exact frame after its stream expires.
-    std::uint64_t shared_stream_id{};
     body_slice shared_payload{};
 
     bool transmitted() const noexcept
@@ -561,7 +560,7 @@ struct transmission
             wire::append(output, data);
             return;
         }
-        wire::stream_frame::write_header(output, shared_stream_id, offset, bytes, fin);
+        wire::stream_frame::write_header(output, stream.id(), offset, bytes, fin);
         append_stream_data(output);
     }
 

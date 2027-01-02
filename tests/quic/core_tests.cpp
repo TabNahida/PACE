@@ -4544,6 +4544,42 @@ TEST_CASE("QUIC releases acknowledged file slices while another copy is still in
     CHECK(out->data->acknowledged == prefix.size() + bytes * 2);
 }
 
+TEST_CASE("retained QUIC STREAM slices preserve their wire ID after the stream buffer is retired")
+{
+    pair test;
+    REQUIRE(test.handshake());
+    auto& c = *test.client;
+    auto& packets = c.space(kind::application);
+    auto stream = std::make_shared<core::stream_buffer>();
+    constexpr auto id = (std::uint64_t{1} << 34) + 4;
+    stream->id = id;
+    const auto body = std::make_shared<const std::string>(1024, 'u');
+    const auto data = pace::as_bytes(*body);
+    const auto first = packets.pending.size();
+    constexpr auto ready = core::stream_buffer::ready_limit;
+    for (unsigned i = 0; i <= ready; ++i)
+    {
+        c.send_stream(stream, {}, i == ready, kind::application, data, c.pin_body(body));
+    }
+    REQUIRE(packets.pending.size() == first + ready);
+    REQUIRE(stream->backlog);
+    const auto head = packets.pending[first];
+    const auto tail = stream->backlog->front();
+    REQUIRE(head->shared_payload);
+    REQUIRE(tail->shared_payload);
+    const std::weak_ptr<core::stream_buffer> owner = stream;
+    stream.reset();
+    REQUIRE(owner.expired());
+    CHECK(head->abandoned());
+    CHECK(tail->abandoned());
+    buffer observed;
+    head->append_to(observed);
+    CHECK(observed == wire::encode(wire::stream_frame{id, 0, data, false}));
+    observed.clear();
+    tail->append_to(observed);
+    CHECK(observed == wire::encode(wire::stream_frame{id, ready * data.size(), data, true}));
+}
+
 TEST_CASE("QUIC includes the retained slice in probes and splits it after MTU reduction")
 {
     pair test;

@@ -536,7 +536,7 @@ bool connection_state::assemble_packet(
             {
                 const auto header =
                     body.subspan(static_cast<std::size_t>(out - body.begin()), frame.shared_header_size);
-                wire::stream_frame::write_header(header, frame.shared_stream_id, frame.offset, frame.bytes, frame.fin);
+                wire::stream_frame::write_header(header, frame.stream.id(), frame.offset, frame.bytes, frame.fin);
                 out += frame.shared_header_size;
                 if (!frame.data.empty())
                 {
