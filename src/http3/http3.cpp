@@ -157,7 +157,7 @@ struct stream_state
     std::uint64_t received = 0;
     std::size_t buffered = 0;
     std::chrono::steady_clock::time_point opened{};
-    bool head_request = false, connect_request = false;
+    bool head_request = false, connect_request = false, site_host = false;
     bool incoming_complete = false, final_status = false, supplied = false;
     bool tunnel = false, datagram_semantics = false;
     bool replied = false, no_body = false, reset_pending = false;
@@ -911,6 +911,7 @@ struct session
         }
         state.head_request = method == "HEAD";
         state.connect_request = method == "CONNECT";
+        state.site_host = head.site_host && !state.connect_request && regular.host.empty();
         auto& request = state.server().request;
         request.method = std::move(method);
         request.target = regular_connect ? std::string(authority) : std::move(path);
@@ -2721,6 +2722,8 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
     // the current method and path before selecting a synchronous callback.
     http::detail::handler_base::route_key key;
     http::detail::handler_base::route_hint hint{.exact = &key};
+    const auto* root = http::detail::handler_access::get(dispatch.handle);
+    const auto* origin = allow_inline_reply && root ? root->origin_site() : nullptr;
     bool dispatched = false;
     // Count slots once so immediately completed handlers cannot monopolize the reactor.
     const auto slots =
@@ -2756,9 +2759,10 @@ bool start_ready_handlers(session& state, http::http_dispatch& dispatch, bool al
             state.respond(id, found->second, rejected);
             continue;
         }
-        const auto* routed = dispatch.reports
-                                 ? found->second.delivery.begin(*dispatch.reports, request, found->second.received)
-                                 : nullptr;
+        auto& item = found->second;
+        const auto* routed = dispatch.reports ? item.delivery.begin(*dispatch.reports, request, item.received)
+                             : item.site_host && !item.flow && !request.route_snapshot ? origin
+                                                                                       : nullptr;
         dispatch.start(
             id,
             std::move(request),

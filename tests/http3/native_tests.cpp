@@ -2565,8 +2565,10 @@ TEST_CASE("HTTP/3 rechecks replacements for indexed QPACK authority values")
     CHECK_FALSE(indexed.invalid);
     CHECK(indexed.count == 4);
     CHECK(indexed.pseudo[authority] == "a:80");
+    CHECK(indexed.site_host);
     CHECK_FALSE(indexed.never_index_host);
     CHECK(read(hex("10"), {1, 0}).pseudo[authority] == "a:80");
+    CHECK(read(hex("10"), {1, 0}).site_host);
     CHECK(read(hex("80 80"), {1, 1}).invalid);
     CHECK(read(hex("df 80"), {1, 1}).invalid);
     CHECK(read(hex("40 02") + "a/", {1, 1}).invalid);
@@ -2575,6 +2577,8 @@ TEST_CASE("HTTP/3 rechecks replacements for indexed QPACK authority values")
     CHECK_FALSE(changed.invalid);
     CHECK(changed.never_index_host);
     CHECK(changed.pseudo[authority] == "b");
+    CHECK_FALSE(changed.site_host);
+    CHECK_FALSE(read(hex("00 03") + "a:0", {1, 0}).site_host);
 
     // A malformed value must still enter the compression table. Its
     // replacement, even if the original was evicted, has its own grammar.
@@ -2587,6 +2591,7 @@ TEST_CASE("HTTP/3 rechecks replacements for indexed QPACK authority values")
     CHECK_FALSE(read(hex("40 01") + "c", {3, 3}).invalid);
     insert(table, hex("80 05") + "[::1]");
     CHECK_FALSE(read(hex("80"), {4, 4}).invalid);
+    CHECK_FALSE(read(hex("80"), {4, 4}).site_host);
     insert(table, hex("80 01") + "z");
     CHECK(read(hex("80"), {5, 5}).pseudo[authority] == "z");
     CHECK(indexed.pseudo[authority] == "a:80");
@@ -2597,6 +2602,32 @@ TEST_CASE("HTTP/3 rechecks replacements for indexed QPACK authority values")
     CHECK(read(hex("1f 30"), {68, 4}).pseudo[authority] == "z");
     CHECK(read(hex("4f 30 02") + "a/", {5, 68}).invalid);
     CHECK(read(hex("0f 38 01") + "b", {68, 4}).never_index_host);
+    CHECK(read(hex("bf 00"), {5, 68}).site_host);
+    CHECK_FALSE(read(hex("0f 38 01") + "b", {68, 4}).site_host);
+}
+
+TEST_CASE("only complete QPACK entries with a validated site may skip repeated authority parsing")
+{
+    const auto check = [](std::string_view value, bool eligible)
+    {
+        CAPTURE(value);
+        detail::engine_state state(true, {}, false, 8);
+        insert(state.compression, hex("3f 61 c0") + static_cast<char>(value.size()) + std::string(value));
+        for (int i = 0; i < 2; ++i)
+        {
+            decoded_request head;
+            state.read_request(hex("d1 d7 80 c1"), {1, 1}, head);
+            CHECK_FALSE(head.invalid);
+            CHECK(head.site_host == eligible);
+            CHECK(head.pseudo[pseudo_index(":authority")] == value);
+        }
+    };
+    check("127.0.0.1:8443", true);
+    check("A.Example.Test.:443", true);
+    check("name:0", false);
+    check("name:65536", false);
+    check("a_b", false);
+    check("[::1]:443", false);
 }
 
 TEST_CASE("HTTP/3 classifies complete pseudo-field names before expanding regular fields")

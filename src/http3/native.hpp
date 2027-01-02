@@ -102,7 +102,9 @@ struct decoded_request
     std::array<std::string, pseudo_names.size() - 1> pseudo;
     http::header_map fields;
     std::size_t bytes = 0, count = 0;
-    unsigned seen = 0;
+    static_assert(pseudo_names.size() <= 16);
+    std::uint16_t seen = 0;
+    bool site_host = false;
     bool invalid = false, never_index_host = false;
     // Set on delivery, even when the field section came from a cache.
     bool ends_stream = false;
@@ -403,8 +405,9 @@ struct request_sink
         }
         head.seen |= 1U << slot;
         head.pseudo[slot] = value;
-        if (key == known_field::authority)
+        if (key == known_field::site_authority)
         {
+            head.site_host = true;
             head.never_index_host = false;
         }
     }

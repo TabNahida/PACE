@@ -2,6 +2,7 @@
 
 #include "http/field_compression.hpp"
 #include "http/multiplex_fields.hpp"
+#include "http/url.hpp"
 #include "http3/native.hpp"
 
 #include <algorithm>
@@ -663,11 +664,11 @@ qpack::field_sink::known_field qpack::entry::indexed_kind()
         {
             checked = field_sink::known_field::ordinary;
         }
-        else if (
-            name == ":authority" && !value.starts_with('[') && http::multiplex_fields::valid_authority_field(value)
-        )
+        else if (name == ":authority" && http::http_url::is_origin_site(value))
         {
-            checked = field_sink::known_field::authority;
+            // A complete indexed name and value pass both the field and
+            // single-site checks. Name references must validate their own value.
+            checked = field_sink::known_field::site_authority;
         }
         else
         {

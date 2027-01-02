@@ -72,7 +72,7 @@ public:
             method,
             scheme,
             path,
-            authority,
+            site_authority,
             ordinary,
             other,
         };
