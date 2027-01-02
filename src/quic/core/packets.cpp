@@ -216,7 +216,7 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
         // A full STREAM may leave too little room even with a one-byte
         // ACK Delay. Keep the feedback pending for a shorter packet or
         // its deadline. Recheck the current ranges and MTU on every send.
-        const auto minimum = packets.minimum_ack_size();
+        const auto minimum = packets.minimum_ack_size(0, multipath());
         const auto length = layout(kind::application, destination.size(), 0, 0, budget, false).size();
         return length + minimum <= send_mtu(0);
     };
@@ -403,6 +403,8 @@ bool connection_state::assemble_packet(
         }
     }
     const bool paced = scheduled || (level == kind::application && (content || purpose == packet_probe::mtu));
+    // Store the coverage of the encoded ACK, not later arrivals while submitting it.
+    const auto ack_through = piggybacked_ack.empty() ? 0 : s.expected();
     const auto& binding = controller_for(path_id);
     const auto burst = socket->batched && turn
                            ? pacing_batch(binding.rate(binding.controller), r.delivered, send_mtu(path_id))
@@ -865,13 +867,10 @@ bool connection_state::assemble_packet(
                     .delivery_sent = r.last_delivery_sent,
                     .send_order = order,
                     .route_id = route_id,
+                    .ack_through = includes_ack ? ack_through : 0,
                 };
             }
         );
-        if (includes_ack)
-        {
-            inserted.ack_through = s.expected();
-        }
         r.flight += size;
         s.last_sent = now;
         if (!on_candidate)

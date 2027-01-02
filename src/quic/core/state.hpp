@@ -764,6 +764,9 @@ struct packet_space
     // acknowledged that the peer is known to have (RFC 9000, Section 13.2.4); when an ACK frame of this space last
     // left.
     std::uint64_t eliciting_through{}, ack_confirmed_through{};
+    // One past the largest number known when we filled a hole. An ACK
+    // through that same number might have been sent before the fill.
+    std::uint64_t reordered_through{};
     stamp ack_sent{};
 
     // A pending ACK can ride on outgoing data. Repeat an unconfirmed ACK at
@@ -804,22 +807,33 @@ struct packet_space
         stamp now,
         std::optional<std::uint32_t> path_id = {},
         std::size_t limit = std::numeric_limits<std::size_t>::max(),
-        std::size_t* delay_field = nullptr
+        std::size_t* delay_field = nullptr,
+        bool latest_only = false
     ) const;
+
+    // Keep the full receive history for duplicate detection and reordering.
+    // A confirmed ACK within the newest range covered all older ranges
+    // unless an out-of-order packet arrived after that ACK was sent.
+    bool latest_ack_only(bool multipath) const
+    {
+        return !multipath && received.size() > 1 && ack_confirmed_through > reordered_through
+               && ack_confirmed_through > received.rbegin()->first;
+    }
 
     // A nonempty ACK needs a type, count, largest number, delay
     // and first range, plus at least two bytes for every other range.
     // Excludes an optional path ID. Without a delay sample, allow
     // the shortest possible delay encoding.
-    std::size_t minimum_ack_size(std::uint64_t delay = 0) const
+    std::size_t minimum_ack_size(std::uint64_t delay = 0, bool multipath = false) const
     {
         if (received.empty())
         {
             return 0;
         }
         const auto [first, last] = *received.rbegin();
-        auto minimum = 2 * received.size() + wire::varint_width(last) + wire::varint_width(delay)
-                       + wire::varint_width(last - first);
+        const auto ranges = latest_ack_only(multipath) ? 1 : received.size();
+        auto minimum =
+            2 * ranges + wire::varint_width(last) + wire::varint_width(delay) + wire::varint_width(last - first);
         if (received_ecn != ecn_counts{})
         {
             for (const auto count : received_ecn)
@@ -830,7 +844,7 @@ struct packet_space
         return minimum;
     }
 
-    // Application data carries either the complete ACK or none of it.
+    // Application data carries all unconfirmed ranges together, or no ACK.
     buffer piggyback_ack(stamp now, bool multipath, std::size_t room) const;
     // Numbers handed to the socket whose write has not completed, and those of them an ACK named in the meantime:
     // their acknowledgement waits for the write's result (RFC 9000, Section 13.1). Asynchronous writes only; a

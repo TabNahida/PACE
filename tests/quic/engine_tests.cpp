@@ -4115,6 +4115,68 @@ TEST_CASE("QUIC piggybacks the entire ACK only when the remaining packet space p
     check(at + 200ms);
 }
 
+TEST_CASE("QUIC piggyback ACKs skip confirmed history without hiding a late gap fill")
+{
+    using namespace quic::detail;
+    pace::io_context io;
+    paced_test_connection test(io);
+    auto& c = *test.state;
+    auto& s = c.space(kind::application);
+    const auto at = c.now();
+    REQUIRE(s.remember(2, at, 2));
+    REQUIRE(s.remember(5, at));
+    REQUIRE(s.remember(6, at));
+    const auto confirm = [&](std::uint64_t through)
+    {
+        const auto number = s.next++;
+        s.sent[number] = {
+            .content = item::make(),
+            .time = at,
+            .packet_type = kind::application,
+            .route_id = c.active_route_id,
+            .ack_through = through,
+        };
+        c.ack<false>(kind::application, wire::ack_frame{.ranges = {{number, number}}}, true);
+        REQUIRE(s.ack_confirmed_through == through);
+    };
+
+    // Until a complete ACK is known delivered, include both ranges or neither.
+    const auto full = s.ack_frame(at);
+    CHECK(s.piggyback_ack(at, false, full.size()) == full);
+    CHECK(s.piggyback_ack(at, false, full.size() - 1).empty());
+    confirm(s.expected());
+    REQUIRE(s.remember(7, at));
+    const auto time = at + 512us;
+    const auto compact = s.piggyback_ack(time, false, 1200);
+    REQUIRE(compact.size() < s.ack_frame(time).size());
+    CHECK(s.minimum_ack_size(64) == compact.size());
+    CHECK(s.piggyback_ack(time, false, compact.size()) == compact);
+    CHECK(s.piggyback_ack(time, false, compact.size() - 1).empty());
+    CHECK(s.piggyback_ack(time, true, 1200) == s.ack_frame(time, 0));
+    wire::reader reader{compact};
+    const auto ack = std::get<wire::ack_frame>(wire::read_frame(reader, kind::application));
+    REQUIRE(ack.ranges.size() == 1);
+    CHECK(ack.ranges.front().first == 5);
+    CHECK(ack.ranges.front().last == 7);
+    CHECK(ack.delay == 64);
+    CHECK(ack.ecn == ecn_counts{1, 0, 0});
+    CHECK_FALSE(s.remember(2, time, 3));
+
+    // The peer confirms an ACK sent before 3 arrived. It cannot cover 3,
+    // even though 3 was below the largest number in that ACK.
+    const auto previous = s.expected();
+    REQUIRE(s.remember(3, time, 3));
+    confirm(previous);
+    CHECK(s.piggyback_ack(time, false, 1200) == s.ack_frame(time));
+    REQUIRE(s.remember(8, time));
+    CHECK(s.piggyback_ack(time, false, 1200) == s.ack_frame(time));
+    confirm(s.expected());
+    CHECK(s.piggyback_ack(time, false, 1200).size() < s.ack_frame(time).size());
+    CHECK(s.received_ecn == ecn_counts{1, 0, 1});
+    REQUIRE(s.remember(12, time));
+    CHECK(s.piggyback_ack(time, false, 1200) == s.ack_frame(time));
+}
+
 TEST_CASE("QUIC seals a due ACK and bundled reliable frames in one native packet")
 {
     using namespace quic::detail;

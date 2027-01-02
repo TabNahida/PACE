@@ -211,6 +211,10 @@ bool packet_space::remember(std::uint64_t n, stamp now, unsigned ecn)
     {
         largest_time = now;
     }
+    else
+    {
+        reordered_through = expected();
+    }
     return true;
 }
 
@@ -271,17 +275,20 @@ buffer packet_space::piggyback_ack(stamp now, bool multipath, std::size_t room) 
     // Type, optional path zero and range count take one byte each. The
     // largest number, delay, first range and three ECN counters take up to
     // eight each, as do the two fields of every additional range.
-    const auto extra = received.size() - 1;
+    const bool latest = latest_ack_only(multipath);
+    const auto encode = [&]
+    { return ack_frame(now, path_id, std::numeric_limits<std::size_t>::max(), nullptr, latest); };
+    const auto extra = latest ? 0 : received.size() - 1;
     if (room >= 3 + 8 * (6 + 2 * extra))
     {
-        return ack_frame(now, path_id);
+        return encode();
     }
     const auto delay = static_cast<std::uint64_t>(std::chrono::duration_cast<micros>(now - largest_time).count()) / 8;
-    if (minimum_ack_size(delay) + multipath > room)
+    if (minimum_ack_size(delay, multipath) + multipath > room)
     {
         return {};
     }
-    auto ack = ack_frame(now, path_id);
+    auto ack = encode();
     if (ack.size() > room)
     {
         return {};
@@ -293,7 +300,8 @@ buffer packet_space::ack_frame(
     stamp now,
     std::optional<std::uint32_t> path_id,
     std::size_t limit,
-    std::size_t* delay_field
+    std::size_t* delay_field,
+    bool latest_only
 ) const
 {
     auto it = received.rbegin();
@@ -305,7 +313,7 @@ buffer packet_space::ack_frame(
     const bool report = received_ecn != ecn_counts{};
     buffer result;
     // Most ACKs cover one contiguous range. Leave room for the counters without growing on each field.
-    result.reserve(32 + 2 * received.size());
+    result.reserve(32 + 2 * (latest_only ? 1 : received.size()));
     wire::varint(
         result,
         path_id ? (report ? wire::path_ack_frame::last : wire::path_ack_frame::first)
@@ -341,7 +349,7 @@ buffer packet_space::ack_frame(
         }
     }
     auto previous = it->first;
-    for (++it; it != received.rend(); ++it)
+    while (!latest_only && ++it != received.rend())
     {
         const auto gap = previous - it->second - 2;
         const auto length = it->second - it->first;
