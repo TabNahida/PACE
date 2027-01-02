@@ -2136,7 +2136,9 @@ TEST_CASE("backpressured TCP sends resume with the exact unwritten suffix")
         auto listener = tcp::listen(io, {"127.0.0.1", 0});
         auto writer = co_await tcp::connect(listener.local_endpoint());
         auto reader = co_await listener.accept();
-        const int size = 4096;
+        // Keep the queue well below the write quantum but allow two FreeBSD
+        // loopback segments. One delayed ACK per 4 KiB can exceed the deadline.
+        constexpr int size = 32 * 1024;
         require(
             ::setsockopt(
                 writer.native_handle(),
