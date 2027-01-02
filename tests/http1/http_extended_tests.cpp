@@ -2822,6 +2822,85 @@ TEST_CASE("HTTP/1 preserves framing field order independence and error precedenc
     );
 }
 
+TEST_CASE("HTTP/1 pipelined extension fields preserve equal-width changes and framing decisions")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            std::vector<request> saved;
+            const auto capture = [&](const request& incoming)
+            {
+                saved.push_back(incoming);
+                return pace::http::text(incoming.target);
+            };
+            pace::http1::app app;
+            app.get("/items", capture).post("/items", capture);
+            app.get(
+                "/defer",
+                [&](request incoming) -> pace::task<response>
+                {
+                    co_await io.yield();
+                    saved.push_back(std::move(incoming));
+                    co_return pace::http::text("deferred");
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(5s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(app.serve(listener, {.bounds = {.max_header_fields = 5}}));
+                    const auto address = listener.local_endpoint();
+                    const auto wire = co_await raw_exchange(
+                        io,
+                        address,
+                        "GET /items?a HTTP/1.1\r\nX-Key: red\r\nHost: a.test\r\nConnection: Keep-Alive\r\n\r\n"
+                        "GET /items?b HTTP/1.1\r\nY-Key: sky\r\nhOsT: b.test\r\nconnection: keep-alive\r\n\r\n"
+                        "POST /items?c HTTP/1.1\r\nX-ID: 1\r\nContent-Length: 2\r\nHost: c.test\r\nX-ID: 2\r\n\r\nab"
+                        "POST /items?d HTTP/1.1\r\nx-id: 3\r\ncOnTeNt-LeNgTh: 1\r\nHost: d.test\r\nX-ID: 4\r\n\r\nc"
+                        "POST /items?e HTTP/1.1\r\nAccept: */*\r\nHost: e.test\r\nTransfer-Encoding: chunked\r\n\r\n"
+                        "2\r\nde\r\n0\r\n\r\n"
+                        "GET /defer HTTP/1.1\r\nX-Empty:\r\nHost: f.test\r\n\r\n"
+                        "GET /items?g HTTP/1.1\r\nX-Empty:\r\nHost: g.test\r\neXpEcT: another\r\n\r\n"
+                    );
+                    require(saved.size() == 6, "lost or dispatched an invalid request");
+                    require(saved[0].target == "/items?a" && saved[0].header("X-Key") == "red", "first copy changed");
+                    require(
+                        saved[1].target == "/items?b" && saved[1].headers[0].name == "Y-Key"
+                            && saved[1].header("Y-Key") == "sky" && saved[1].header("host") == "b.test",
+                        "same length reused stale bytes"
+                    );
+                    require(saved[2].body == "ab" && saved[2].headers[3].value == "2", "lost duplicate field");
+                    require(saved[3].body == "c" && saved[3].headers[0].name == "x-id", "changed length or case");
+                    require(saved[4].chunked && saved[4].body == "de", "lost chunked body");
+                    require(
+                        !saved[5].chunked && saved[5].body.empty() && saved[5].headers.size() == 2
+                            && saved[5].header("Host") == "f.test",
+                        "stale fields on async dispatch"
+                    );
+                    require(wire.find("\r\n\r\n/items?eHTTP/1.1 200") != std::string::npos, "wrong reply order");
+                    require(wire.find("\r\n\r\ndeferredHTTP/1.1 417") != std::string::npos, "lost Expect error");
+                    const auto nominated = co_await raw_exchange(
+                        io,
+                        address,
+                        "POST /items HTTP/1.1\r\nX-ID: x\r\nHost: h.test\r\nConnection: keep-alive\r\n"
+                        "Transfer-Encoding: chunked\r\nTrailer: Keep-Alive\r\n\r\n0\r\n\r\n"
+                    );
+                    require(nominated.starts_with("HTTP/1.1 400"), "allowed a connection-specific trailer");
+                    const auto over_limit = co_await raw_exchange(
+                        io,
+                        address,
+                        "GET /items HTTP/1.1\r\nX-ID: x\r\nHost: h.test\r\nExpect: another\r\n"
+                        "Accept: */*\r\nUser-Agent: agent\r\nX-Extra: over\r\n\r\n"
+                    );
+                    require(over_limit.starts_with("HTTP/1.1 431"), "Expect error took priority over the field limit");
+                    listener.close();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 pipelined heads preserve each method, body and final parse error")
 {
     run_test(
