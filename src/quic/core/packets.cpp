@@ -145,6 +145,7 @@ struct packet_options
 // packet builder still guards keys, credit, pacing and admission.
 struct scheduled_stream
 {
+    bool same_batch{};
     static constexpr auto level = kind::application;
     static constexpr const path_view* probe = nullptr;
     static constexpr bytes probe_cid{};
@@ -200,6 +201,11 @@ bool connection_state::send_packet(
 // due ACK before looking at the next frame, even if it is already ready.
 bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn, std::size_t budget)
 {
+    // At most eight consecutive full STREAMs waiting for the same writer
+    // share one recovery timestamp. Restart after an ACK, a different frame
+    // type or any return to flush. Pacing and admission stay per packet.
+    constexpr unsigned clock_group = 8;
+    unsigned consecutive = 0;
     item standalone;
     const auto can_attach_ack = [&]
     {
@@ -224,15 +230,20 @@ bool connection_state::send_stream_run(packet_space& packets, pacing_turn& turn,
         if (frame.shared_payload && !frame.unreliable && !zero_abandoned && !candidate && !closing
             && send_retry_at == never && !can_attach_ack())
         {
-            if (!assemble_packet<false>(scheduled_stream{}, {}, standalone, &turn, budget))
+            const scheduled_stream stream{.same_batch = consecutive++ % clock_group != 0};
+            if (!assemble_packet<false>(stream, {}, standalone, &turn, budget))
             {
                 return false;
             }
         }
-        else if (!send_packet<
-                     false>(kind::application, frame.data, {}, nullptr, {}, packet_probe::none, &turn, {}, {}, budget))
+        else
         {
-            return false;
+            consecutive = 0;
+            if (!send_packet<
+                    false>(kind::application, frame.data, {}, nullptr, {}, packet_probe::none, &turn, {}, {}, budget))
+            {
+                return false;
+            }
         }
         if (packets.pending.empty() || packets.ack_at <= turn.time)
         {
@@ -794,7 +805,17 @@ bool connection_state::assemble_packet(
     }
     if (scheduled || content)
     {
-        const auto now = this->now();
+        const auto now = [&]
+        {
+            if constexpr (scheduled)
+            {
+                if (options.same_batch)
+                {
+                    return s.last_sent;
+                }
+            }
+            return this->now();
+        }();
         if (idle_restart)
         {
             idle_since = now;

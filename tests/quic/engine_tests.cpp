@@ -3121,6 +3121,66 @@ TEST_CASE("a lone QUIC bulk writer hands off one segment group and waits for acc
     );
 }
 
+TEST_CASE("QUIC timestamps an uninterrupted STREAM group together and resamples after a blocked send")
+{
+    using namespace quic::detail;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket socket(io, {"127.0.0.1", 0});
+            paced_test_connection test(io);
+            auto& c = *test.state;
+            auto& port = *test.owner->port;
+            attach_native(port, socket);
+            port.writing = true;
+            c.confirmed = c.queued = true;
+            c.delivered = stream_window;
+            c.srtt = 0us;
+            c.pmtu.state = mtu_discovery::phase::complete;
+            c.remote.max_bidi = 1;
+            c.remote.max_data = connection_window;
+            c.remote.bidi_remote = stream_window;
+            stream_state out;
+            out.owner = test.state;
+            out.data = c.new_stream(quic::stream_type::bidirectional);
+            REQUIRE(out.data);
+            const auto body = std::make_shared<const std::string>(std::size_t{64} * 1024, 'q');
+            REQUIRE(write_stream(out, {}, pace::as_bytes(*body), true, &body) == body->size());
+            auto& space = c.space(kind::application);
+            const auto size = c.pending_packet_size(kind::application, space.pending.front());
+            test.controller().window = size * 5;
+            c.flush<false>();
+            REQUIRE(port.packets.size() == 5);
+            const auto first = space.sent.at(0).time;
+            CHECK(space.sent.at(4).time == first);
+            CHECK(c.flight == size * 5);
+            CHECK(c.queued_bytes == c.flight);
+            const auto resumed = c.now();
+            test.controller().window = size * 17;
+            c.flush<false>();
+            REQUIRE(port.packets.size() == 17);
+            CHECK(space.sent.at(5).time >= resumed);
+            CHECK(space.sent.at(12).time == space.sent.at(5).time);
+            CHECK(space.sent.at(13).time >= space.sent.at(12).time);
+            CHECK(space.sent.at(16).time == space.sent.at(13).time);
+            CHECK(space.last_sent == space.sent.at(16).time);
+            CHECK(c.queued_bytes == size * 17);
+            CHECK(c.flight == c.queued_bytes);
+            for (unsigned i = 0; i < 17; ++i)
+            {
+                CHECK(space.sent.at(i).pacing_charge > 0ns);
+            }
+            REQUIRE(port.complete_application_prefix(17) == 17);
+            CHECK(c.queued_bytes == 0);
+            c.ack<false>(kind::application, quic::wire::ack_frame{.ranges = {{0, 16}}}, true);
+            CHECK(c.flight == 0);
+            CHECK(space.sent.empty());
+            CHECK(test.controller().acked == 17);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("native QUIC bounds the wait for a backlogged pacing quantum")
 {
     using namespace quic::detail;
