@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <coroutine>
@@ -6165,6 +6166,78 @@ TEST_CASE("HTTP/1 reports send timeout for a stalled batch and an early batch fl
 #endif
 
 #if defined(__linux__)
+TEST_CASE("HTTP/1 drains a buffered pipeline against a full socket before accepting the next request")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            const int capacity = 4096;
+            require(
+                ::setsockopt(client.native_handle(), SOL_SOCKET, SO_RCVBUF, &capacity, sizeof(capacity)) == 0,
+                "receive buffer"
+            );
+            const auto fd = server.native_handle();
+            require(::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &capacity, sizeof(capacity)) == 0, "send buffer");
+            // Fill the kernel queue before handing the socket and the complete
+            // next request group to the server. No reader drains it yet.
+            const std::string block(8192, 'x');
+            std::size_t prefix = 0;
+            for (;;)
+            {
+                const auto sent = ::send(fd, block.data(), block.size(), MSG_DONTWAIT | MSG_NOSIGNAL);
+                if (sent < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                if (sent < 0 && (errno == EWOULDBLOCK || errno == EAGAIN))
+                {
+                    break;
+                }
+                require(sent > 0 && prefix < std::size_t{16} * 1024 * 1024, "failed to fill loopback send buffer");
+                prefix += static_cast<std::size_t>(sent);
+            }
+            std::string requests;
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                requests += "GET /" + std::to_string(i) + " HTTP/1.1\r\nHost: test\r\n\r\n";
+            }
+            auto handle = pace::http::handler([](const request& req)
+                                              { return response{.body = req.target + std::string(96, '!')}; });
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        pace::http1::serve_connection(std::move(server), handle, {}, pace::as_bytes(requests))
+                    );
+                    std::string wire;
+                    co_await pace::sleep_for(5ms);
+                    co_await read_until(client, wire, "/15" + std::string(96, '!'));
+                    co_await client.write_all(
+                        pace::as_bytes("GET /16 HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+                    );
+                    wire += co_await read_to_end(client);
+                    require(wire.find_first_not_of('x') == prefix, "lost send queue bytes");
+                    auto rest = std::string_view(wire).substr(prefix);
+                    for (unsigned i = 0; i < 17; ++i)
+                    {
+                        const auto end = rest.find("\r\n\r\n");
+                        require(rest.starts_with("HTTP/1.1 200 ") && end != std::string_view::npos, "response head");
+                        rest.remove_prefix(end + 4);
+                        const auto body = "/" + std::to_string(i) + std::string(96, '!');
+                        require(rest.starts_with(body), "lost or duplicated batch suffix");
+                        rest.remove_prefix(body.size());
+                    }
+                    require(rest.empty(), "extra response");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 completes each coalesced response once under send backpressure")
 {
     run_test(
