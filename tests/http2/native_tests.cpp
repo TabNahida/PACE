@@ -3140,7 +3140,12 @@ TEST_CASE("HTTP/2 short reads preserve stream admission, GOAWAY and DATA credit"
     std::vector<row> rows;
     std::vector<std::int32_t> admitted;
     const auto prepare = [&](std::int32_t id) -> row&
-    { return rows.emplace_back(row{.id = id, .body = id == 3 ? "x" : "yz"}); };
+    {
+        auto& part = rows.emplace_back();
+        part.id = id;
+        part.body = id == 3 ? "x" : "yz";
+        return part;
+    };
     const auto collect = [](const row& part)
     {
         CHECK(part.site);
