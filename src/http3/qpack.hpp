@@ -146,6 +146,6 @@ private:
     std::map<std::uint64_t, std::deque<section>> pending_;
     std::size_t pending_count_ = 0;
     std::uint64_t encoder_bytes_ = 0, sent_inserts_ = 0;
-    std::deque<std::uint64_t> insert_ends_;
+    std::vector<std::uint64_t> insert_ends_;
 };
 } // namespace pace::http3

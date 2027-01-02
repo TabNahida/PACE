@@ -565,10 +565,28 @@ bool qpack::read_decoder(std::string_view& input)
 void qpack::advance_encoder(std::size_t bytes)
 {
     encoder_bytes_ += bytes;
-    while (!insert_ends_.empty() && insert_ends_.front() <= encoder_bytes_)
+    if (insert_ends_.empty())
     {
-        insert_ends_.pop_front();
-        ++sent_inserts_;
+        return;
+    }
+    // Keep the instruction boundaries of a suffix of the encoder table.
+    // The insertion counts locate its first unsent instruction, even after
+    // a partial write. Compact only after consuming at least half so the
+    // number of moved offsets is bounded by the number already delivered.
+    const auto first = encoder_.count - insert_ends_.size();
+    auto sent = static_cast<std::size_t>(sent_inserts_ - first);
+    while (sent < insert_ends_.size() && insert_ends_[sent] <= encoder_bytes_)
+    {
+        ++sent;
+    }
+    sent_inserts_ = first + sent;
+    if (sent == insert_ends_.size())
+    {
+        insert_ends_.clear();
+    }
+    else if (sent >= insert_ends_.size() - sent)
+    {
+        insert_ends_.erase(insert_ends_.begin(), insert_ends_.begin() + static_cast<std::ptrdiff_t>(sent));
     }
 }
 

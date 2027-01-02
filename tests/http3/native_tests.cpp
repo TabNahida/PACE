@@ -296,6 +296,73 @@ TEST_CASE("QPACK Appendix B decodes literal, post-base, duplicate and eviction e
     CHECK_THROWS_AS(decode(decoder, hex("0200 80")), const qpack::error&);
 }
 
+TEST_CASE("QPACK encoder reports only complete insertions across short writes and eviction")
+{
+    qpack encoder(512);
+    qpack decoder(512);
+    encoder.peer_settings(512, 0);
+    std::string wire;
+    for (std::uint64_t round = 0; round < 6; ++round)
+    {
+        std::array<std::size_t, 5> ends{};
+        for (std::size_t i = 0; i < ends.size(); ++i)
+        {
+            const auto id = (round * ends.size() + i) * 4;
+            const pace::http::header_map fields{{"x-extra", std::string(40, 'a') + std::to_string(id)}};
+            (void)encoder.encode(id, fields, wire, 1024);
+            ends[i] = wire.size();
+        }
+        std::size_t offset = 0;
+        for (const auto end : ends)
+        {
+            REQUIRE(end > offset + 1);
+            const auto count = end - offset;
+            insert(decoder, wire.substr(offset, count));
+            std::string feedback;
+            decoder.report_inserts(feedback);
+            std::string_view update(feedback);
+            encoder.advance_encoder(count - 1);
+            CHECK_THROWS_AS(encoder.read_decoder(update), const qpack::error&);
+            encoder.advance_encoder(1);
+            REQUIRE(encoder.read_decoder(update));
+            REQUIRE(update.empty());
+            offset = end;
+        }
+        wire.clear();
+    }
+    CHECK(decoder.eviction_count() > 0);
+}
+
+TEST_CASE("QPACK accepts more insertions while a partially sent instruction still waits")
+{
+    qpack encoder(1024);
+    encoder.peer_settings(1024, 0);
+    std::string wire;
+    const auto append = [&](std::uint64_t index)
+    {
+        const pace::http::header_map fields{{"x-extra", std::string(40, 'b') + std::to_string(index)}};
+        const auto before = wire.size();
+        (void)encoder.encode(4 * index, fields, wire, 1024);
+        REQUIRE(wire.size() > before + 1);
+        return wire.size() - before;
+    };
+    auto remaining = append(0);
+    for (unsigned i = 1; i <= 15; ++i)
+    {
+        const auto size = append(i);
+        encoder.advance_encoder(remaining + 1);
+        wire.erase(0, remaining + 1);
+        std::string_view increment("\x01");
+        REQUIRE(encoder.read_decoder(increment));
+        increment = "\x01";
+        CHECK_THROWS_AS(encoder.read_decoder(increment), const qpack::error&);
+        remaining = size - 1;
+    }
+    encoder.advance_encoder(remaining);
+    std::string_view increment("\x01");
+    REQUIRE(encoder.read_decoder(increment));
+}
+
 TEST_CASE("QPACK encoder respects the blocked count and never indexes marked fields")
 {
     qpack encoder(512), decoder(512);
