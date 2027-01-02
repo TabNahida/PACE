@@ -2323,9 +2323,19 @@ struct session
             };
             for (auto& field : request.headers)
             {
-                if (field.never_index || !release(field.name) || !release(field.value))
+                if (field.never_index || !release(field.name))
                 {
                     return false;
+                }
+                if (!release(field.value)) [[unlikely]]
+                {
+                    // One large indexed value need not evict the entire batch.
+                    // Charge the empty string's capacity against the same limit.
+                    std::string{}.swap(field.value);
+                    if (!release(field.value))
+                    {
+                        return false;
+                    }
                 }
             }
             request.form = http::target_form::origin;

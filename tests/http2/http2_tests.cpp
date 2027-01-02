@@ -2645,6 +2645,68 @@ TEST_CASE("HTTP/2 exact short requests keep saved connections and independent fi
     }
 }
 
+TEST_CASE("HTTP/2 short batches shed oversized field storage without losing saved values")
+{
+    const std::string agent(1200, 'x');
+    std::vector<pace::http::request> saved;
+    pace::http::router routes;
+    routes.get(
+        "/mix",
+        [&](const pace::http::request& req)
+        {
+            saved.push_back(req);
+            auto reply = pace::http::text("ok");
+            if (req.target.ends_with('e'))
+            {
+                reply.body.reserve(2048);
+            }
+            return reply;
+        }
+    );
+    with_short_requests(
+        std::move(routes),
+        [&](pace::tcp::stream& peer) -> pace::task<void>
+        {
+            // Insert User-Agent at index 62, shifting :authority to 63.
+            auto insert = indexed_get(3, "/mix").substr(9);
+            insert.append("\x7a\x7f\xb1\x08", 4).append(agent);
+            co_await peer.write_all(pace::as_bytes(frame(1, 5, 3, insert)));
+            co_await expect_body(peer, 3, "ok");
+            for (unsigned offset = 0; offset < 12; offset += 3)
+            {
+                std::string batch;
+                for (unsigned i = offset; i < offset + 3; ++i)
+                {
+                    const auto id = 5 + 2 * i;
+                    auto block = indexed_get(id, "/mix").substr(9);
+                    block[block.size() - 2] = static_cast<char>('a' + i);
+                    block.back() = '\xbf';
+                    block.push_back(i % 2 ? '\x90' : '\xbe');
+                    batch += frame(1, 5, id, block);
+                }
+                co_await peer.write_all(pace::as_bytes(batch));
+                for (const auto& body : co_await three_replies(peer, 5 + 2 * offset))
+                {
+                    require(body == "ok", "lost a short reply");
+                }
+            }
+        }
+    );
+    REQUIRE(saved.size() == 13);
+    CHECK(saved.front().header("user-agent") == agent);
+    for (std::size_t i = 0; i < 12; ++i)
+    {
+        const auto& req = saved[i + 1];
+        REQUIRE(req.connection);
+        CHECK(req.connection == saved.front().connection);
+        CHECK(req.query().ends_with(static_cast<char>('a' + i)));
+        CHECK(req.headers.size() == 2);
+        CHECK(req.header("host") == "localhost");
+        CHECK(req.header("user-agent") == (i % 2 ? "" : agent));
+        CHECK(req.header("accept-encoding") == (i % 2 ? "gzip, deflate" : ""));
+    }
+}
+
 TEST_CASE("HTTP/2 short requests pin the selected dynamic routes before the first handler publishes")
 {
     pace::http::router live({.dynamic = true});
