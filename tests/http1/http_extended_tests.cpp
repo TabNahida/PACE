@@ -5277,6 +5277,156 @@ TEST_CASE("HTTP/1 buffered routing checks each method and path and resets derive
     );
 }
 
+TEST_CASE("HTTP/1 alternating literal routes preserve owned requests and resume the full dispatcher once")
+{
+    run_test(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            auto client = co_await pace::tcp::connect(listener.local_endpoint());
+            auto server = co_await listener.accept();
+            std::vector<request> saved;
+            std::string calls;
+            pace::http::router routes;
+            routes.get(
+                "/data",
+                [&](const request& item)
+                {
+                    calls += 'g';
+                    saved.push_back(item);
+                    return pace::http::text(std::string(item.query()));
+                }
+            );
+            routes.post(
+                "/data",
+                [&](const request& item)
+                {
+                    calls += 'p';
+                    saved.push_back(item);
+                    return pace::http::text(item.body);
+                }
+            );
+            routes.post(
+                "/take",
+                [&](request item)
+                {
+                    calls += 'm';
+                    saved.push_back(std::move(item));
+                    return pace::http::text(saved.back().body);
+                }
+            );
+            routes.get(
+                "/wait/:id",
+                [&](const request& item) -> pace::task<response>
+                {
+                    co_await io.yield();
+                    calls += 'a';
+                    co_return pace::http::text(std::string(item.path_param("id")));
+                }
+            );
+            const auto handle = pace::http::make_handler(std::move(routes));
+            constexpr std::string_view input =
+                "GET /data?a HTTP/1.1\r\nHost: one\r\n\r\n"
+                "POST /data HTTP/1.1\r\nHost: two\r\nContent-Length: 1\r\n\r\nb"
+                "GET /data?c HTTP/1.1\r\nHost: three\r\n\r\n"
+                "POST /data HTTP/1.1\r\nHost: four\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nd\r\n0\r\n\r\n"
+                "GET /data?e HTTP/1.1\r\nHost: five\r\nX-Tag: here\r\n\r\n"
+                "POST /data HTTP/1.1\r\nHost: six\r\nContent-Length: 1\r\n\r\nf"
+                "POST /take HTTP/1.1\r\nHost: seven\r\nContent-Length: 1\r\n\r\ng"
+                "GET /data?h HTTP/1.1\r\nHost: eight\r\n\r\n"
+                "GET /wait/i HTTP/1.1\r\nHost: nine\r\n\r\n"
+                "GET /data?j HTTP/1.1\r\nHost: ten\r\nConnection: close\r\n\r\n";
+            co_await pace::http1::serve_connection(std::move(server), handle, {}, pace::as_bytes(input));
+            const auto wire = co_await read_to_end(client);
+            require(calls == "gpgpgpmgag" && saved.size() == 9, "wrong dispatch or duplicate invocation");
+            require(occurrences(wire, " 200 ") == 10 && wire.ends_with("\r\n\r\nj"), "incomplete pipeline");
+            std::string_view rest = wire;
+            for (char c : std::string_view("abcdefghi"))
+            {
+                const auto offset = rest.find(std::string("\r\n\r\n") + c + "HTTP/1.1 200");
+                require(offset != std::string_view::npos, "response order");
+                rest.remove_prefix(offset + 5);
+            }
+            require(saved[1].body == "b" && !saved[1].chunked && saved[1].header("Host") == "two", "first upload");
+            require(saved[3].body == "d" && saved[3].chunked && saved[3].header("Host") == "four", "chunked upload");
+            require(saved[4].query() == "e" && saved[4].header("X-Tag") == "here" && saved[4].body.empty(), "copy");
+            require(saved[5].body == "f" && !saved[5].chunked && saved[5].header("X-Tag").empty(), "field reuse");
+            require(saved[6].body == "g" && saved[6].target == "/take" && saved[7].body.empty(), "moved upload");
+        }
+    );
+}
+
+TEST_CASE("HTTP/1 a repeated synchronous route writes or replaces its last response exactly once")
+{
+    run_test(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen({"127.0.0.1", 0});
+            unsigned calls = 0;
+            pace::http::router routes;
+            routes.get(
+                "/data",
+                [&](const request& item)
+                {
+                    ++calls;
+                    if (item.query() == "throw")
+                    {
+                        throw std::runtime_error("handler failure");
+                    }
+                    if (item.query() == "system")
+                    {
+                        throw std::system_error(std::make_error_code(std::errc::io_error));
+                    }
+                    if (item.query() == "large")
+                    {
+                        return pace::http::text(std::string(512, 'x'));
+                    }
+                    auto result = pace::http::text(std::string(item.query()));
+                    result.close = item.query() == "close";
+                    return result;
+                }
+            );
+            const auto handle = pace::http::make_handler(std::move(routes));
+            for (const std::string_view mode : {"large", "close", "throw", "system"})
+            {
+                auto client = co_await pace::tcp::connect(listener.local_endpoint());
+                auto server = co_await listener.accept();
+                calls = 0;
+                std::string input = "GET /data?first HTTP/1.1\r\nHost: test\r\n\r\n"
+                                    "GET /data?second HTTP/1.1\r\nHost: test\r\n\r\n"
+                                    "GET /data?third HTTP/1.1\r\nHost: test\r\n\r\nGET /data?";
+                input.append(mode).append(
+                    " HTTP/1.1\r\nHost: test\r\n\r\n"
+                    "GET /data?tail HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"
+                );
+                co_await pace::http1::serve_connection(std::move(server), handle, {}, pace::as_bytes(input));
+                const auto wire = co_await read_to_end(client);
+                require(wire.find("\r\n\r\nthirdHTTP/1.1 ") != std::string::npos, "earlier response missing");
+                require(calls == (mode == "large" ? 5U : 4U), "repeated handler or dispatch after close");
+                if (mode == "large")
+                {
+                    require(
+                        wire.find(std::string(512, 'x')) != std::string::npos && wire.ends_with("\r\n\r\ntail"),
+                        "ordinary writer did not resume after the large response"
+                    );
+                }
+                else if (mode == "close")
+                {
+                    require(wire.ends_with("\r\n\r\nclose"), "handler close");
+                }
+                else
+                {
+                    require(
+                        wire.find("\r\n\r\nthirdHTTP/1.1 500 ") != std::string::npos
+                            && wire.ends_with("\r\n\r\nInternal Server Error\n"),
+                        "handler error"
+                    );
+                }
+            }
+        }
+    );
+}
+
 TEST_CASE("HTTP/1 alternating validated heads restore every field and keep saved requests independent")
 {
     run_test(

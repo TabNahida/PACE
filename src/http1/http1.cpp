@@ -1489,7 +1489,7 @@ struct direct_routes
     http::detail::handler_base::route_key key;
     http::detail::handler_base::route_hint hint{.exact = &key};
 
-    void clear() noexcept
+    void reset() noexcept
     {
         key = {};
         hint = {.exact = &key};
@@ -1550,6 +1550,38 @@ struct direct_routes
     }
 };
 
+// A second exact key is owned only by the current contiguous batch.
+struct pipeline_routes : direct_routes
+{
+    http::detail::handler_base::route_key earlier;
+    const http::detail::handler_base* alternate = nullptr;
+    const http::detail::handler_base* table = nullptr;
+
+    void clear() noexcept
+    {
+        direct_routes::reset();
+        alternate = nullptr;
+        table = nullptr;
+        earlier = {};
+    }
+
+    const http::detail::handler_base* select(const request& message)
+    {
+        if (hint.exact->matches(message))
+        {
+            return hint.direct;
+        }
+        if (alternate && table == hint.router && earlier.matches(message))
+        {
+            return alternate;
+        }
+        alternate = hint.direct;
+        table = hint.router;
+        earlier = *hint.exact;
+        return nullptr;
+    }
+};
+
 // A single-entry hint for requests outside a pipeline. The worker keeps
 // neither a request nor a handler alive. Both borrowed strings come from
 // the immutable table, and resolve rechecks the current method and path.
@@ -1558,6 +1590,24 @@ struct recent_route
     using base = http::detail::handler_base;
     direct_routes routes;
     std::weak_ptr<const base> owner;
+
+    static recent_route& local()
+    {
+        static thread_local recent_route last;
+        return last;
+    }
+
+    // After the first reply has opened a batch, import the worker hint
+    // only if it still names the same live immutable routing table.
+    static void start(direct_routes& first, const base* root)
+    {
+        const auto& last = local();
+        if (root && last.routes.hint.router == root && !last.owner.expired())
+        {
+            first.key = last.routes.key;
+            first.hint = {.router = root, .direct = last.routes.hint.direct, .exact = &first.key};
+        }
+    }
 
     static const base* resolve(
         const handler& target,
@@ -1571,11 +1621,11 @@ struct recent_route
             return http::detail::handler_access::resolve(target, message, immediate, batch);
         }
 
-        static thread_local recent_route last;
+        auto& last = local();
         if (last.routes.hint.router && last.owner.expired())
         {
             // The next table could occupy the same address.
-            last.routes.clear();
+            last.routes.reset();
         }
         const auto* previous = last.routes.hint.router;
         const auto* chosen = http::detail::handler_access::resolve(target, message, immediate, &last.routes.hint);
@@ -4724,7 +4774,7 @@ struct response_batch
     std::uint32_t capacity{request_window::burst};
     std::size_t size{};
     std::size_t count{};
-    std::conditional_t<http::detail::cache_request_fields, batch_fields, direct_routes> previous;
+    std::conditional_t<http::detail::cache_request_fields, batch_fields, pipeline_routes> previous;
 
     static std::unique_ptr<response_batch> acquire();
     static void recycle(std::unique_ptr<response_batch> sent) noexcept;
@@ -5030,6 +5080,210 @@ struct server_session
         }
     }
 
+    PACE_ALWAYS_INLINE bool accept_head(
+        received_head& received,
+        parsed_request& incoming,
+        request_input& input,
+        std::size_t count,
+        std::chrono::steady_clock::time_point now,
+        bool& complete,
+        batch_fields* previous,
+        unsigned retained
+    )
+    {
+        const auto& bounds = settings.options.bounds;
+        complete = false;
+        const bool current_version =
+            parse_request_head(received, incoming, input, bounds, previous, retained, settings.origin != nullptr);
+        if constexpr (std::is_same_v<Transport, tcp::stream>)
+        {
+            window.consumed(received, count == 0, incoming.frame.chunked || incoming.frame.length.value_or(0));
+        }
+        complete = true;
+        deadline.check();
+        // A buffered route with no body or admission hook has already
+        // received every byte. There is no request phase left to arm.
+        if (settings.shorter_head
+            && (settings.options.admit || settings.may_stream || incoming.frame.chunked
+                || incoming.frame.length.value_or(0)))
+        {
+            // Admission and body reads inherit the original request budget.
+            deadline.start(stream, settings.options.request_timeout, now);
+        }
+        return current_version;
+    }
+
+    PACE_ALWAYS_INLINE void advance(
+        const received_head& received,
+        std::size_t& count,
+        std::chrono::steady_clock::time_point& now,
+        bool& head_request
+    )
+    {
+        ++count;
+        now = settings.options.request_timeout || settings.options.header_timeout
+                  ? std::chrono::steady_clock::now()
+                  : std::chrono::steady_clock::time_point{};
+        deadline.start(
+            stream,
+            settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
+            now
+        );
+        settings.cancellation.throw_if_cancelled();
+        head_request = received.bytes.starts_with("HEAD ");
+    }
+
+    enum class batch_step
+    {
+        write,
+        flush,
+        restart,
+        reuse,
+        dispatch,
+    };
+
+    batch_step append_buffered(
+        received_head& received,
+        request_input& input,
+        response& outgoing,
+        bool head_request,
+        request& message,
+        bool read_only,
+        unsigned repeated
+    )
+    {
+        const bool more = response_batch::next_ready(
+            received,
+            input.remaining(),
+            settings.options.bounds.max_header_bytes,
+            batch.get()
+        );
+        if ((!more && !batch) || !response_batch::append(batch, outgoing, head_request))
+        {
+            return batch_step::write;
+        }
+        if (more && (batch->count >= 3 || (window.capacity && window.capacity <= idle_head_window))
+            && stream.context().profile() != resource_profile::low_memory)
+        {
+            window.pipelined();
+        }
+        if (!more || batch->count == response_batch::max_count || batch->size == response_batch::max_bytes)
+        {
+            return batch_step::flush;
+        }
+        // Every body is read again, including the chunk framing.
+        // Trailers and incomplete uploads flush the batch. Avoid
+        // retaining large body buffers for later small requests.
+        if (!read_only || message.matched_path || message.route_snapshot || !message.trailers.empty()
+            || message.body.capacity() > response_batch::max_bytes || !batch->previous.prepare_next(repeated, message))
+        {
+            return batch_step::restart;
+        }
+        return batch_step::reuse;
+    }
+
+    // A batch cannot have observers, admission or error hooks. Ordinary
+    // dispatch published the exact synchronous route from an immutable
+    // table. Stop at the first request that needs the full dispatcher.
+    struct pipeline_request
+    {
+        bool& complete;
+        received_head& received;
+        request_input& input;
+        parsed_request& incoming;
+        std::optional<response>& reply;
+        std::size_t& count;
+        std::chrono::steady_clock::time_point& now;
+        bool& head_request;
+        bool& keep_alive;
+        bool& http10;
+    };
+
+    template <class Routes>
+    batch_step continue_buffered(Routes& previous, pipeline_request state)
+    {
+        auto& [complete, received, input, incoming, reply, count, now, head_request, keep_alive, http10] = state;
+        const auto& bounds = settings.options.bounds;
+        auto& message = incoming.message;
+        const auto& hint = previous.hint;
+        const auto& owner = settings.origin ? *settings.origin : settings.handle;
+        const auto* root = http::detail::handler_access::get(owner);
+        if (!hint.router)
+        {
+            recent_route::start(previous, root);
+        }
+        if (hint.router != root || !hint.direct || !hint.direct->call_sync || !hint.direct->reads_request_sync
+            || !message.connection)
+        {
+            return batch_step::dispatch;
+        }
+        for (;;)
+        {
+            // Recheck the current method, target, authority and constraints.
+            if (http10 || message.form != http::target_form::origin || !message.keep_alive || incoming.frame.upgrade
+                || message.route_snapshot || incoming.frame.early_data
+                || count + 1 >= bounds.max_requests_per_connection || (settings.origin && !incoming.frame.site_host)
+                || message.method == "CONNECT")
+            {
+                return batch_step::dispatch;
+            }
+            message.early_data = false;
+            const auto* chosen = previous.select(message);
+            if (!chosen || http::detail::route_authority_status(owner, message))
+            {
+                return batch_step::dispatch;
+            }
+            const auto length = incoming.frame.length.value_or(0);
+            const bool buffered = incoming.frame.chunked
+                                      ? consume_buffered_chunks(input, bounds, bounds.max_body_bytes, message.body)
+                                      : consume_buffered_body(input, length, bounds.max_body_bytes, message.body);
+            if (!buffered)
+            {
+                return batch_step::dispatch;
+            }
+            if (incoming.frame.chunked)
+            {
+                deadline.check();
+            }
+            deadline.pause();
+            try
+            {
+                settings.cancellation.throw_if_cancelled();
+                reply.emplace(handler_reply{*chosen, message});
+                settings.cancellation.throw_if_cancelled();
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() == std::errc::operation_canceled)
+                {
+                    throw;
+                }
+                throw parse_failure{500};
+            }
+            catch (...)
+            {
+                throw parse_failure{500};
+            }
+            if (reply->close || (settings.drain && settings.drain->requested()))
+            {
+                return batch_step::write;
+            }
+            const auto step = append_buffered(received, input, *reply, head_request, message, true, 0);
+            if (step == batch_step::write)
+            {
+                keep_alive = true;
+                return step;
+            }
+            reply.reset();
+            if (step != batch_step::reuse)
+            {
+                return step;
+            }
+            advance(received, count, now, head_request);
+            http10 = !accept_head(received, incoming, input, count, now, complete, nullptr, 0);
+        }
+    }
+
     task<bool> respond(
         received_head received,
         std::size_t& count,
@@ -5072,29 +5326,31 @@ struct server_session
             unsigned error_status = 0;
             try
             {
-                const bool current_version = parse_request_head(
-                    received,
-                    incoming,
-                    input,
-                    bounds,
-                    previous,
-                    retained,
-                    settings.origin != nullptr
-                );
-                if constexpr (std::is_same_v<Transport, tcp::stream>)
+                http10 = !accept_head(received, incoming, input, count, now, complete, previous, retained);
+                if constexpr (
+                    std::is_same_v<Transport, tcp::stream> && std::is_same_v<Handler, handler>
+                    && !http::detail::cache_request_fields
+                )
                 {
-                    window.consumed(received, count == 0, incoming.frame.chunked || incoming.frame.length.value_or(0));
-                }
-                complete = true;
-                deadline.check();
-                // A buffered route with no body or admission hook has already
-                // received every byte. There is no request phase left to arm.
-                if (settings.shorter_head
-                    && (settings.options.admit || settings.may_stream || incoming.frame.chunked
-                        || incoming.frame.length.value_or(0)))
-                {
-                    // Admission and body reads inherit the original request budget.
-                    deadline.start(stream, settings.options.request_timeout, now);
+                    if (batch && !early)
+                    {
+                        const auto step = continue_buffered(
+                            batch->previous,
+                            {complete, received, input, incoming, reply, count, now, head_request, keep_alive, http10}
+                        );
+                        if (step == batch_step::flush || step == batch_step::restart)
+                        {
+                            recycle_request_head(incoming.message);
+                            current.reset();
+                            if (step == batch_step::flush)
+                            {
+                                input.compact();
+                                break;
+                            }
+                            advance(received, count, now, head_request);
+                            continue;
+                        }
+                    }
                 }
                 auto& message = incoming.message;
                 if (!connection)
@@ -5114,8 +5370,6 @@ struct server_session
                     absolute->authority_default_port = incoming.authority_default_port;
                     message.connection = std::move(absolute);
                 }
-                // The head reader already classified HEAD, including parse failures.
-                http10 = !current_version;
                 message.early_data = early;
                 if ((early || incoming.frame.early_data) && !early_method(message.method))
                 {
@@ -5124,7 +5378,7 @@ struct server_session
                 }
                 if constexpr (std::is_same_v<Handler, handler>)
                 {
-                    if (!rejected)
+                    if (!reply)
                     {
                         if (settings.origin && incoming.frame.site_host && message.form == http::target_form::origin)
                         {
@@ -5142,7 +5396,7 @@ struct server_session
                     }
                 }
                 std::optional<std::size_t> admitted_body_limit;
-                if (!rejected && !error_status && settings.options.admit)
+                if (!reply && !error_status && settings.options.admit)
                 {
                     admission selected;
                     try
@@ -5184,7 +5438,7 @@ struct server_session
                         admitted_body_limit = selected.max_body_bytes;
                     }
                 }
-                if (!rejected && !error_status)
+                if (!reply && !error_status)
                 {
                     if constexpr (std::is_same_v<Handler, handler>)
                     {
@@ -5366,7 +5620,7 @@ struct server_session
                     reply = response{.status = error_status, .body = std::string(reason(error_status)) + "\n"};
                 }
             }
-            else if (!rejected)
+            else if (!reply)
             {
                 keep_alive = incoming.message.keep_alive && count + 1 < bounds.max_requests_per_connection
                              && !incoming.frame.upgrade;
@@ -5475,31 +5729,18 @@ struct server_session
                 if (batchable && keep_alive && !http10 && !settings.reports && !settings.options.admit
                     && !settings.options.on_error)
                 {
-                    const auto more =
-                        response_batch::next_ready(received, input.remaining(), bounds.max_header_bytes, batch.get());
-                    if ((more || batch) && response_batch::append(batch, outgoing, head_request))
+                    const auto step =
+                        append_buffered(received, input, outgoing, head_request, incoming.message, read_only, repeated);
+                    if (step != batch_step::write)
                     {
-                        if (more && (batch->count >= 3 || (window.capacity && window.capacity <= idle_head_window))
-                            && stream.context().profile() != resource_profile::low_memory)
-                        {
-                            window.pipelined();
-                        }
-                        const bool flush = !more || batch->count == response_batch::max_count
-                                           || batch->size == response_batch::max_bytes;
-                        // Every body is read again, including the chunk framing.
-                        // Trailers and incomplete uploads flush the batch. Avoid
-                        // retaining large body buffers for later small requests.
                         retained = repeated;
-                        if (flush || !read_only || incoming.message.matched_path || incoming.message.route_snapshot
-                            || !incoming.message.trailers.empty()
-                            || incoming.message.body.capacity() > response_batch::max_bytes
-                            || !batch->previous.prepare_next(repeated, incoming.message))
+                        if (step != batch_step::reuse)
                         {
                             retained = 0;
                             recycle_request_head(incoming.message);
                             current.reset();
                         }
-                        if (flush)
+                        if (step == batch_step::flush)
                         {
                             input.compact();
                             break;
@@ -5507,17 +5748,7 @@ struct server_session
                         // This batch already owns the reply and we saw the next complete
                         // head. Stay in the active frame only while the batch has room.
                         // Reapply the normal per-request budgets and cancellation check.
-                        ++count;
-                        now = settings.options.request_timeout || settings.options.header_timeout
-                                  ? std::chrono::steady_clock::now()
-                                  : std::chrono::steady_clock::time_point{};
-                        deadline.start(
-                            stream,
-                            settings.shorter_head ? settings.options.header_timeout : settings.options.request_timeout,
-                            now
-                        );
-                        settings.cancellation.throw_if_cancelled();
-                        head_request = received.bytes.starts_with("HEAD ");
+                        advance(received, count, now, head_request);
                         early = false;
                         continue;
                     }
